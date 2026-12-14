@@ -1,0 +1,43 @@
+# ============ 构建产物 ============
+build/
+dist/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.log
+build-last.log
+
+# ============ 备份 / 临时 / IDE ============
+backups/
+*.bak
+*.bak-*
+*.tmp
+*.user
+*.suo
+.vs/
+.vscode/
+
+# ============ 本地运行数据（绝不提交账号 / Cookie / 缓存） ============
+settings.json
+*.cookie
+cookies*.txt
+cache/
+edge-login/
+qishui-device.txt
+*.db
+*.sqlite
+
+# ============ 内部协作与过程文档（不公开，仅保留在本机） ============
+协作信箱-先读我.txt
+docs/协作信箱/
+docs/视觉交接-*.md
+docs/技术交接-*.md
+docs/PROGRESS.md
+docs/群公告/
+docs/_backup_v1/
+docs/ui-v1/
+
+# ============ 插件编译中间目录 ============
+plugins-src/**/bin/
+plugins-src/**/obj/

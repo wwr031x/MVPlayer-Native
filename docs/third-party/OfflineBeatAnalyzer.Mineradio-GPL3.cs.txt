@@ -1,0 +1,754 @@
+// OfflineBeatAnalyzer.cs
+// Whole-track offline beat / section analysis.
+//
+// Ported from XxHuberrr/Mineradio (GPL-3.0-only), dj-analyzer.js:
+//   - buildBeatMapFromLowEnergy()  (onset detection, adaptive threshold,
+//     BPM/phase grid, per-section step, beat classification)
+//   - the PCM -> low/hit energy framing in decodePodcastDjEnergyRange()
+//     (32Hz high-pass + 178Hz low-pass, downsample, ~10ms RMS/peak frames)
+//
+// Unlike SpectrumAnalyzer (real-time WASAPI loopback pulse for the visualizer),
+// this consumes a decoded PCM buffer and returns every beat timestamp with
+// strength/impact/combo plus section steps. It is intended for later use
+// (camera/transition planning, lyric alignment, cached beat maps).
+// It does NOT touch playback; call it on a background thread.
+//
+// NOTE: GPL-3.0-only. If this project is distributed closed-source, review the
+// license obligation before shipping this file.
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace MVPlayerNative.Player
+{
+    public sealed class BeatInfo
+    {
+        public int Index;
+        public double Time;
+        public double Strength;
+        public double Confidence;
+        public double Impact;
+        public bool Primary;
+        public bool Camera;
+        public bool Pulse;
+        public string Combo;          // downbeat / push / drop / rebound / accent
+        public double Step;            // local grid interval in seconds
+        public double Low;
+        public double Body;
+        public double Snap;
+        public double Mass;
+        public double Sharpness;
+    }
+
+    public sealed class PulseBeat
+    {
+        public double Time;
+        public double Strength;
+        public double Impact;
+        public string Combo;
+        public double Low;
+        public double Body;
+        public double Snap;
+    }
+
+    public sealed class BeatMap
+    {
+        public List<double> Kicks = new List<double>();
+        public List<BeatInfo> Beats = new List<BeatInfo>();
+        public List<PulseBeat> PulseBeats = new List<PulseBeat>();
+        public List<BeatInfo> CameraBeats = new List<BeatInfo>();
+        public double GridStep;
+        public List<double> SectionSteps = new List<double>();
+        public double Duration;
+        public int VisualBeatCount;
+        public string TempoSource = "offline";
+        public DateTime AnalyzedAtUtc;
+        public int CandidateCount;
+        public double HopSec;
+        public double LowRef;
+        public int Frames;
+
+        /// <summary>Estimated tempo in BPM from the global grid step (0 if unknown).</summary>
+        public double Bpm
+        {
+            get { return GridStep > 0.001 ? 60.0 / GridStep : 0.0; }
+        }
+    }
+
+    internal sealed class BeatCandidate
+    {
+        public int Frame;
+        public double Time;
+        public double Score;
+        public double LowTone;
+        public double HitTone;
+        public double LowRel;
+        public double Raw;
+        public double Power;
+    }
+
+    // RBJ biquad (highpass/lowpass), normalized to a0 = 1.
+    internal sealed class BiquadFilter
+    {
+        private readonly double _b0, _b1, _b2, _a1, _a2;
+        private double _x1, _x2, _y1, _y2;
+
+        public BiquadFilter(string type, double freq, double q, double sampleRate)
+        {
+            freq = Math.Max(8.0, Math.Min(freq, sampleRate * 0.45));
+            double w0 = 2.0 * Math.PI * freq / sampleRate;
+            double cos = Math.Cos(w0);
+            double sin = Math.Sin(w0);
+            double alpha = sin / (2.0 * (q <= 0 ? 0.707 : q));
+
+            double b0, b1, b2;
+            if (type == "highpass")
+            {
+                b0 = (1.0 + cos) * 0.5;
+                b1 = -(1.0 + cos);
+                b2 = (1.0 + cos) * 0.5;
+            }
+            else
+            {
+                b0 = (1.0 - cos) * 0.5;
+                b1 = 1.0 - cos;
+                b2 = (1.0 - cos) * 0.5;
+            }
+
+            double a0 = 1.0 + alpha;
+            double a1 = -2.0 * cos;
+            double a2 = 1.0 - alpha;
+            double inv = 1.0 / a0;
+            _b0 = b0 * inv;
+            _b1 = b1 * inv;
+            _b2 = b2 * inv;
+            _a1 = a1 * inv;
+            _a2 = a2 * inv;
+        }
+
+        public double Process(double x)
+        {
+            double y = _b0 * x + _b1 * _x1 + _b2 * _x2 - _a1 * _y1 - _a2 * _y2;
+            _x2 = _x1;
+            _x1 = x;
+            _y2 = _y1;
+            _y1 = y;
+            return y;
+        }
+    }
+
+    public static class OfflineBeatAnalyzer
+    {
+        /// <summary>
+        /// Analyze interleaved or mono float PCM (values -1..1).
+        /// </summary>
+        /// <param name="samples">PCM frames; for stereo the array is interleaved L,R,L,R...</param>
+        /// <param name="sampleRate">Sample rate in Hz.</param>
+        /// <param name="channels">1 or 2 (or more; averaged).</param>
+        /// <param name="durationSec">Optional known duration; 0 derives it from sample count.</param>
+        public static BeatMap AnalyzePcm(float[] samples, int sampleRate, int channels, double durationSec)
+        {
+            if (samples == null || sampleRate <= 0 || channels <= 0)
+                return EmptyMap(durationSec);
+
+            if (durationSec <= 0)
+                durationSec = (double)samples.Length / channels / sampleRate;
+
+            // Long podcasts/DJ sets use a slightly finer hop (matches upstream).
+            double hopSec = durationSec > 4200 ? 0.0125 : 0.010;
+            int sampleStep = sampleRate >= 44100 ? 4 : (sampleRate >= 32000 ? 3 : 2);
+            double effectiveSr = (double)sampleRate / sampleStep;
+            int hopSize = Math.Max(80, (int)Math.Floor(effectiveSr * hopSec));
+
+            var hp = new BiquadFilter("highpass", 32, 0.72, effectiveSr);
+            var lp = new BiquadFilter("lowpass", 178, 0.82, effectiveSr);
+
+            var lowEnergy = new List<double>();
+            var hitEnergy = new List<double>();
+
+            double frameSum = 0;
+            double framePeak = 0;
+            int frameCount = 0;
+
+            int total = samples.Length;
+            int frameStep = sampleStep * channels;
+            for (int i = 0; i < total; i += frameStep)
+            {
+                double x;
+                if (channels == 1)
+                {
+                    x = samples[i];
+                }
+                else
+                {
+                    int n = Math.Min(channels, total - i);
+                    double acc = 0;
+                    for (int c = 0; c < n; c++) acc += samples[i + c];
+                    x = acc / n;
+                }
+
+                double y = lp.Process(hp.Process(x));
+                double ay = Math.Abs(y);
+                frameSum += y * y;
+                if (ay > framePeak) framePeak = ay;
+                frameCount++;
+
+                if (frameCount >= hopSize)
+                {
+                    lowEnergy.Add(Math.Sqrt(frameSum / frameCount));
+                    hitEnergy.Add(framePeak);
+                    frameSum = 0;
+                    framePeak = 0;
+                    frameCount = 0;
+                }
+            }
+            if (frameCount > 0)
+            {
+                lowEnergy.Add(Math.Sqrt(frameSum / frameCount));
+                hitEnergy.Add(framePeak);
+            }
+
+            return BuildMap(lowEnergy.ToArray(), hitEnergy.ToArray(), hopSec, durationSec);
+        }
+
+        /// <summary>16-bit signed PCM convenience overload.</summary>
+        public static BeatMap AnalyzePcm(short[] samples, int sampleRate, int channels, double durationSec)
+        {
+            if (samples == null) return EmptyMap(durationSec);
+            var f = new float[samples.Length];
+            for (int i = 0; i < samples.Length; i++) f[i] = samples[i] / 32768f;
+            return AnalyzePcm(f, sampleRate, channels, durationSec);
+        }
+
+        private static BeatMap EmptyMap(double duration)
+        {
+            return new BeatMap
+            {
+                Duration = duration,
+                TempoSource = "empty",
+                AnalyzedAtUtc = DateTime.UtcNow
+            };
+        }
+
+        private static double Clamp01(double v)
+        {
+            if (double.IsNaN(v) || double.IsInfinity(v)) return 0;
+            return v < 0 ? 0 : (v > 1 ? 1 : v);
+        }
+
+        private static double ClampRange(double v, double min, double max)
+        {
+            if (double.IsNaN(v) || double.IsInfinity(v)) v = 0;
+            return v < min ? min : (v > max ? max : v);
+        }
+
+        private static double Percentile(double[] arr, double p, int maxSamples)
+        {
+            int len = arr == null ? 0 : arr.Length;
+            if (len == 0) return 0.001;
+            if (maxSamples <= 0) maxSamples = 16000;
+
+            double[] s;
+            if (len <= maxSamples)
+            {
+                s = (double[])arr.Clone();
+            }
+            else
+            {
+                s = new double[maxSamples];
+                double step = (len - 1.0) / (maxSamples - 1);
+                for (int i = 0; i < maxSamples; i++)
+                    s[i] = arr[Math.Min(len - 1, (int)Math.Floor(i * step))];
+            }
+            Array.Sort(s);
+            int idx = (int)Math.Floor(s.Length * p);
+            if (idx < 0) idx = 0;
+            if (idx > s.Length - 1) idx = s.Length - 1;
+            return s[idx];
+        }
+
+        private static double Median(List<double> vals)
+        {
+            var f = vals.Where(v => !double.IsNaN(v) && !double.IsInfinity(v)).ToList();
+            if (f.Count == 0) return 0;
+            f.Sort();
+            return f[(int)Math.Floor(f.Count * 0.5)];
+        }
+
+        private static double BandAt(double[] arr, int idx)
+        {
+            int n = arr.Length;
+            if (idx < 0) idx = 0;
+            if (idx > n - 1) idx = n - 1;
+            double prev = idx > 0 ? arr[idx - 1] : 0;
+            double next = idx < n - 1 ? arr[idx + 1] : 0;
+            return (prev + arr[idx] * 2.0 + next) * 0.25;
+        }
+
+        // JS Math.round for positive values (half away from zero).
+        private static int RoundPos(double v)
+        {
+            return (int)Math.Floor(v + 0.5);
+        }
+
+        private static double EstimateStep(List<BeatCandidate> list)
+        {
+            if (list == null || list.Count < 3) return 0;
+
+            const double bin = 0.006;
+            var hist = new Dictionary<int, double>();
+            var medGaps = new List<double>();
+
+            for (int ai = 0; ai < list.Count; ai++)
+            {
+                for (int bi = ai + 1; bi < list.Count && bi < ai + 10; bi++)
+                {
+                    double rawGap = list[bi].Time - list[ai].Time;
+                    if (rawGap < 0.24) continue;
+                    if (rawGap > 2.55) break;
+
+                    for (int div = 1; div <= 6; div++)
+                    {
+                        double g = rawGap / div;
+                        if (g < 0.31) break;
+                        if (g > 0.86) continue;
+
+                        double weight = Math.Sqrt(Math.Max(0.001, list[ai].Power * list[bi].Power))
+                                        / Math.Sqrt((bi - ai) * div);
+                        int key = RoundPos(g / bin);
+                        double cur;
+                        hist.TryGetValue(key, out cur);
+                        hist[key] = cur + weight;
+                        medGaps.Add(g);
+                    }
+                }
+            }
+
+            int? bestKey = null;
+            double bestScore = 0;
+            foreach (var kv in hist)
+            {
+                double left = 0, right = 0;
+                hist.TryGetValue(kv.Key - 1, out left);
+                hist.TryGetValue(kv.Key + 1, out right);
+                double score = kv.Value + left * 0.72 + right * 0.72;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestKey = kv.Key;
+                }
+            }
+
+            if (bestKey.HasValue) return bestKey.Value * bin;
+            return Median(medGaps);
+        }
+
+        private static BeatCandidate NearestCandidate(List<BeatCandidate> candidates, double center,
+            double windowSec, int startIdx)
+        {
+            BeatCandidate best = null;
+            double bestScore = double.NegativeInfinity;
+            int j = startIdx;
+            while (j < candidates.Count && candidates[j].Time < center - windowSec) j++;
+
+            for (int ni = j; ni < candidates.Count && candidates[ni].Time <= center + windowSec; ni++)
+            {
+                double dist = Math.Abs(candidates[ni].Time - center);
+                double score = candidates[ni].Power * (1.0 - dist / Math.Max(0.001, windowSec) * 0.42);
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    best = candidates[ni];
+                }
+            }
+            return best;
+        }
+
+        private static double ScorePhase(List<BeatCandidate> candidates, double anchorTime,
+            double step, double duration, double p30)
+        {
+            double start = anchorTime;
+            while (start - step > 0.05) start -= step;
+
+            double end = Math.Min(duration, 180);
+            double win = Math.Max(0.055, Math.Min(0.125, step * 0.18));
+
+            double score = 0;
+            int count = 0;
+            int cursor = 0;
+
+            for (double gt = start; gt < end; gt += step)
+            {
+                while (cursor < candidates.Count && candidates[cursor].Time < gt - win) cursor++;
+
+                double bestScore = 0;
+                for (int pi = cursor; pi < candidates.Count && candidates[pi].Time <= gt + win; pi++)
+                {
+                    double dist = Math.Abs(candidates[pi].Time - gt);
+                    double s = candidates[pi].Power * (1.0 - dist / win * 0.44);
+                    if (s > bestScore) bestScore = s;
+                }
+
+                score += bestScore > 0 ? bestScore : -p30 * 0.08;
+                count++;
+            }
+
+            return count > 0 ? score / count : double.NegativeInfinity;
+        }
+
+        public static BeatMap BuildMap(double[] lowEnergy, double[] hitEnergy, double hopSec, double durationSec)
+        {
+            var map = new BeatMap
+            {
+                HopSec = hopSec,
+                AnalyzedAtUtc = DateTime.UtcNow
+            };
+
+            int nFrames = Math.Min(lowEnergy == null ? 0 : lowEnergy.Length,
+                                    hitEnergy == null ? 0 : hitEnergy.Length);
+            map.Frames = nFrames;
+            double duration = durationSec > 0 ? durationSec : nFrames * hopSec;
+            map.Duration = duration;
+
+            if (nFrames < 20)
+            {
+                map.TempoSource = "empty";
+                return map;
+            }
+
+            double lowFloor = Math.Max(0.0004, Percentile(lowEnergy, 0.22, 16000));
+            double lowMid = Math.Max(lowFloor + 0.0002, Percentile(lowEnergy, 0.58, 16000));
+            double lowRef = Math.Max(lowMid + 0.0002, Percentile(lowEnergy, 0.86, 16000));
+            double lowCeil = Math.Max(lowRef + 0.0004, Percentile(lowEnergy, 0.96, 16000));
+            double hitRef = Math.Max(0.0004, Percentile(hitEnergy, 0.86, 16000));
+            map.LowRef = lowRef;
+
+            var onset = new double[nFrames];
+            for (int i = 4; i < nFrames; i++)
+            {
+                double prev = lowEnergy[i - 1] * 0.62 + lowEnergy[i - 2] * 0.28 + lowEnergy[i - 3] * 0.10;
+                double lowRise = Math.Max(0, lowEnergy[i] - prev);
+                double wideRise = Math.Max(0,
+                    (lowEnergy[i] + lowEnergy[i - 1]) * 0.5 -
+                    (lowEnergy[i - 3] + lowEnergy[i - 4]) * 0.5);
+                double peakRise = Math.Max(0, hitEnergy[i] - hitEnergy[i - 2] * 0.84);
+                onset[i] = lowRise * 1.72 + wideRise * 0.86 + peakRise * 0.10;
+            }
+
+            int winN = Math.Max(52, (int)Math.Round(0.82 / hopSec));
+            int minFrameGap = Math.Max(18, (int)Math.Round(0.215 / hopSec));
+
+            var candidates = new List<BeatCandidate>();
+
+            double sumO = 0, sqO = 0;
+            for (int i = 0; i < winN; i++)
+            {
+                double o = onset[i];
+                sumO += o;
+                sqO += o * o;
+            }
+
+            for (int f = winN + 4; f < nFrames - 4; f++)
+            {
+                double mean = sumO / winN;
+                double std = Math.Sqrt(Math.Max(0, sqO / winN - mean * mean));
+                double th = mean + std * 1.66 + lowRef * 0.0038;
+                double o = onset[f];
+
+                if (o > th && o >= onset[f - 1] && o > onset[f + 1])
+                {
+                    int peakF = f;
+                    double peakScore = o + lowEnergy[f] * 0.10;
+                    for (int pf = f - 2; pf <= f + 3; pf++)
+                    {
+                        double ps = onset[pf] + lowEnergy[pf] * 0.10;
+                        if (ps > peakScore)
+                        {
+                            peakScore = ps;
+                            peakF = pf;
+                        }
+                    }
+
+                    double lowTone = Math.Min(2.6, BandAt(lowEnergy, peakF) / lowRef);
+                    double hitTone = Math.Min(2.6, BandAt(hitEnergy, peakF) / hitRef);
+                    double lowRel = Clamp01((BandAt(lowEnergy, peakF) - lowFloor)
+                                            / Math.Max(0.0001, lowCeil - lowFloor));
+                    double score = (o - th) / Math.Max(0.0006,
+                        std + mean * 0.38 + lowRef * 0.012);
+
+                    if (score > 0.16 && (lowTone > 0.32 || lowRel > 0.22 || hitTone > 0.52))
+                    {
+                        var cand = new BeatCandidate
+                        {
+                            Frame = peakF,
+                            Time = peakF * hopSec,
+                            Score = score,
+                            LowTone = lowTone,
+                            HitTone = hitTone,
+                            LowRel = lowRel,
+                            Raw = o
+                        };
+                        cand.Power = score * 0.56
+                            + Math.Pow(Clamp01((lowTone - 0.22) / 1.42), 0.82) * 0.34
+                            + Math.Min(1.5, hitTone) * 0.08
+                            + lowRel * 0.10;
+
+                        BeatCandidate last = candidates.Count > 0 ? candidates[candidates.Count - 1] : null;
+                        if (last != null && cand.Frame - last.Frame < minFrameGap)
+                        {
+                            if (cand.Power > last.Power)
+                                candidates[candidates.Count - 1] = cand;
+                        }
+                        else
+                        {
+                            candidates.Add(cand);
+                        }
+                    }
+                }
+
+                double oldO = onset[f - winN];
+                double nextO = onset[f];
+                sumO += nextO - oldO;
+                sqO += nextO * nextO - oldO * oldO;
+            }
+
+            map.CandidateCount = candidates.Count;
+
+            if (candidates.Count == 0)
+            {
+                map.TempoSource = "empty";
+                return map;
+            }
+
+            var powers = candidates.Select(c => c.Power).ToList();
+            double p30 = Percentile(powers.ToArray(), 0.30, 16000);
+            double p50 = Percentile(powers.ToArray(), 0.50, 16000);
+            double p90 = Math.Max(p50 + 0.001, Percentile(powers.ToArray(), 0.90, 16000));
+            double p96 = Math.Max(p90 + 0.001, Percentile(powers.ToArray(), 0.965, 16000));
+
+            var strong = candidates.Where(c => c.Power >= p50 && c.LowTone > 0.34).ToList();
+            if (strong.Count < 16) strong = candidates.ToList();
+
+            double globalStep = EstimateStep(strong);
+            if (globalStep <= 0) globalStep = EstimateStep(candidates);
+            if (globalStep <= 0) globalStep = 0.50;
+            globalStep = ClampRange(globalStep, 0.32, 0.86);
+
+            // Phase / anchor selection over the first 180s.
+            var phaseSource = strong
+                .Where(c => c.Time < Math.Min(duration, 180))
+                .Take(72)
+                .ToList();
+            if (phaseSource.Count == 0) phaseSource = strong.Take(1).ToList();
+
+            double bestAnchor = phaseSource.Count > 0 ? phaseSource[0].Time : 0;
+            double bestAnchorScore = double.NegativeInfinity;
+            for (int i = 0; i < phaseSource.Count; i++)
+            {
+                double s = ScorePhase(candidates, phaseSource[i].Time, globalStep, duration, p30);
+                if (s > bestAnchorScore)
+                {
+                    bestAnchorScore = s;
+                    bestAnchor = phaseSource[i].Time;
+                }
+            }
+
+            double halfStep = globalStep * 0.5;
+            if (halfStep >= 0.31)
+            {
+                double halfScore = ScorePhase(candidates, bestAnchor, halfStep, duration, p30);
+                if (halfScore > bestAnchorScore * 1.04) globalStep = halfStep;
+            }
+
+            double anchor = bestAnchor;
+            while (anchor - globalStep > 0.05) anchor -= globalStep;
+
+            // Per-section step (72s, or 96s for >1h sets), smoothed toward neighbors.
+            double sectionLen = duration > 3600 ? 96 : 72;
+            int sectionCount = Math.Max(1, (int)Math.Ceiling(duration / sectionLen));
+            var sectionSteps = new List<double>();
+            for (int si = 0; si < sectionCount; si++)
+            {
+                double t0 = si * sectionLen;
+                double t1 = Math.Min(duration, t0 + sectionLen);
+                var seg = strong.Where(c => c.Time >= t0 && c.Time < t1).ToList();
+
+                double prevStep = sectionSteps.Count > 0 ? sectionSteps[sectionSteps.Count - 1] : globalStep;
+                double localStep = EstimateStep(seg);
+                if (localStep <= 0) localStep = prevStep;
+                if (localStep <= 0) localStep = globalStep;
+
+                if (prevStep > 0)
+                    localStep = ClampRange(localStep, prevStep * 0.94, prevStep * 1.06);
+                if (globalStep > 0)
+                    localStep = ClampRange(localStep, globalStep * 0.86, globalStep * 1.14);
+
+                sectionSteps.Add(prevStep > 0
+                    ? localStep * 0.30 + prevStep * 0.70
+                    : localStep);
+            }
+
+            Func<double, double> stepAt = delegate(double time)
+            {
+                int idx = (int)Math.Floor(time / sectionLen);
+                if (idx < 0) idx = 0;
+                if (idx > sectionSteps.Count - 1) idx = sectionSteps.Count - 1;
+                double v = sectionSteps[idx];
+                if (v <= 0) v = globalStep;
+                if (v <= 0) v = 0.50;
+                return v;
+            };
+
+            var beats = new List<BeatInfo>();
+            int gridIndex = 0;
+            int cursorIdx = 0;
+
+            for (double gridT = anchor; gridT < duration - 0.04; )
+            {
+                double localStep = stepAt(gridT);
+                double winSec = Math.Max(0.060, Math.Min(0.135, localStep * 0.20));
+
+                while (cursorIdx < candidates.Count && candidates[cursorIdx].Time < gridT - winSec)
+                    cursorIdx++;
+
+                BeatCandidate bestCand = NearestCandidate(candidates, gridT, winSec, cursorIdx);
+
+                int gf = (int)Math.Round(gridT / hopSec);
+                if (gf < 0) gf = 0;
+                if (gf > nFrames - 1) gf = nFrames - 1;
+
+                double gridLow = BandAt(lowEnergy, gf);
+                double gridHit = BandAt(hitEnergy, gf);
+                double gridLowTone = Math.Min(2.6, gridLow / lowRef);
+                double gridHitTone = Math.Min(2.6, gridHit / hitRef);
+
+                double lowTone = bestCand != null
+                    ? Math.Max(gridLowTone * 0.62, bestCand.LowTone)
+                    : gridLowTone;
+                double hitTone = bestCand != null
+                    ? Math.Max(gridHitTone * 0.62, bestCand.HitTone)
+                    : gridHitTone;
+
+                double distPenalty = bestCand != null
+                    ? 1.0 - Math.Min(1.0, Math.Abs(bestCand.Time - gridT) / winSec) * 0.26
+                    : 0.54;
+
+                double basePower = bestCand != null
+                    ? bestCand.Power * distPenalty
+                    : gridLowTone * 0.25 + gridHitTone * 0.06;
+
+                double powerRel = Clamp01((basePower - p30 * 0.78)
+                    / Math.Max(0.001, p96 - p30 * 0.78));
+                double lowRel = Clamp01((gridLow - lowFloor)
+                    / Math.Max(0.0001, lowCeil - lowFloor));
+                double hitRel = Clamp01((hitTone - 0.26) / 1.70);
+                double kickRel = Clamp01(powerRel * 0.74 + lowRel * 0.22 + hitRel * 0.04);
+
+                bool softGrid = (bestCand == null && lowRel < 0.20) || kickRel < 0.16;
+
+                int slot = gridIndex % 4;
+                string combo = slot == 0 ? "downbeat"
+                    : slot == 1 ? "push"
+                    : slot == 2 ? "drop"
+                    : "rebound";
+                if (kickRel > 0.84 && combo != "downbeat") combo = "accent";
+
+                double visualRel = kickRel > 0.76
+                    ? 0.76 + (kickRel - 0.76) * 0.52
+                    : kickRel;
+
+                double downLift = combo == "downbeat"
+                    ? (visualRel > 0.18 ? (0.016 + visualRel * 0.036) : visualRel * 0.028)
+                    : 0;
+
+                double sectionGate = Clamp01((kickRel - 0.10) / 0.58);
+
+                double impact = Math.Max(0.020, Math.Min(0.88,
+                    0.022 + Math.Pow(visualRel, 1.62) * 0.86 + downLift));
+                double strength = Math.Max(0.12, Math.Min(0.93,
+                    0.13 + Math.Pow(visualRel, 1.12) * 0.68 + downLift * 0.70));
+
+                if (softGrid)
+                {
+                    double softMul = combo == "downbeat" ? 0.48 : 0.30;
+                    impact *= softMul;
+                    strength *= 0.58 + sectionGate * 0.22;
+                }
+
+                double timingPull = bestCand != null
+                    ? 0.24 + Clamp01((kickRel - 0.25) / 0.65) * 0.46
+                    : 0;
+                double sourceTime = bestCand != null
+                    ? gridT * (1 - timingPull) + bestCand.Time * timingPull
+                    : gridT;
+
+                bool cameraActive = impact >= 0.13
+                    || (combo == "downbeat" && kickRel >= 0.14)
+                    || (bestCand != null && kickRel >= 0.18);
+
+                double lowMix = Math.Max(0.42, Math.Min(0.90,
+                    0.52 + visualRel * 0.32 + lowTone * 0.035 - (combo == "accent" ? 0.10 : 0)));
+                double bodyMix = Math.Max(0.035, Math.Min(0.54,
+                    0.060 + visualRel * 0.12
+                    + (combo == "push" ? 0.18 : 0)
+                    + (combo == "drop" ? 0.24 : 0)));
+                double snapMix = Math.Max(0.015, Math.Min(0.62,
+                    0.026
+                    + (combo == "accent" ? 0.40 : 0)
+                    + (combo == "rebound" ? 0.08 : 0)
+                    + visualRel * 0.038));
+
+                var beat = new BeatInfo
+                {
+                    Index = beats.Count,
+                    Time = sourceTime,
+                    Strength = strength,
+                    Confidence = Math.Max(0.44, Math.Min(0.99,
+                        0.46 + kickRel * 0.43 + (bestCand != null ? 0.08 : -0.03))),
+                    Impact = impact,
+                    Primary = cameraActive,
+                    Camera = cameraActive,
+                    Pulse = impact > 0.16 || (combo == "downbeat" && kickRel >= 0.18),
+                    Combo = combo,
+                    Step = localStep,
+                    Low = lowMix,
+                    Body = bodyMix,
+                    Snap = snapMix,
+                    Mass = Math.Max(0.36, Math.Min(0.94,
+                        lowMix * 0.72 + Math.Pow(visualRel, 1.22) * 0.24)),
+                    Sharpness = Math.Max(0.03, Math.Min(0.28, snapMix * 1.18))
+                };
+                beats.Add(beat);
+
+                gridIndex++;
+                gridT += localStep;
+            }
+
+            map.Kicks = beats.Select(b => b.Time).ToList();
+            map.Beats = beats;
+            map.CameraBeats = beats.Where(b => b.Camera).ToList();
+            map.PulseBeats = beats
+                .Where(b => b.Pulse && (b.Impact >= 0.16 || b.Combo == "downbeat"))
+                .Select(b => new PulseBeat
+                {
+                    Time = b.Time,
+                    Strength = b.Strength,
+                    Impact = b.Impact,
+                    Combo = b.Combo,
+                    Low = b.Low,
+                    Body = b.Body,
+                    Snap = b.Snap
+                })
+                .ToList();
+
+            map.GridStep = globalStep;
+            map.SectionSteps = sectionSteps;
+            map.VisualBeatCount = map.CameraBeats.Count;
+            map.TempoSource = "offline";
+            map.Duration = duration;
+
+            return map;
+        }
+    }
+}

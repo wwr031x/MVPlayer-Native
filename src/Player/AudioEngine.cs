@@ -1,0 +1,1545 @@
+// 播放引擎：WPF MediaPlayer 封装（WinForms 里用 WPF 播放器是唯一不需要第三方解码器的可靠方案）。
+// 负责：开流 / 暂停 / seek / 音量 / 结束与失败事件 / 失败重试 / 位置轮询。
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Media;
+using MVPlayerNative.Core;
+using MVPlayerNative.Platforms;
+
+namespace MVPlayerNative.Player
+{
+    internal enum PlayState { Idle, Opening, Playing, Paused, Failed }
+
+    internal sealed class AudioEngine : IDisposable
+    {
+        // MediaPlayer 是延迟创建的：直接在内核里 new 会触发 WMP 的 COM 初始化，
+        // 而这台机器装了一堆蓝牙音频设备（Xiaomi/HUAWEI 好几个），COM 枚举它们要等
+        // 两分多钟超时，表现就是「程序启动了但窗口两分钟不出来」。
+        // 所以构造 AudioEngine 时不碰它，等真正第一次要播放（或预热）时再建。
+        private MediaPlayer _mpCore;
+        private bool _mpEventsHooked;
+        private MediaPlayer _mp
+        {
+            get
+            {
+                if (_mpCore == null)
+                {
+                    _mpCore = new MediaPlayer();
+                    _mpCore.Volume = _volume;
+                    if (!_mpEventsHooked)
+                    {
+                        _mpEventsHooked = true;
+                        _mpCore.MediaOpened += OnOpened;
+                        _mpCore.MediaEnded += OnEnded;
+                        _mpCore.MediaFailed += OnFailed;
+                        _mpCore.BufferingStarted += (s, e) => { };
+                    }
+                }
+                return _mpCore;
+            }
+        }
+
+        // ---- 可选 WASAPI 后端（实验）----
+        // _useWasapi 为 false 时下面这些东西全是 null，所有方法走原来的 MediaPlayer 路径，零风险。
+        private bool _useWasapi;
+        // ---- waveOut 后端（winmm，PCM 直推）----
+        private bool _useWaveOut;
+        private int _preferredWaveDev = -1;   // -1=系统默认；否则 waveOut 设备索引
+        private WaveOutPlayer _wp;
+        private volatile bool _wpStop = true;
+        private volatile bool _wpPaused;
+        private bool _wpEnded;
+        private long _wpDurMs;
+        private long _wpPosBase;
+        private long _wpPlayed;
+        private int _wpTick0;
+        private int _wpChunks;
+        private System.IO.FileStream _waveDump;
+        private int _waveDumpCount;
+        private readonly object _wpGate = new object();
+        private MfDecoder _mfDec;
+        private WasapiOut _wo;
+        private volatile bool _wStop;
+        private long _wPosBaseMs;       // seek 后的基准位置
+        private long _wPlayedMs;        // 自上次 seek 起已播放的毫秒
+        private bool _wPaused;
+        private double _wVol = 0.85;
+        private double _rtVol = 0.85;
+        private readonly object _gate = new object();
+
+        public event Action<Exception> Failed;
+        public event Action Ended;
+        public event Action Opened;
+        /// <summary>系统媒体键（WM_APPCOMMAND）：PlayPause / Next / Prev / Stop。UI 层在这里挂队列操作。</summary>
+        public event Action<MediaCommand> MediaCommandReceived;
+
+        private double _volume = 0.85;
+        private PlayState _state = PlayState.Idle;
+        private string _currentUrl = "";
+        private int _openSeq;
+
+        public AudioEngine()
+        {
+            // 故意不在这里碰 MediaPlayer（见字段说明），第一次访问 _mp 时才会真正创建。
+        }
+
+        /// <summary>关闭 MediaPlayer（没创建过就什么都不做，避免为了 Close 而触发那两分钟的 COM 初始化）。</summary>
+        private void CloseMp()
+        {
+            if (_mpCore == null) return;
+            try { _mpCore.Close(); } catch { }
+        }
+
+        /// <summary>
+        /// 后台预热：提前把那两分钟的 WMP COM 初始化跑掉，免得用户第一次点播放卡住。
+        /// 必须由宿主在 UI 线程上调（MediaPlayer 要 STA）。
+        /// </summary>
+        public void Warmup()
+        {
+            try { var m = _mp; if (m != null) { } } catch { }
+        }
+
+        public PlayState State { get { return _state; } }
+        public string CurrentUrl { get { return _currentUrl; } }
+
+        public double Volume
+        {
+            get { return _volume; }
+            set
+            {
+                _volume = Math.Max(0, Math.Min(1, value));
+                _wVol = _volume;
+                _rtVol = _volume;
+                if (_wo != null) _wo.Gain = (float)_volume;
+                if (_wp != null) _wp.Volume = (int)Math.Round(_volume * 100);
+                try { _mp.Volume = _volume; } catch { }
+            }
+        }
+
+        /// <summary>播放/暂停时做淡入淡出用的瞬时音量（不影响 _volume 记忆值）。</summary>
+        public void SetRealtimeVolume(double v)
+        {
+            _rtVol = Math.Max(0, Math.Min(1, v));
+            if (_wo != null) _wo.Gain = (float)_rtVol;
+            try { _mp.Volume = Math.Max(0, Math.Min(1, v)); } catch { }
+        }
+
+        public TimeSpan Position
+        {
+            get
+            {
+                if (_useWaveOut) return TimeSpan.FromMilliseconds(WavePositionMs());
+                if (_useWasapi)
+                {
+                    long ms = WasapiPositionMs();
+                    return TimeSpan.FromMilliseconds(ms);
+                }
+                try { return _mp.Position; } catch { return TimeSpan.Zero; }
+            }
+            set
+            {
+                if (_useWaveOut) { WaveSeek((long)value.TotalMilliseconds); return; }
+                if (_useWasapi) { WasapiSeek((long)value.TotalMilliseconds); return; }
+                try { _mp.Position = value; } catch { }
+            }
+        }
+
+        public TimeSpan Duration
+        {
+            get
+            {
+                if (_useWaveOut) return TimeSpan.FromMilliseconds(_wpDurMs);
+                if (_useWasapi) return TimeSpan.FromMilliseconds(_wDurMs);
+                try
+                {
+                    if (_mp.NaturalDuration.HasTimeSpan) return _mp.NaturalDuration.TimeSpan;
+                }
+                catch { }
+                return TimeSpan.Zero;
+            }
+        }
+
+        public double PositionSec
+        {
+            get { var p = Position; return p.TotalSeconds; }
+            set { try { Position = TimeSpan.FromSeconds(value < 0 ? 0 : value); } catch { } }
+        }
+
+        public double DurationSec { get { return Duration.TotalSeconds; } }
+
+        /// <summary>打开并播放一个流地址。seq 变化时旧的开门回调会被丢弃。</summary>
+        /// <summary>切到 WASAPI 后端（实验）。必须在第一次 Open 之前调用。</summary>
+        public void UseWasapi(bool on)
+        {
+            _useWasapi = on;
+            if (on) _useWaveOut = false;
+        }
+
+        /// <summary>切到 waveOut（winmm）后端。与 UseWasapi 互斥。</summary>
+        public void UseWaveOut(bool on)
+        {
+            _useWaveOut = on;
+            if (on) _useWasapi = false;
+        }
+
+        /// <summary>偏好的 waveOut 输出设备（-1=系统默认）。下次打开流时生效。</summary>
+        public int PreferredOutputDeviceId
+        {
+            get { return _preferredWaveDev; }
+            set { _preferredWaveDev = value; }
+        }
+
+        /// <summary>当前是否真正运行在 waveOut 后端（失败回退 MediaPlayer 后为 false）。</summary>
+        public bool IsWaveOut
+        {
+            get { return _useWaveOut; }
+        }
+
+        /// <summary>当前实际输出设备名（waveOut 已打开时为驱动名，否则按偏好解析）。</summary>
+        public string CurrentOutputDeviceName
+        {
+            get
+            {
+                try
+                {
+                    if (_wp != null && !string.IsNullOrEmpty(_wp.DeviceName))
+                        return _wp.DeviceName;
+                }
+                catch { }
+                return AudioDevices.DisplayName(_preferredWaveDev, null);
+            }
+        }
+
+        /// <summary>
+        /// 运行时切换输出设备。waveOut 下重开当前流并尽量恢复播放位置/状态；
+        /// 若当前是内置/WASAPI 且指定了具体设备，会自动切到 waveOut。
+        /// 返回 false 表示未能即时切换（偏好已保存，可重启生效）。
+        /// </summary>
+        public bool SwitchOutputDevice(int id, out string error)
+        {
+            error = "";
+            _preferredWaveDev = id;
+
+            string url = _currentUrl;
+            bool hasUrl = !string.IsNullOrEmpty(url);
+            long posMs = 0;
+            bool wasPlaying = false;
+            if (hasUrl)
+            {
+                try { posMs = (long)Position.TotalMilliseconds; }
+                catch { }
+                wasPlaying = (_state == PlayState.Playing);
+            }
+
+            // 具体设备只能由 waveOut 按索引打开；内置/WASAPI 走系统默认端点。
+            if (id >= 0 && !_useWaveOut)
+            {
+                _useWasapi = false;
+                _useWaveOut = true;
+            }
+
+            if (!_useWaveOut)
+            {
+                error = "当前音频后端不支持即时切换，已保存，重启程序后生效";
+                return false;
+            }
+
+            if (!hasUrl) return true; // 下次播放时用新设备
+
+            // WaveOpen 内部会先 WaveStop（关闭旧解码器/输出），再用新设备打开。
+            WaveOpen(url, false);
+
+            if (!_useWaveOut || _wp == null)
+            {
+                error = "切换到该输出设备失败，已回退到默认输出";
+                if (wasPlaying) { try { Play(); } catch { } }
+                return false;
+            }
+
+            try { WaveSeek(posMs); } catch { }
+            if (wasPlaying) WavePlay();
+            else WavePause();
+            return true;
+        }
+
+        public void Open(string url, bool autoPlay = true)
+        {
+            if (string.IsNullOrEmpty(url)) return;
+            if (_useWaveOut) { WaveOpen(url, autoPlay); return; }
+            if (_useWasapi) { WasapiOpen(url, autoPlay); return; }
+            var seq = Interlocked.Increment(ref _openSeq);
+            _currentUrl = url;
+            _state = PlayState.Opening;
+            try
+            {
+                CloseMp();
+                _mp.Open(new Uri(url, UriKind.Absolute));
+                if (autoPlay) _mp.Play();
+            }
+            catch (Exception ex)
+            {
+                Log.Error("打开音频失败 " + NetSession.Trim(url), ex);
+                _state = PlayState.Failed;
+                Safe(Failed, ex);
+            }
+        }
+
+        public void Play()
+        {
+            if (_useWaveOut) { WavePlay(); return; }
+            if (_useWasapi) { WasapiPlay(); return; }
+            try
+            {
+                _mp.Play();
+                if (_state != PlayState.Opening) _state = PlayState.Playing;
+            }
+            catch (Exception ex) { Log.Warn("play 失败：" + ex.Message); }
+        }
+
+        public void Pause()
+        {
+            if (_useWaveOut) { WavePause(); return; }
+            if (_useWasapi) { WasapiPause(); return; }
+            try
+            {
+                _mp.Pause();
+                if (_state == PlayState.Playing) _state = PlayState.Paused;
+            }
+            catch (Exception ex) { Log.Warn("pause 失败：" + ex.Message); }
+        }
+
+        public void Stop()
+        {
+            if (_useWaveOut) { WaveStop(); return; }
+            if (_useWasapi) { WasapiStop(); return; }
+            try { _mp.Stop(); } catch { }
+            _state = PlayState.Idle;
+        }
+
+        public void Close()
+        {
+            if (_useWaveOut) { WaveStop(); return; }
+            if (_useWasapi) { WasapiStop(); return; }
+            try { CloseMp(); } catch { }
+            _currentUrl = "";
+            _state = PlayState.Idle;
+        }
+
+        /// <summary>
+        /// 处理 WndProc 收到的 WM_APPCOMMAND（媒体键 / 耳机线控 / 键盘多媒体键）。
+        /// 返回 true 表示这条消息已被消费：调用方应当 <c>m.Result = (IntPtr)1; return;</c>，不要再交给 base.WndProc
+        /// （否则 DefWindowProc 会把它翻译成 WM_KEYDOWN，同一个按键触发两次）。
+        /// Stop / Pause / 暂停态下的 Play 引擎自己就能做；PlayPause / Next / Prev 依赖队列，只发事件。
+        /// </summary>
+        public bool HandleAppCommandMessage(IntPtr lParam)
+        {
+            MediaCommand cmd = MediaKey.Map(MediaKey.CommandFromLParam(lParam));
+            if (cmd == MediaCommand.None) return false;
+
+            if (cmd == MediaCommand.Stop)
+            {
+                Stop();
+            }
+            else if (cmd == MediaCommand.Pause)
+            {
+                Pause();
+            }
+            else if (cmd == MediaCommand.Play)
+            {
+                if (_state == PlayState.Paused) Play();
+            }
+
+            var h = MediaCommandReceived;
+            if (h != null)
+            {
+                try { h(cmd); } catch (Exception ex) { Log.Error("媒体键回调异常", ex); }
+            }
+            return true;
+        }
+
+        private void OnOpened(object s, EventArgs e)
+        {
+            _state = PlayState.Playing;
+            Safe(Opened, null);
+        }
+
+        private void OnEnded(object s, EventArgs e)
+        {
+            _state = PlayState.Idle;
+            Safe(Ended, null);
+        }
+
+        private void OnFailed(object s, ExceptionEventArgs e)
+        {
+            var ex = e.ErrorException ?? new Exception("媒体加载失败");
+            Log.Warn("MediaFailed: " + ex.Message + " url=" + NetSession.Trim(_currentUrl));
+            _state = PlayState.Failed;
+            Safe(Failed, ex);
+        }
+
+        private static void Safe(Action a, object _)
+        {
+            if (a == null) return;
+            try { a(); } catch (Exception ex) { Log.Error("事件回调异常", ex); }
+        }
+
+        private static void Safe(Action<Exception> a, Exception ex)
+        {
+            if (a == null) return;
+            try { a(ex); } catch (Exception e2) { Log.Error("事件回调异常", e2); }
+        }
+
+        // ================== WASAPI 后端（实验）==================
+        // 设计要点：
+        //  - 解码（MfDecoder）和输出（WasapiOut）都是拉模式，设备要数据时回调里读一块 PCM，天然对齐；
+        //  - 进度用「seek 基准 + 自上次 seek 起的播放时长」推算，不依赖解码器的内部时钟；
+        //  - 任何一步失败都回退到 MediaPlayer，不让用户没声音。
+
+        private long _wDurMs;
+        private long _wTick0;
+        private bool _wEnded;
+        private readonly object _wGate = new object();
+
+        // ================= 十段均衡 =================
+        // 只有 WASAPI / waveOut 后端能插 DSP；内置 MediaPlayer 没有 PCM 出口，设成内置时均衡不生效。
+        private readonly Equalizer _eq = new Equalizer();
+        private int _outRate = 48000;
+        private int _outCh = 2;
+        private bool _eqOn;
+        private readonly float[] _eqGains = new float[Equalizer.Bands];
+
+        /// <summary>把均衡设置同步到当前输出后端（MainForm 在设置变化时调用）。</summary>
+        public void SyncEq(bool enabled, float[] gainsDb)
+        {
+            _eqOn = enabled;
+            if (gainsDb != null)
+            {
+                int n = gainsDb.Length < Equalizer.Bands ? gainsDb.Length : Equalizer.Bands;
+                for (int i = 0; i < n; i++) _eqGains[i] = gainsDb[i];
+            }
+            _eq.Configure(_outRate, _outCh, _eqOn, _eqGains);
+        }
+
+        // ================= waveOut 后端 =================
+
+        private void WaveOpen(string url, bool autoPlay)
+        {
+            WaveStop();
+            try
+            {
+                var dec = new MfDecoder();
+                dec.Open(url, 0, 0);
+                if (!dec.PcmOk)
+                {
+                    Log.Warn("[waveout] 解码器无法输出未压缩 PCM，回退 MediaPlayer");
+                    try { dec.Dispose(); } catch { }
+                    _useWaveOut = false;
+                    throw new InvalidOperationException("解码器无法输出未压缩 PCM");
+                }
+                var wp = new WaveOutPlayer();
+                int rate = dec.SampleRate > 0 ? dec.SampleRate : 44100;
+                int ch = dec.Channels > 0 ? dec.Channels : 2;
+                if (!wp.Open(rate, ch))
+                {
+                    Log.Warn("[waveout] 打开失败，回退 MediaPlayer：" + wp.LastError);
+                    try { dec.Dispose(); } catch { }
+                    _useWaveOut = false;
+                    Open(url, autoPlay);
+                    return;
+                }
+                lock (_wpGate)
+                {
+                    _mfDec = dec;
+                    _wp = wp;
+                    _wpDurMs = dec.DurationHns / 10000;
+                    _wpPosBase = 0;
+                    _wpPlayed = 0;
+                    _wpTick0 = Environment.TickCount;
+                    _wpStop = false;
+                    _wpEnded = false;
+                    _wpPaused = false;
+                }
+                wp.NeedData = new Action<byte[], int>(WaveOutNeedData);
+                _outRate = rate;
+                _outCh = ch;
+                _eq.Configure(_outRate, _outCh, _eqOn, _eqGains);
+                wp.Volume = (int)Math.Round(_volume * 100);
+                _state = PlayState.Playing;
+                _currentUrl = url;
+                if (!autoPlay) { _wpPaused = true; wp.Pause(); }
+                if (_wpDurMs <= 0)
+                {
+                    try
+                    {
+                        _mp.Open(new Uri(url));
+                        _mp.Play();
+                        _mp.Pause();
+                        if (_mp.NaturalDuration.HasTimeSpan) _wpDurMs = (long)_mp.NaturalDuration.TimeSpan.TotalMilliseconds;
+                        CloseMp();
+                    }
+                    catch { }
+                }
+                Log.Info("[waveout] 已切到 waveOut 后端：" + rate + "Hz/" + ch + "ch dur=" + _wpDurMs + "ms");
+                Safe(Opened, null);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("[waveout] 打开失败，回退 MediaPlayer：" + ex.Message);
+                WaveStop();
+                _useWaveOut = false;
+                Open(url, autoPlay);
+            }
+        }
+
+        private void WaveOutNeedData(byte[] buf, int frames)
+        {
+            var dec = _mfDec;
+            if (dec == null || _wpStop || _wpPaused)
+            {
+                Array.Clear(buf, 0, buf.Length);
+                return;
+            }
+            int ba = dec.BlockAlign > 0 ? dec.BlockAlign : 4;
+            int want = frames * ba;
+            if (want > buf.Length) want = buf.Length;
+            int got = 0;
+            while (got < want)
+            {
+                int n;
+                try { n = dec.Read(buf, got, want - got); }
+                catch { n = 0; }
+                if (n <= 0) break;
+                got += n;
+                if (dec.Eof) break;
+            }
+            // 不足部分必须清零，否则残留上一块数据 => 明显的爆音
+            if (got < want) Array.Clear(buf, got, want - got);
+
+            // 十段均衡：在交给声卡之前做（PCM 是 16bit 交错，按块对齐算帧数）
+            if (_eq.Active && got > 0)
+            {
+                int ech = dec.Channels > 0 ? dec.Channels : 2;
+                int eba = dec.BlockAlign > 0 ? dec.BlockAlign : ech * 2;
+                _eq.Process(buf, got / eba, ech);
+            }
+
+            // 调试：把真实交给声卡的 PCM 前 20 块存盘，事后判断是不是音乐波形
+            if (_waveDumpCount < 20)
+            {
+                _waveDumpCount++;
+                try
+                {
+                    if (_waveDump == null)
+                    {
+                        string dp = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mvplayer-wavedump.raw");
+                        _waveDump = new System.IO.FileStream(dp, System.IO.FileMode.Create, System.IO.FileAccess.Write);
+                    }
+                    _waveDump.Write(buf, 0, want);
+                }
+                catch { }
+            }
+
+            _wpChunks++;
+            if (_wpChunks == 1)
+            {
+                int peak = 0;
+                int lim = want < 4000 ? want : 4000;
+                for (int q = 0; q + 1 < lim; q += 2)
+                {
+                    short sv0 = (short)(buf[q] | (buf[q + 1] << 8));
+                    int a0 = sv0 < 0 ? -sv0 : sv0;
+                    if (a0 > peak) peak = a0;
+                }
+                MVPlayerNative.Core.Log.Info("[waveout] chunk=" + _wpChunks + " got=" + got + " want=" + want
+                    + " peak=" + peak + " rtVol=" + _rtVol.ToString("F2"));
+            }
+
+            // 软件音量（用实时增益 _rtVol，而不是 _volume ——
+            // 切歌淡出会把 _volume 置 0，用它就会永久静音）
+            double g = _rtVol;
+            if (g < 0.999)
+            {
+                for (int i = 0; i + 1 < want; i += 2)
+                {
+                    short sv = (short)(buf[i] | (buf[i + 1] << 8));
+                    int iv = (int)(sv * g);
+                    if (iv > 32767) iv = 32767; else if (iv < -32768) iv = -32768;
+                    buf[i] = (byte)(iv & 0xFF);
+                    buf[i + 1] = (byte)((iv >> 8) & 0xFF);
+                }
+            }
+            if (dec.Eof && !_wpEnded)
+            {
+                _wpEnded = true;
+                _wp.PlayedToEnd();
+            }
+        }
+
+        private long WavePositionMs()
+        {
+            lock (_wpGate)
+            {
+                long played = _wpPlayed;
+                if (!_wpStop && !_wpPaused) played += Math.Max(0, Environment.TickCount - _wpTick0);
+                long ms = _wpPosBase + played;
+                if (_wpDurMs > 0 && ms > _wpDurMs) ms = _wpDurMs;
+                if (ms < 0) ms = 0;
+                return ms;
+            }
+        }
+
+        private void WaveSeek(long ms)
+        {
+            var dec = _mfDec;
+            if (dec == null) return;
+            if (ms < 0) ms = 0;
+            try { dec.SeekMs(ms); } catch { }
+            if (_wp != null) _wp.Flush();
+            lock (_wpGate)
+            {
+                _wpPosBase = ms;
+                _wpPlayed = 0;
+                _wpTick0 = Environment.TickCount;
+                _wpEnded = false;
+            }
+            if (_wp != null) _wp.ResumeEof();
+        }
+
+        private void WavePlay()
+        {
+            if (_wp == null) return;
+            _wpPaused = false;
+            lock (_wpGate) { _wpTick0 = Environment.TickCount; }
+            _wp.Resume();
+            _state = PlayState.Playing;
+        }
+
+        private void WavePause()
+        {
+            if (_wp == null) return;
+            if (!_wpPaused)
+            {
+                lock (_wpGate)
+                {
+                    _wpPlayed += Math.Max(0, Environment.TickCount - _wpTick0);
+                    _wpTick0 = Environment.TickCount;
+                }
+            }
+            _wpPaused = true;
+            _wp.Pause();
+            if (_state == PlayState.Playing) _state = PlayState.Paused;
+        }
+
+        private void WaveStop()
+        {
+            _wpStop = true;
+            _wpPaused = false;
+            WaveOutPlayer wp = null;
+            MfDecoder dec = null;
+            lock (_wpGate)
+            {
+                wp = _wp;
+                _wp = null;
+                dec = _mfDec;
+                _mfDec = null;
+            }
+            if (wp != null) { try { wp.Close(); } catch { } }
+            if (dec != null) { try { dec.Dispose(); } catch { } }
+            _state = PlayState.Idle;
+        }
+
+        private void WasapiOpen(string url, bool autoPlay)
+        {
+            WasapiStop();
+            try
+            {
+                var dec = new MfDecoder();
+                dec.Open(url, 0, 0);
+                // 没锁到未压缩 PCM 说明本机 MF 没法把压缩流解成 PCM；此时再按 PCM 读会得到压缩帧，
+                // 送进设备就是满屏电流声 —— 直接抛给调用方回退 MediaPlayer，宁可不用 WASAPI 也不炸耳朵。
+                if (!dec.PcmOk) throw new InvalidOperationException("解码器无法输出未压缩 PCM（MF 缺解码器/转换器）");
+                var wo = new WasapiOut();
+                wo.SourceRate = dec.SampleRate > 0 ? dec.SampleRate : 44100;
+                wo.SourceChannels = dec.Channels > 0 ? dec.Channels : 2;
+                lock (_wGate)
+                {
+                    _mfDec = dec;
+                    _wo = wo;
+                    _wDurMs = dec.DurationHns / 10000;
+                    _wPosBaseMs = 0;
+                    _wPlayedMs = 0;
+                    _wEnded = false;
+                    _wStop = false;
+                    _wTick0 = Environment.TickCount;
+                }
+                wo.NeedData += new Action<byte[], int>(WasapiNeedData);
+                _outRate = wo.SourceRate;
+                _outCh = wo.SourceChannels;
+                _eq.Configure(_outRate, _outCh, _eqOn, _eqGains);
+                wo.Gain = (float)_wVol;
+                wo.Start();
+                if (!autoPlay) wo.Pause();
+                _state = PlayState.Playing;
+                _currentUrl = url;
+                _wPaused = false;
+                _wPlayedMs = 0;
+                _wTick0 = Environment.TickCount;
+                if (!autoPlay) { _wPaused = true; _wo.Pause(); }
+                if (_wDurMs <= 0)
+                {
+                    // 解码器没给时长就用 MediaPlayer 兜底（只用来画进度条和判断 EOF，不影响出声）
+                    try
+                    {
+                        _mp.Open(new Uri(url));
+                        _mp.Play();
+                        _mp.Pause();
+                        if (_mp.NaturalDuration.HasTimeSpan) _wDurMs = (long)_mp.NaturalDuration.TimeSpan.TotalMilliseconds;
+                        CloseMp();
+                    }
+                    catch { }
+                }
+                Log.Info("[wasapi] 已切到 WASAPI 后端：" + (dec.SampleRate) + "Hz/" + dec.Channels + "ch");
+                Safe(Opened, null);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("[wasapi] 打开失败，回退 MediaPlayer：" + ex.Message);
+                WasapiStop();
+                _useWasapi = false;
+                Open(url, autoPlay);
+            }
+        }
+
+        private void WasapiNeedData(byte[] buf, int frames)
+        {
+            var dec = _mfDec;
+            if (dec == null || _wStop)
+            {
+                Array.Clear(buf, 0, buf.Length);
+                return;
+            }
+
+            if (_wPaused) { Array.Clear(buf, 0, buf.Length); return; }
+
+            int want = frames * dec.BlockAlign;
+            if (want > buf.Length) want = buf.Length;
+            // 解码器一次只吐一小块（实测 443 字节，而这里要 1776），
+            // 只读一次剩下全用 0 填 => 每帧夹着一段静音，听起来就是"电流声/咔哒声"。
+            // 必须循环累积到填满或 EOF。
+            int got = 0;
+            while (got < want)
+            {
+                int n;
+                try { n = dec.Read(buf, got, want - got); }
+                catch { n = 0; }
+                if (n <= 0) break;
+                got += n;
+                if (dec.Eof) break;
+            }
+
+            if (got < want) Array.Clear(buf, got, want - got);   // 不足部分必须清零，否则残留上一块数据
+
+            if (got <= 0)
+            {
+                Array.Clear(buf, 0, buf.Length);
+                if (dec.Eof && !_wEnded)
+                {
+                    _wEnded = true;
+                    try { Safe(Ended, null); } catch { }
+                }
+                return;
+            }
+            if (got < buf.Length) Array.Clear(buf, got, buf.Length - got);
+
+            // 十段均衡：在交给声卡之前做（PCM 是 16bit 交错，按块对齐算帧数）
+            if (_eq.Active)
+            {
+                int ech = dec.Channels > 0 ? dec.Channels : 2;
+                int eba = dec.BlockAlign > 0 ? dec.BlockAlign : ech * 2;
+                _eq.Process(buf, got / eba, ech);
+            }
+        }
+
+        private void WasapiPlay()
+        {
+            if (_wo == null) return;
+            _wPaused = false;
+            _wTick0 = Environment.TickCount;
+            _wo.Resume();
+            if (_state != PlayState.Opening) _state = PlayState.Playing;
+        }
+
+        private void WasapiPause()
+        {
+            if (_wo == null) return;
+            if (!_wPaused)
+            {
+                _wPlayedMs += Math.Max(0, Environment.TickCount - _wTick0);
+                _wPaused = true;
+            }
+            _wo.Pause();
+            if (_state == PlayState.Playing) _state = PlayState.Paused;
+        }
+
+        private void WasapiStop()
+        {
+            _wStop = true;
+            _wPaused = true;
+            lock (_wGate)
+            {
+                if (_wo != null) { try { _wo.Dispose(); } catch { } _wo = null; }
+                if (_mfDec != null) { try { _mfDec.Dispose(); } catch { } _mfDec = null; }
+            }
+            _wPlayedMs = 0;
+            _wPosBaseMs = 0;
+        }
+
+        private long WasapiPositionMs()
+        {
+            long baseMs = _wPosBaseMs + _wPlayedMs;
+            if (!_wPaused && _wo != null) baseMs += Math.Max(0, Environment.TickCount - _wTick0);
+            if (_wDurMs > 0 && baseMs > _wDurMs) baseMs = _wDurMs;
+            return baseMs;
+        }
+
+        private void WasapiSeek(long ms)
+        {
+            if (_mfDec == null) return;
+            if (ms < 0) ms = 0;
+            try
+            {
+                _mfDec.SeekMs(ms);
+                if (_wo != null) _wo.Flush();
+                lock (_wGate)
+                {
+                    _wPosBaseMs = ms;
+                    _wPlayedMs = 0;
+                    _wEnded = false;
+                    _wTick0 = Environment.TickCount;
+                }
+            }
+            catch (Exception ex) { Log.Warn("[wasapi] seek 失败：" + ex.Message); }
+        }
+
+        public void Dispose()
+        {
+            try { WasapiStop(); } catch { }
+            try { CloseMp(); } catch { }
+        }
+    }
+
+    // =========================================================================
+    // 播放链路健壮性层（对齐 Electron 版 app.js 第 2 节）
+    //   2.1  多来源解析重试：按顺序试，单个来源 6.5s 超时，最多试 3 个源，全部失败才报错
+    //   2.5  不可播四档提示：需要付费/VIP · 该平台暂时不可用 · 网络超时 · 全部来源失败
+    //   2.7  下一首预取：播放开始后异步预取「下一首的地址 + 歌词」，缓存上限 60 条，超了整体清空
+    //   2.18 媒体键：WM_APPCOMMAND 的 MediaPlayPause / MediaNextTrack / MediaPreviousTrack / MediaStop
+    // 这里只新增类型（以及 AudioEngine 上的新成员），不改动原有播放行为。
+    // =========================================================================
+
+    /// <summary>不可播原因分档（对齐 Electron 版 2.5 的四档文案）。</summary>
+    internal enum UnplayableKind
+    {
+        None = 0,
+        /// <summary>需要付费 / VIP。</summary>
+        Vip = 1,
+        /// <summary>该平台暂时不可用（版权限制 / 已下架 / 未登录拿不到）。</summary>
+        PlatformUnavailable = 2,
+        /// <summary>解析播放地址网络超时。</summary>
+        NetworkTimeout = 3,
+        /// <summary>多来源全部失败。</summary>
+        AllSourcesFailed = 4,
+    }
+
+    /// <summary>四档不可播提示文案。</summary>
+    internal static class PlayFailText
+    {
+        /// <summary>短标题（日志 / 调试用）。</summary>
+        public static string Title(UnplayableKind kind)
+        {
+            switch (kind)
+            {
+                case UnplayableKind.Vip: return "需要付费 / VIP";
+                case UnplayableKind.PlatformUnavailable: return "该平台暂时不可用";
+                case UnplayableKind.NetworkTimeout: return "网络超时";
+                case UnplayableKind.AllSourcesFailed: return "全部来源失败";
+                default: return "未知原因";
+            }
+        }
+
+        /// <summary>
+        /// 拼一条给 Toast 看的完整文案：先分档，再附具体原因，最后按 Electron 2.5 追加「未登录」尾巴。
+        /// fee：歌曲的受限类型（网易云口径 1=VIP / 4=付费专辑 / 8=低音质免费），-1 表示不知道。
+        /// </summary>
+        public static string Message(UnplayableKind kind, string songName, string detail, bool anyLoggedIn, int fee)
+        {
+            string name = string.IsNullOrEmpty(songName) ? "这首歌" : "《" + songName + "》";
+            string head;
+            switch (kind)
+            {
+                case UnplayableKind.Vip:
+                    // 分级：付费专辑 / 低音质免费 / 纯 VIP，别一句话糊过去
+                    if (fee == 4) head = name + "属于付费专辑，需要单独购买才能整首播放";
+                    else if (fee == 8) head = name + "只有低音质可免费听，无损音质需要会员";
+                    else if (!anyLoggedIn) head = name + "需要 VIP，当前未登录、只能试听片段";
+                    else head = name + "需要 VIP，当前账号不是会员、只能试听片段";
+                    break;
+                case UnplayableKind.PlatformUnavailable:
+                    head = name + "所在的平台暂时不可用（版权限制或已下架）";
+                    break;
+                case UnplayableKind.NetworkTimeout:
+                    head = name + "解析播放地址超时，网络不太稳，稍后再试";
+                    break;
+                default:
+                    head = name + "所有来源都取不到播放地址";
+                    break;
+            }
+            // 超时档的标题已经说清原因了，再拼「超时 6.5s」只是噪音
+            if (!string.IsNullOrEmpty(detail) && kind != UnplayableKind.NetworkTimeout)
+                head = head + "：" + detail;
+            if (!anyLoggedIn)
+                head = head + "（当前未登录，点右上角「登录」扫码后再试）";
+            return head;
+        }
+
+        /// <summary>把异常压成一行短消息（日志 / 失败原因里用）。</summary>
+        public static string Short(Exception ex)
+        {
+            if (ex == null) return "未知错误";
+            string m = ex.Message;
+            if (string.IsNullOrEmpty(m)) m = ex.GetType().Name;
+            m = m.Replace("\r", " ").Replace("\n", " ").Trim();
+            if (m.Length > 90) m = m.Substring(0, 90) + "…";
+            return m;
+        }
+    }
+
+    /// <summary>一个播放来源：平台标签 + 该平台下的这首歌（同一首歌可能有多个平台来源）。</summary>
+    internal sealed class PlaySource
+    {
+        public string Platform = "";
+        public Song Song;
+
+        public PlaySource() { }
+
+        public PlaySource(Song song)
+        {
+            Song = song;
+            Platform = song == null ? "" : song.Source;
+        }
+
+        public PlaySource(string platform, Song song)
+        {
+            Platform = platform;
+            Song = song;
+        }
+    }
+
+    /// <summary>多来源解析的结果。</summary>
+    internal sealed class ResolveOutcome
+    {
+        public bool Ok;
+        public bool Cancelled;
+        /// <summary>胜出的来源（StreamUrl / Referer / Cookie 已填好）。</summary>
+        public Song Song;
+        /// <summary>胜出的平台标签。</summary>
+        public string Platform = "";
+        /// <summary>失败时调用方想显示「原名」就用它。</summary>
+        public Song Seed;
+        public UnplayableKind Kind = UnplayableKind.None;
+        public string Detail = "";
+        public int Tried;
+        public int TimeoutCount;
+        public bool AnyLoggedIn = true;
+        /// <summary>每个来源各一句失败原因，按试的顺序。</summary>
+        public List<string> Failures = new List<string>();
+
+        public string Text
+        {
+            get
+            {
+                if (Ok) return "播放地址已就绪";
+                if (Cancelled) return "已取消";
+                string n = "";
+                int fee = -1;
+                if (Song != null) { n = Song.Name; fee = Song.Fee; }
+                else if (Seed != null) { n = Seed.Name; fee = Seed.Fee; }
+                return PlayFailText.Message(Kind, n, Detail, AnyLoggedIn, fee);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 多来源解析器：对齐 Electron 版 app.js:662 resolveStream()。
+    /// 顺序试来源（最多 3 个），每个来源 6.5 秒超时，超时单独计数并累计进失败原因。
+    /// </summary>
+    internal sealed class StreamResolver
+    {
+        /// <summary>SOURCE_MAX_TRIES = 3。</summary>
+        public const int MaxTries = 3;
+        /// <summary>SOURCE_TIMEOUT = 6500ms。</summary>
+        public const int SourceTimeoutMs = 6500;
+        // 首源等这么久就够了：真需要 VIP 的歌服务端会拖着不回，等满 6.5s 再换源太伤体验
+        public const int FirstSourceTimeoutMs = 4000;
+
+        private readonly Aggregator _agg;
+
+        public StreamResolver(Aggregator agg) { _agg = agg; }
+
+        public Aggregator Aggregator { get { return _agg; } }
+
+        /// <summary>
+        /// 把一首歌扩成多来源候选（含跨平台同名冒烟搜索），再按顺序重试解析。
+        /// 不需要跨平台候选时直接用 <see cref="ResolveAsync"/>。
+        /// </summary>
+        public async Task<ResolveOutcome> ResolveSongAsync(Song seed, CancellationToken ct)
+        {
+            var list = new List<PlaySource>();
+            if (seed != null)
+            {
+                List<Song> cands = null;
+                if (_agg != null)
+                {
+                    try { cands = await _agg.BuildPlaySourcesAsync(seed, MaxTries, ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex) { Log.Warn("多来源候选搜索失败：" + PlayFailText.Short(ex)); }
+                }
+                if (cands != null)
+                {
+                    foreach (Song s in cands) list.Add(new PlaySource(s));
+                }
+                if (list.Count == 0) list.Add(new PlaySource(seed));
+            }
+            return await ResolveAsync(list, ct).ConfigureAwait(false);
+        }
+
+        /// <summary>按顺序试来源：第一个拿到 StreamUrl 的胜出；全失败时按四档归因。</summary>
+        public async Task<ResolveOutcome> ResolveAsync(IList<PlaySource> sources, CancellationToken ct)
+        {
+            var outcome = new ResolveOutcome();
+            outcome.AnyLoggedIn = AnyLoggedIn();
+            List<PlaySource> list = Normalize(sources);
+            if (list.Count == 0)
+            {
+                outcome.Kind = UnplayableKind.AllSourcesFailed;
+                outcome.Detail = "没有可用来源";
+                return outcome;
+            }
+            outcome.Seed = list[0].Song;
+
+            UnplayableKind lastKind = UnplayableKind.PlatformUnavailable;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (ct.IsCancellationRequested)
+                {
+                    outcome.Cancelled = true;
+                    outcome.Kind = UnplayableKind.AllSourcesFailed;
+                    outcome.Detail = "已取消";
+                    return outcome;
+                }
+
+                PlaySource ps = list[i];
+                outcome.Tried++;
+                AttemptResult r = await TryOneAsync(ps, ct, i == 0 ? FirstSourceTimeoutMs : SourceTimeoutMs).ConfigureAwait(false);
+                if (r.Cancelled)
+                {
+                    outcome.Cancelled = true;
+                    outcome.Kind = UnplayableKind.AllSourcesFailed;
+                    outcome.Detail = "已取消";
+                    return outcome;
+                }
+                if (r.Timeout) outcome.TimeoutCount++;
+                if (r.Ok)
+                {
+                    outcome.Ok = true;
+                    outcome.Song = ps.Song;
+                    outcome.Platform = ps.Platform;
+                    Log.Info("多来源解析成功：第 " + (i + 1) + " 个源 [" + ps.Platform + "] " + ps.Song.Name
+                             + "（试了 " + outcome.Tried + " 个，超时 " + outcome.TimeoutCount + " 个）");
+                    return outcome;
+                }
+
+                lastKind = r.Kind;
+                outcome.Detail = r.Detail;
+                outcome.Failures.Add("[" + ps.Platform + "] " + r.Detail);
+                Log.Warn("多来源解析失败 [" + ps.Platform + "] " + r.Detail
+                         + (r.Timeout ? "（超时，累计 " + outcome.TimeoutCount + " 个源）" : ""));
+            }
+
+            // 全失败定档：全部超时 > 最后一个是 VIP > 多源全挂 > 单源平台不可用
+            if (outcome.TimeoutCount > 0 && outcome.TimeoutCount == outcome.Tried)
+                outcome.Kind = UnplayableKind.NetworkTimeout;
+            else if (lastKind == UnplayableKind.Vip)
+                outcome.Kind = UnplayableKind.Vip;
+            else if (outcome.Tried >= 2)
+                outcome.Kind = UnplayableKind.AllSourcesFailed;
+            else
+                outcome.Kind = UnplayableKind.PlatformUnavailable;
+
+            // 超时是单独识别并累计的：最终即使不是「超时档」，也要把条数写进原因
+            if (outcome.TimeoutCount > 0 && outcome.Detail != null && outcome.Detail.IndexOf("超时") < 0)
+                outcome.Detail = outcome.Detail + "（其中 " + outcome.TimeoutCount + "/" + outcome.Tried + " 个源超时）";
+
+            Log.Warn("多来源解析全部失败：试了 " + outcome.Tried + " 个源，超时 " + outcome.TimeoutCount
+                     + " 个，定档「" + PlayFailText.Title(outcome.Kind) + "」");
+            return outcome;
+        }
+
+        /// <summary>去空、去重（同平台同歌只试一次）、截断到 MaxTries。</summary>
+        private static List<PlaySource> Normalize(IList<PlaySource> sources)
+        {
+            var list = new List<PlaySource>();
+            if (sources == null) return list;
+            var seen = new HashSet<string>();
+            for (int i = 0; i < sources.Count && list.Count < MaxTries; i++)
+            {
+                PlaySource ps = sources[i];
+                if (ps == null || ps.Song == null) continue;
+                string plat = string.IsNullOrEmpty(ps.Platform) ? ps.Song.Source : ps.Platform;
+                if (string.IsNullOrEmpty(plat)) continue;
+                if (!seen.Add(plat + "|" + ps.Song.Key)) continue;
+                list.Add(new PlaySource(plat, ps.Song));
+            }
+            return list;
+        }
+
+        private bool AnyLoggedIn()
+        {
+            if (_agg == null) return true;   // 不知道就别乱提示「未登录」
+            foreach (IPlatform p in _agg.All)
+            {
+                try
+                {
+                    Account a = p.GetAccount();
+                    if (a != null && a.Logged) return true;
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        /// <summary>单次来源解析的中间结果。</summary>
+        private sealed class AttemptResult
+        {
+            public bool Ok;
+            public bool Timeout;
+            public bool Cancelled;
+            public UnplayableKind Kind = UnplayableKind.PlatformUnavailable;
+            public string Detail = "";
+        }
+
+        /// <summary>试一个来源：6.5s 超时，超时通过 Task.WhenAny 单独识别。</summary>
+        private async Task<AttemptResult> TryOneAsync(PlaySource ps, CancellationToken outer, int timeoutMs = SourceTimeoutMs)
+        {
+            var res = new AttemptResult();
+            IPlatform plat = _agg == null ? null : _agg.Get(ps.Platform);
+            if (plat == null)
+            {
+                res.Kind = UnplayableKind.PlatformUnavailable;
+                res.Detail = "平台未接入";
+                return res;
+            }
+            Song song = ps.Song;
+            if (song == null)
+            {
+                res.Detail = "歌对象为空";
+                return res;
+            }
+            // 已经解析过（预取命中 / 平台内部缓存）就直接算成功
+            if (!string.IsNullOrEmpty(song.StreamUrl))
+            {
+                res.Ok = true;
+                return res;
+            }
+
+            bool vip = song.IsVip;
+            var timeoutCts = new CancellationTokenSource();
+            CancellationTokenSource linked = null;
+            Task<bool> call = null;
+            try
+            {
+                linked = CancellationTokenSource.CreateLinkedTokenSource(outer, timeoutCts.Token);
+                call = plat.ResolvePlayUrlAsync(song, linked.Token);
+            }
+            catch (Exception ex)
+            {
+                res.Kind = vip ? UnplayableKind.Vip : UnplayableKind.PlatformUnavailable;
+                res.Detail = "发起请求失败：" + PlayFailText.Short(ex);
+                try { if (linked != null) linked.Dispose(); } catch { }
+                try { timeoutCts.Dispose(); } catch { }
+                return res;
+            }
+            if (call == null)
+            {
+                res.Detail = "平台没有返回请求";
+                try { if (linked != null) linked.Dispose(); } catch { }
+                try { timeoutCts.Dispose(); } catch { }
+                return res;
+            }
+
+            Task timeoutTask = Task.Delay(timeoutMs, CancellationToken.None);
+            Task done;
+            try { done = await Task.WhenAny(new Task[] { call, timeoutTask }).ConfigureAwait(false); }
+            catch (Exception ex)
+            {
+                res.Detail = "等待请求失败：" + PlayFailText.Short(ex);
+                return res;
+            }
+
+            if (!ReferenceEquals(done, call))
+            {
+                // ---- 超时：单独识别 ----
+                if (outer.IsCancellationRequested)
+                {
+                    res.Cancelled = true;
+                    return res;
+                }
+                try { timeoutCts.Cancel(); } catch { }
+                res.Timeout = true;
+                res.Kind = UnplayableKind.NetworkTimeout;
+                res.Detail = "超时 " + (timeoutMs / 1000.0).ToString("0.0") + "s"
+                             + (vip ? "（该源也可能需要 VIP）" : "");
+                // 不 dispose：被抛下的请求还握着 linked.Token，等它自己收尾，避免 ObjectDisposedException
+                ObserveAbandoned(call);
+                return res;
+            }
+
+            // ---- 正常返回 ----
+            try { if (linked != null) linked.Dispose(); } catch { }
+            try { timeoutCts.Dispose(); } catch { }
+
+            if (call.IsCanceled)
+            {
+                if (outer.IsCancellationRequested) { res.Cancelled = true; return res; }
+                res.Kind = vip ? UnplayableKind.Vip : UnplayableKind.PlatformUnavailable;
+                res.Detail = "请求被取消";
+                return res;
+            }
+            if (call.IsFaulted)
+            {
+                Exception ex = call.Exception == null ? null : call.Exception.GetBaseException();
+                res.Kind = vip ? UnplayableKind.Vip : UnplayableKind.PlatformUnavailable;
+                res.Detail = ex == null ? "请求异常" : PlayFailText.Short(ex);
+                return res;
+            }
+
+            bool ok = false;
+            try { ok = call.Result; }
+            catch (Exception ex) { res.Detail = PlayFailText.Short(ex); }
+            if (ok && !string.IsNullOrEmpty(song.StreamUrl))
+            {
+                res.Ok = true;
+                return res;
+            }
+
+            res.Kind = vip ? UnplayableKind.Vip : UnplayableKind.PlatformUnavailable;
+            if (string.IsNullOrEmpty(res.Detail))
+            {
+                res.Detail = vip
+                    ? "整首都需要 VIP / 付费"
+                    : "平台没返回可用地址（可能已下架或版权限制）";
+            }
+            return res;
+        }
+
+        /// <summary>超时后任务还会继续跑，挂个空续延把可能的异常吃掉，避免 UnobservedTaskException。</summary>
+        private static void ObserveAbandoned(Task t)
+        {
+            if (t == null) return;
+            try
+            {
+                // 读一下 x.Exception 既能把任务标记为「已观察」，又不留未使用变量（CS0219）
+                t.ContinueWith(delegate (Task x) { GC.KeepAlive(x.Exception); }, CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+            catch { }
+        }
+
+        /// <summary>把胜出来源的播放三件套搬回「界面显示用的那首歌」。</summary>
+        public static void ApplyTo(Song target, Song from)
+        {
+            if (target == null || from == null) return;
+            target.StreamUrl = from.StreamUrl == null ? "" : from.StreamUrl;
+            target.Referer = from.Referer == null ? "" : from.Referer;
+            target.Cookie = from.Cookie == null ? "" : from.Cookie;
+            if (!string.IsNullOrEmpty(from.Quality)) target.Quality = from.Quality;
+        }
+    }
+
+    /// <summary>一条预取结果（下一首的播放地址 + 歌词）。</summary>
+    internal sealed class PrefetchEntry
+    {
+        public string Key = "";
+        /// <summary>队列里的那首歌（原主歌）。</summary>
+        public Song Source;
+        /// <summary>解析结果；Ok 时 Outcome.Song 是胜出来源、StreamUrl 已填好。</summary>
+        public ResolveOutcome Outcome;
+        public string Lyric = "";
+        public bool LyricLoaded;
+        public System.DateTime At = System.DateTime.UtcNow;
+
+        public bool HasStream
+        {
+            get { return Outcome != null && Outcome.Ok && Outcome.Song != null && !string.IsNullOrEmpty(Outcome.Song.StreamUrl); }
+        }
+
+        public bool HasLyric
+        {
+            get { return LyricLoaded && !string.IsNullOrEmpty(Lyric); }
+        }
+    }
+
+    /// <summary>预取缓存：上限 60 条，超了整体清空（对齐要求里「超了清空」的语义）。</summary>
+    internal sealed class PlayPrefetcher
+    {
+        public const int Capacity = 60;
+
+        private readonly object _gate = new object();
+        private readonly Dictionary<string, PrefetchEntry> _map = new Dictionary<string, PrefetchEntry>();
+
+        public int Count
+        {
+            get { lock (_gate) { return _map.Count; } }
+        }
+
+        public void Clear()
+        {
+            lock (_gate) { _map.Clear(); }
+        }
+
+        public void Put(string key, PrefetchEntry entry)
+        {
+            if (string.IsNullOrEmpty(key) || entry == null) return;
+            lock (_gate)
+            {
+                if (_map.Count >= Capacity)
+                {
+                    _map.Clear();
+                    Log.Info("预取缓存到上限 " + Capacity + " 条，已整体清空");
+                }
+                entry.Key = key;
+                _map[key] = entry;
+            }
+        }
+
+        public bool TryGet(string key, out PrefetchEntry entry)
+        {
+            entry = null;
+            if (string.IsNullOrEmpty(key)) return false;
+            lock (_gate) { return _map.TryGetValue(key, out entry); }
+        }
+
+        public bool TryGetFor(Song song, out PrefetchEntry entry)
+        {
+            return TryGet(song == null ? "" : song.Key, out entry);
+        }
+    }
+
+    /// <summary>
+    /// 下一首预取器：对齐 Electron 版 app.js:599 prefetchNext()。
+    /// 开始播放后延迟 800ms，后台把下一首的多来源地址与歌词先跑一遍塞进缓存，切过去秒开。
+    /// 不上限地跑会打爆接口，所以缓存 60 条封顶并整体清空；同一首正在预取时不重复发起。
+    /// </summary>
+    internal sealed class NextTrackPrefetcher
+    {
+        public const int DefaultDelayMs = 800;
+
+        private readonly Aggregator _agg;
+        private readonly StreamResolver _resolver;
+        private readonly PlayPrefetcher _cache = new PlayPrefetcher();
+        private readonly object _gate = new object();
+
+        private CancellationTokenSource _cts = new CancellationTokenSource();
+        private string _inflightKey = "";
+
+        public NextTrackPrefetcher(Aggregator agg)
+        {
+            _agg = agg;
+            _resolver = new StreamResolver(agg);
+        }
+
+        public PlayPrefetcher Cache { get { return _cache; } }
+
+        /// <summary>切歌 / 暂停时叫停正在跑的预取（不叫停也不会出错，只是浪费流量）。</summary>
+        public void Cancel()
+        {
+            CancellationTokenSource old;
+            lock (_gate)
+            {
+                old = _cts;
+                _cts = new CancellationTokenSource();
+                _inflightKey = "";
+            }
+            if (old != null)
+            {
+                try { old.Cancel(); } catch { }
+                try { old.Dispose(); } catch { }
+            }
+        }
+
+        /// <summary>从缓存里拿下一首的结果；命中就用 <see cref="StreamResolver.ApplyTo"/> 把地址搬过去。</summary>
+        public bool TryGetFor(Song song, out PrefetchEntry entry)
+        {
+            return _cache.TryGetFor(song, out entry);
+        }
+
+        /// <summary>预取一首（fire-and-forget，预取失败绝不影响正在播放的歌）。</summary>
+        public void PrefetchNext(Song next, int delayMs)
+        {
+            if (next == null) return;
+            var list = new List<Song>();
+            list.Add(next);
+            PrefetchNextList(list, delayMs);
+        }
+
+        /// <summary>预取「下一首」的候选列表（队列可能过滤掉不可播的，多给几首更稳），取第一首能用的。</summary>
+        public void PrefetchNextList(IList<Song> nextCandidates, int delayMs)
+        {
+            // 故意不 await：这是后台顺手活（内部全 try/catch，不会抛到线程池）
+#pragma warning disable 4014
+            PrefetchNextListAsync(nextCandidates, delayMs <= 0 ? DefaultDelayMs : delayMs);
+#pragma warning restore 4014
+        }
+
+        /// <summary>预取的异步本体（需要等待结果时直接用这个）。</summary>
+        public async Task PrefetchNextListAsync(IList<Song> nextCandidates, int delayMs)
+        {
+            if (nextCandidates == null || nextCandidates.Count == 0) return;
+            Song seed = null;
+            for (int i = 0; i < nextCandidates.Count; i++)
+            {
+                if (nextCandidates[i] != null) { seed = nextCandidates[i]; break; }
+            }
+            if (seed == null) return;
+
+            string key = seed.Key;
+            PrefetchEntry already;
+            if (_cache.TryGet(key, out already)) return;   // 已经预取过
+
+            CancellationTokenSource cts;
+            lock (_gate)
+            {
+                if (_inflightKey == key) return;            // 同一首正在预取，不重复发起
+                if (_cts != null) { try { _cts.Cancel(); } catch { } try { _cts.Dispose(); } catch { } }
+                _cts = new CancellationTokenSource();
+                _inflightKey = key;
+                cts = _cts;
+            }
+
+            CancellationToken ct = cts.Token;
+            try
+            {
+                if (delayMs > 0)
+                {
+                    try { await Task.Delay(delayMs, ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { return; }
+                }
+                if (ct.IsCancellationRequested) return;
+
+                // 1) 多来源候选（含跨平台同名搜索）
+                var targets = new List<PlaySource>();
+                if (_agg != null)
+                {
+                    List<Song> cands = null;
+                    try { cands = await _agg.BuildPlaySourcesAsync(seed, StreamResolver.MaxTries, ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { return; }
+                    catch (Exception ex) { Log.Warn("预取候选搜索失败：" + PlayFailText.Short(ex)); }
+                    if (cands != null)
+                    {
+                        foreach (Song s in cands) targets.Add(new PlaySource(s));
+                    }
+                }
+                if (targets.Count == 0) targets.Add(new PlaySource(seed));
+
+                // 2) 解析播放地址
+                ResolveOutcome outcome = await _resolver.ResolveAsync(targets, ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested || outcome.Cancelled) return;
+
+                var entry = new PrefetchEntry();
+                entry.Source = seed;
+                entry.Outcome = outcome;
+
+                // 3) 歌词（地址成功后顺手取，失败不影响地址缓存）
+                if (outcome.Ok && outcome.Song != null && _agg != null)
+                {
+                    IPlatform plat = _agg.Get(outcome.Platform);
+                    if (plat != null)
+                    {
+                        try
+                        {
+                            string lrc = await plat.GetLyricAsync(outcome.Song, ct).ConfigureAwait(false);
+                            entry.Lyric = lrc == null ? "" : lrc;
+                            entry.LyricLoaded = true;
+                        }
+                        catch (OperationCanceledException) { return; }
+                        catch (Exception lex) { Log.Warn("预取歌词失败：" + PlayFailText.Short(lex)); }
+                    }
+                }
+                if (ct.IsCancellationRequested) return;
+
+                _cache.Put(key, entry);
+                Log.Info("预取下一首完成：" + seed.Name + " · "
+                         + (outcome.Ok ? "地址 OK[" + outcome.Platform + "]" : "无地址（" + PlayFailText.Title(outcome.Kind) + "）")
+                         + " · " + (entry.HasLyric ? "歌词 " + entry.Lyric.Length + " 字" : "无歌词")
+                         + " · 缓存 " + _cache.Count + "/" + PlayPrefetcher.Capacity);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { Log.Warn("预取下一首失败：" + PlayFailText.Short(ex)); }
+            finally
+            {
+                lock (_gate) { if (ReferenceEquals(_cts, cts)) _inflightKey = ""; }
+            }
+        }
+    }
+
+    /// <summary>媒体键命令（WM_APPCOMMAND 里我们关心的几条）。</summary>
+    internal enum MediaCommand
+    {
+        None = 0,
+        PlayPause,
+        Play,
+        Pause,
+        Next,
+        Prev,
+        Stop,
+    }
+
+    /// <summary>WM_APPCOMMAND 解析：WinForms 没有等价 API，只能自己解 lParam。</summary>
+    internal static class MediaKey
+    {
+        public const int WM_APPCOMMAND = 0x0319;
+
+        // winuser.h：APPCOMMAND_MEDIA_*
+        public const int CmdNextTrack = 11;
+        public const int CmdPreviousTrack = 12;
+        public const int CmdStop = 13;
+        public const int CmdPlayPause = 14;
+        public const int CmdPlay = 46;
+        public const int CmdPause = 47;
+
+        /// <summary>
+        /// 取命令码，等价于宏 GET_APPCOMMAND_LPARAM(lParam) = HIWORD(lParam) &amp; ~FAPPCOMMAND_MASK（0xF000）。
+        /// </summary>
+        public static int CommandFromLParam(IntPtr lParam)
+        {
+            long v = lParam.ToInt64();
+            return (int)((v >> 16) & 0x0FFF);
+        }
+
+        public static MediaCommand Map(int command)
+        {
+            switch (command)
+            {
+                case CmdPlayPause: return MediaCommand.PlayPause;
+                case CmdPlay: return MediaCommand.Play;
+                case CmdPause: return MediaCommand.Pause;
+                case CmdNextTrack: return MediaCommand.Next;
+                case CmdPreviousTrack: return MediaCommand.Prev;
+                case CmdStop: return MediaCommand.Stop;
+                default: return MediaCommand.None;
+            }
+        }
+    }
+}

@@ -1,0 +1,115 @@
+# MVPlayer Native
+
+纯 .NET Framework 4.8 / WinForms 原生音乐播放器，使用 `csc.exe` 单文件编译，**不依赖 Electron / Node / WebView2 运行时**。界面全部由 GDI+ 即时模式自绘，音频走 WPF `MediaPlayer` / waveOut 双后端与本地代理。
+
+> ⚠️ **免责声明**
+> 本项目仅用于个人学习、研究与界面/音频技术交流，**不提供、不存储、不传播任何音乐音频资源**。
+> 所有歌曲、歌词、封面与登录态均来自各音乐平台的公开接口或用户本人的账号。请遵守各平台用户协议、版权法及当地法律法规；因使用本软件产生的任何纠纷由使用者自行承担。
+> 本项目与网易云音乐、QQ 音乐、酷狗音乐、汽水音乐等平台**无任何官方关联、授权或背书**。
+
+## 功能
+
+| 模块 | 状态 | 说明 |
+|---|---|---|
+| 多平台搜索 | 已实现 | 网易云 / QQ / 酷狗 / 汽水，可单平台或「全部」交叉聚合（round-robin 交错） |
+| 主页推荐 | 已实现 | 未登录也可拉取推荐歌单，支持整单播放 |
+| 登录 | 部分实现 | 网易云扫码（内置 QR 编码）；QQ / 酷狗 / 汽水支持粘贴 Cookie；汽水扫码签名链路仍在适配，失败时请用 Cookie 登录 |
+| 播放 | 已实现 | 取流 → 本地代理注入 Referer/Cookie/Range → waveOut / MediaPlayer；失败重试、中断重连、拖进度、音量、上下首、列表/单曲/随机 |
+| 歌词 | 已实现 | LRC 解析（翻译行合并、制作人员过滤）、多行滚动高亮、多种歌词特效、颜色自定义（调色板）、偏移调节 |
+| 可视化 | 已实现 | 封面粒子、音域回响、歌词运镜、雾笺、镜台、霓虹字卡、流影等；支持插件扩展 |
+| 频谱 | 已实现 | WASAPI loopback 环回采集 + 自写 radix-2 FFT，失败降级伪频谱 |
+| 队列 / 歌单架 | 已实现 | 播放页左右边缘滑出的卡片轮盘，滚轮切换、左键打开/播放 |
+| 音频设备 | 已实现 | 输出设备枚举与切换、蓝牙音频接入提示；部分后端下切换可能不生效（见已知问题） |
+| 设置 | 已实现 | 恢复上次播放、呼吸灯、节拍驱动、液态玻璃、桌面歌词、随封面取色、歌词字号/颜色、启动动画、统一「恢复默认」字典等 |
+| 调音台 | 仅保存状态 | 10 段均衡推子与预设；WPF `MediaPlayer` 没有可插入的 DSP 出口，**均衡设置不会真正改变音频** |
+| 插件系统 | 已实现 | 可视化 / 数据源 / 登录 / 命令快捷键 / 主题 / 叠加层 / 自定义页面等扩展点，详见 [插件开发文档](docs/PLUGIN_API.md) |
+| 自动更新 | 已实现（待发布资产） | 关于页检查 GitHub Release，支持下载 zip 并在退出后自动替换重启；需 Release 提供 `win64` zip |
+| 本地音乐 | 开发中 | 文件夹扫描与本地播放仍在完善，可能不稳定 |
+| 其他 | 已实现 | 全局媒体键、托盘、定时关闭、本地推荐与无限连播、首次启动引导、节日彩蛋 |
+
+## 下载与运行
+
+1. 到 [Releases](../../releases) 下载 `MVPlayer-<版本>-win64.zip`。
+2. **解压整个文件夹**（不要只拖出 `MVPlayer.exe`，`plugins` 目录需要一起保留）。
+3. 双击 `MVPlayer.exe`。首次启动会把内置插件复制到 `%LOCALAPPDATA%\MVPlayerNative\plugins`（已有同名文件不会覆盖，用户自己的插件优先）。
+
+系统要求：Windows 10 及以上（自带 .NET Framework 4.8 与 WPF 程序集），无需额外安装运行时。
+
+> 程序未做代码签名，首次运行 SmartScreen 可能提示「未知发布者」，选择「更多信息 → 仍要运行」即可。
+
+## 编译
+
+环境：Windows + .NET Framework 4.8（`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`），无需 MSBuild / NuGet / 第三方 DLL。
+
+```powershell
+# 编译主程序到 build\MVPlayer.exe（会先结束正在运行的 MVPlayer）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+
+# 编译单个插件
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build-plugin.ps1 plugins-src\OfficialViz
+
+# 打绿色发布包（主程序 + 全部插件 + 使用说明 + zip）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\release.ps1
+```
+
+编译器语言版本为 **C# 5**：不能使用字符串插值 `$""`、`nameof`、`?.`、表达式体成员、自动属性初始化器、`out var`。含中文的 `.cs` 文件需保存为 **UTF-8 带 BOM**。
+
+版本号唯一来源是 [`src/AppInfo.cs`](src/AppInfo.cs) 的 `AssemblyVersion` / `AppInfo.Version`。
+
+## 插件开发
+
+完整接口、示例与踩坑记录见 **[docs/PLUGIN_API.md](docs/PLUGIN_API.md)**。最小示例：
+
+```csharp
+using System.Drawing;
+using MVPlayerNative.Core;
+
+[MVPlugin("hello", "打个招呼")]
+public sealed class HelloPlugin : MVPluginBase
+{
+    public override void Load(IPluginHost host)
+    {
+        base.Load(host);
+        Host.Toast("Hello from plugin!");
+    }
+}
+```
+
+插件编译为 dll 后放入 `%LOCALAPPDATA%\MVPlayerNative\plugins\`，重启程序即可。.NET 无法在运行中卸载程序集，导入/删除插件后需要重启。
+
+## 数据目录与隐私
+
+所有数据保存在 `%LOCALAPPDATA%\MVPlayerNative\`：
+
+- `settings.json`：音量、队列、上次播放、账号 Cookie、均衡器与界面偏好。
+- `logs\app.log`：运行日志（超过约 1.5 MB 自动轮转）。
+- `cache\`：封面、歌词、音频缓存。
+- `plugins\`：插件 dll 与各插件私有数据。
+
+Cookie 与登录态仅保存在本机，不会上传到任何第三方服务器；卸载程序不会自动删除该目录，需要手动清理。
+
+## 已知问题与限制
+
+本项目是个人维护的非官方客户端，平台接口随时可能变化，以下问题已知且部分仍在修复：
+
+1. **登录与取流受平台风控影响**：QQ / 酷狗未登录通常无法播放；网易云免费账号多为 30 秒试听，VIP 歌曲需要会员账号；酷狗部分歌单接口被 WAF 拒绝；汽水扫码依赖官方混淆签名，纯 HTTP 难以稳定复现，歌词接口也可能返回空。遇到登录问题优先使用「粘贴 Cookie」。
+2. **均衡器不生效**：WPF `MediaPlayer` 没有可插入的音频 DSP 出口，10 段均衡目前只保存设置，不改变实际声音。
+3. **输出设备切换**：waveOut 后端已修复并可切换；若当前走 MediaPlayer 回退路径，切换输出设备可能不生效。蓝牙设备连接/断开的弹窗与轮询在部分机型上可能延迟。
+4. **本地音乐功能开发中**：文件夹扫描、标签与播放仍可能有问题。
+5. **自动更新**：依赖 GitHub Release 中存在命名含 `win64` 的 zip 资产；若安装在 `Program Files` 等受保护目录，替换文件可能需要管理员权限。更新脚本会等待程序退出后覆盖 `MVPlayer.exe` 与发布包内的官方插件，**不会删除或覆盖用户自建插件与 `settings.json`**。自动替换流程尚未在所有 Windows 环境真机验证，失败时可手动下载 zip 覆盖。
+6. **主题插件**：`IThemePlugin` 改色后部分预渲染缓存不会重建，可能出现重影，官方主题插件暂未默认启用。
+7. **插件热卸载**：.NET 程序集加载后无法卸载，启用/停用、导入/删除插件均需重启生效。
+8. **无代码签名**：SmartScreen / 杀软可能误报，属未签名个人软件的常见现象。
+
+反馈问题时请附上 `logs\app.log` 最后约 200 行、Windows 版本与复现步骤。
+
+## 第三方代码与许可
+
+- 本项目主要代码以 [MIT](LICENSE) 协议开放。
+- 曾参考 Mineradio（GPL-3.0-only）的离线节拍分析代码，因许可冲突已从编译源码中移出，归档说明见 [docs/third-party/README.md](docs/third-party/README.md)。
+- 各音乐平台的接口、歌词、封面与音频版权归原平台及权利人所有。
+
+## 仓库地址
+
+- 源码仓库：<https://github.com/wwr031x/MVPlayer-Native>
+- 应用内更新地址在 [`src/Core/UpdateService.cs`](src/Core/UpdateService.cs) 的 `Owner` / `Repo` 常量中配置（已指向本仓库）。
