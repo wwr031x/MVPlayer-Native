@@ -172,6 +172,10 @@ namespace MVPlayerNative.Player
         private int _writeErr;
         private int _devId = WAVE_MAPPER;
 
+        // 所有 waveOut 设备调用（write/pause/restart/reset/close/unprepare）都在这把锁内，
+        // 避免 UI 线程 seek/切歌时的 reset 与音频线程的 write 并发 —— 那是“砰/爆”声的典型来源。
+        private readonly object _ioGate = new object();
+
         /// <summary>指定 waveOut 设备索引；-1 表示自动挑选（PickDevice）。</summary>
         public int PreferredDeviceId = -1;
 
@@ -290,6 +294,7 @@ namespace MVPlayerNative.Player
             _paused = false;
             _eof = false;
             _run = true;
+            _lastSlot = NBUF - 1;
             _thread = new Thread(Loop);
             _thread.IsBackground = true;
             _thread.Priority = ThreadPriority.AboveNormal;
@@ -332,38 +337,46 @@ namespace MVPlayerNative.Player
                     }
                     if (slot < 0) { Thread.Sleep(5); continue; }
 
+                    // 解码/网络读取放在锁外，避免一次慢读阻塞 Pause/Flush/Close。
                     if (NeedData != null) NeedData(tmp, _bufBytes / _blockAlign);
                     else Array.Clear(tmp, 0, _bufBytes);
 
-                    Buffer.BlockCopy(tmp, 0, _data[slot], 0, _bufBytes);
-
-                    var h2 = new WAVEHDR();
-                    h2.lpData = _pinned[slot];
-                    h2.dwBufferLength = _bufBytes;
-                    h2.dwBytesRecorded = 0;
-                    h2.dwUser = IntPtr.Zero;
-                    h2.dwFlags = WHDR_PREPARED;   // 只能有 PREPARED，不能带 INQUEUE/DONE
-                    h2.dwLoops = 0;
-                    h2.lpNext = IntPtr.Zero;
-                    h2.reserved = IntPtr.Zero;
-                    Marshal.StructureToPtr(h2, _hdrPtr[slot], false);
-
-                    int hr = waveOutWrite(_hwo, _hdrPtr[slot], hdrSize);
-                    _lastSlot = slot;
-                    _writes++;
-                    if (hr != 0)
+                    // 真正写设备与 Pause/Reset/Close 串行；读取期间若已被 seek/暂停/关闭，
+                    // 锁内双检后丢弃这块旧数据，绝不写入（否则 seek 瞬间会拼上旧片段产生爆音）。
+                    lock (_ioGate)
                     {
-                        _writeErr++;
-                        if (_writeErr <= 3)
-                            MVPlayerNative.Core.Log.Warn("[waveout] write#" + slot + " hr=" + hr);
-                        Thread.Sleep(5);
-                    }
-                    else if (_writes == 1)
-                    {
-                        var chk = (WAVEHDR)Marshal.PtrToStructure(_hdrPtr[slot], typeof(WAVEHDR));
-                        MVPlayerNative.Core.Log.Info("[waveout] writes=" + _writes + " err=" + _writeErr
-                            + " slot=" + slot + " len=" + chk.dwBufferLength
-                            + " devMs=" + DevicePlayedMs() + " flags=0x" + chk.dwFlags.ToString("X"));
+                        if (!_run || _paused) { Thread.Sleep(10); continue; }
+
+                        Buffer.BlockCopy(tmp, 0, _data[slot], 0, _bufBytes);
+
+                        var h2 = new WAVEHDR();
+                        h2.lpData = _pinned[slot];
+                        h2.dwBufferLength = _bufBytes;
+                        h2.dwBytesRecorded = 0;
+                        h2.dwUser = IntPtr.Zero;
+                        h2.dwFlags = WHDR_PREPARED;   // 只能有 PREPARED，不能带 INQUEUE/DONE
+                        h2.dwLoops = 0;
+                        h2.lpNext = IntPtr.Zero;
+                        h2.reserved = IntPtr.Zero;
+                        Marshal.StructureToPtr(h2, _hdrPtr[slot], false);
+
+                        int hr = waveOutWrite(_hwo, _hdrPtr[slot], hdrSize);
+                        _lastSlot = slot;
+                        _writes++;
+                        if (hr != 0)
+                        {
+                            _writeErr++;
+                            if (_writeErr <= 3)
+                                MVPlayerNative.Core.Log.Warn("[waveout] write#" + slot + " hr=" + hr);
+                            Thread.Sleep(5);
+                        }
+                        else if (_writes == 1)
+                        {
+                            var chk = (WAVEHDR)Marshal.PtrToStructure(_hdrPtr[slot], typeof(WAVEHDR));
+                            MVPlayerNative.Core.Log.Info("[waveout] writes=" + _writes + " err=" + _writeErr
+                                + " slot=" + slot + " len=" + chk.dwBufferLength
+                                + " devMs=" + DevicePlayedMs() + " flags=0x" + chk.dwFlags.ToString("X"));
+                        }
                     }
                 }
                 catch (Exception ex)
@@ -378,7 +391,10 @@ namespace MVPlayerNative.Player
         {
             if (_hwo == IntPtr.Zero) return;
             _paused = true;
-            try { waveOutPause(_hwo); } catch { }
+            lock (_ioGate)
+            {
+                try { waveOutPause(_hwo); } catch { }
+            }
         }
 
         public void Resume()
@@ -386,7 +402,23 @@ namespace MVPlayerNative.Player
             if (_hwo == IntPtr.Zero) return;
             _paused = false;
             _eof = false;
-            try { waveOutRestart(_hwo); } catch { }
+            lock (_ioGate)
+            {
+                try { waveOutRestart(_hwo); } catch { }
+            }
+        }
+
+        /// <summary>丢弃所有排队数据（seek / 切歌用），并保持暂停态，由调用方决定何时 Resume。</summary>
+        public void PauseAndFlush()
+        {
+            if (_hwo == IntPtr.Zero) return;
+            lock (_ioGate)
+            {
+                _paused = true;
+                try { waveOutReset(_hwo); } catch { }
+                _eof = false;
+                _lastSlot = NBUF - 1;
+            }
         }
 
         /// <summary>丢弃所有排队数据（seek / 切歌用）。</summary>
@@ -394,38 +426,56 @@ namespace MVPlayerNative.Player
         {
             if (_hwo == IntPtr.Zero) return;
             bool wasPaused = _paused;
-            _paused = true;                       // 先让线程别写
-            try { waveOutReset(_hwo); } catch { }
-            _eof = false;
-            _paused = wasPaused;
-            if (!_paused) { try { waveOutRestart(_hwo); } catch { } }
+            lock (_ioGate)
+            {
+                _paused = true;                       // 先让线程别写
+                try { waveOutReset(_hwo); } catch { }
+                _eof = false;
+                _lastSlot = NBUF - 1;
+                _paused = wasPaused;
+                if (!_paused) { try { waveOutRestart(_hwo); } catch { } }
+            }
         }
 
         public void Close()
         {
             _run = false;
-            _paused = false;
+            _paused = true;
+
+            // 先在锁内停掉设备、清空缓冲，避免线程仍在写时 close/reset 并发。
+            if (_hwo != IntPtr.Zero)
+            {
+                lock (_ioGate)
+                {
+                    try { waveOutReset(_hwo); } catch { }
+                }
+            }
+
             if (_thread != null)
             {
-                try { _thread.Join(400); } catch { }
+                try { _thread.Join(800); } catch { }
                 _thread = null;
             }
+
             int hdrSize = Marshal.SizeOf(typeof(WAVEHDR));
             if (_hwo != IntPtr.Zero)
             {
-                try { waveOutReset(_hwo); } catch { }
-                if (_hdrPtr != null)
+                lock (_ioGate)
                 {
-                    for (int i = 0; i < _hdrPtr.Length; i++)
+                    try { waveOutReset(_hwo); } catch { }
+                    if (_hdrPtr != null)
                     {
-                        if (_hdrPtr[i] == IntPtr.Zero) continue;
-                        try { waveOutUnprepareHeader(_hwo, _hdrPtr[i], hdrSize); } catch { }
-                        Marshal.FreeHGlobal(_hdrPtr[i]);
-                        _hdrPtr[i] = IntPtr.Zero;
+                        for (int i = 0; i < _hdrPtr.Length; i++)
+                        {
+                            if (_hdrPtr[i] == IntPtr.Zero) continue;
+                            try { waveOutUnprepareHeader(_hwo, _hdrPtr[i], hdrSize); } catch { }
+                            Marshal.FreeHGlobal(_hdrPtr[i]);
+                            _hdrPtr[i] = IntPtr.Zero;
+                        }
                     }
+                    try { waveOutClose(_hwo); } catch { }
+                    _hwo = IntPtr.Zero;
                 }
-                try { waveOutClose(_hwo); } catch { }
-                _hwo = IntPtr.Zero;
             }
             if (_handles != null)
             {

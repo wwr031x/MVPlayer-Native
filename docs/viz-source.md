@@ -11,7 +11,7 @@
 | **M-P** | `https://github.com/XxHuberrr/Mineradio-paused` | `main`，pushed 2026-11-09T07:02:59Z（11420★，GPL-3.0） | Mineradio v2.2.0 末版上游。已模块化拆分，**不存在** `viz.js`/`folia.js` 单文件 |
 | **M-V** | `https://github.com/moli-lihuashi/Mineradio-Vision` | `main`，pushed 2026-11-14T06:20:44Z | 维护中 fork。比本地副本新；在 M-P 之上移植了 Folia 世界（`public/js/modules/12-folia/`）与 `public/folia-mods/`。**注意 `folia-mods/{hanabi,machi,nebbia}` 是 folium mod 格式**而非内建模式：`mod.json` 字段为 `folium:1 / folia:">=0.7.24 <0.8.0" / id / name / version / author / description / client:"client.mjs"`，加载后 order 为 460/470/480（与 F-L 内建模式的 26/27/29 不同，是 mod 清单的独立排序空间） |
 | **F-L** | `https://github.com/chthollyphile/folia-major` | `main` | Folia 上游本体（TS + React + Pixi + three，Web/Electron）。**许可证 AGPL-3.0**（M-V mod 清单 `author` 字段原文「原实现，AGPL-3.0」，版本线 0.7.2x：`folia: ">=0.7.21 <0.8.0"` / `">=0.7.24 <0.8.0"`，hanabi 声明移植自 `Folia v0.7.25`）。模式权威定义在 `src/types/visualizerModes.ts` + `src/components/visualizer/*/entry.tsx` |
-| **L-L** | `%USERPROFILE%\Downloads\deepseek\mineradio-lite\public\js\` | — | 本地 MVPlayer lite 重写副本（Node 静态服务，纯 ESM）：`viz.js` 803 行、`glviz.js` 838 行、`glviz2.js` 1057 行、`folia.js` 1127 行、`folia-gl.js` 1112 行、`folia-modes.js` 1146 行 |
+| **L-L** | `C:\Users\User\Downloads\deepseek\mineradio-lite\public\js\` | — | 本地 MVPlayer lite 重写副本（Node 静态服务，纯 ESM）：`viz.js` 803 行、`glviz.js` 838 行、`glviz2.js` 1057 行、`folia.js` 1127 行、`folia-gl.js` 1112 行、`folia-modes.js` 1146 行 |
 
 **GitHub 可达性结论**：三个仓库全部 HTTP 200 可读。**M-V 与 F-L 都比本地副本新**（M-V 有 `12-folia` 27 个文件 + `folia-mods/{hanabi,machi,nebbia}`；F-L 有 17 个模式目录），但 L-L 的 `viz.js`、`glviz.js`、`glviz2.js` 三套引擎在三个上游仓库里**均不存在**，是 MVPlayer 自研。
 

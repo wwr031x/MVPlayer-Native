@@ -267,6 +267,9 @@ namespace MVPlayerNative.Player
         private bool _baFixed;
         private static bool _mfInited;
         private static readonly object _mfGate = new object();
+        // 本实例的读 / 定位 / 释放互斥：音频线程 ReadSample 与 UI 线程 Seek/Dispose
+        // 并发会让 SourceReader 状态错乱、读到错位样本（爆音/噪声）。
+        private readonly object _ioGate = new object();
 
         public int SampleRate { get; private set; }
         /// <summary>是否成功把 reader 锁到未压缩 PCM 输出。为 false 时读到的是压缩帧，不能送声卡。</summary>
@@ -440,6 +443,8 @@ namespace MVPlayerNative.Player
 
         private int ReadEx(byte[] dst, int offset, int maxBytes)
         {
+            lock (_ioGate)
+            {
             if (_reader == IntPtr.Zero || _eof) return 0;
 
             int total = 0;
@@ -512,6 +517,7 @@ namespace MVPlayerNative.Player
                 finally { Marshal.Release(samplePtr); }
             }
             return total;
+            }
         }
 
         private static uint Gcd(uint a, uint b)
@@ -523,6 +529,8 @@ namespace MVPlayerNative.Player
         /// <summary>跳转（按毫秒）。</summary>
         public void SeekMs(long ms)
         {
+            lock (_ioGate)
+            {
             if (_reader == IntPtr.Zero) return;
             try
             {
@@ -542,12 +550,16 @@ namespace MVPlayerNative.Player
                 finally { Marshal.FreeCoTaskMem(pv); }
             }
             catch { }
+            }
         }
 
         public void Dispose()
         {
-            try { if (_reader != IntPtr.Zero) Marshal.Release(_reader); } catch { }
-            _reader = IntPtr.Zero;
+            lock (_ioGate)
+            {
+                try { if (_reader != IntPtr.Zero) Marshal.Release(_reader); } catch { }
+                _reader = IntPtr.Zero;
+            }
         }
     }
 }

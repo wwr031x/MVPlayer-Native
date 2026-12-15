@@ -37,10 +37,30 @@ namespace MVPlayerNative.UI
         private bool _qrScanned;
         // 专用浏览器自动抓 Cookie 的取消源（与扫码轮询分开，避免互相 Cancel）。
         private CancellationTokenSource _browserLoginCts;
+        // 汽水扫码彩蛋：本次点击是否在“开发者忠告”里选了“不弄了”；超时吐槽每次扫码只弹一次。
+        private bool _qsLoginCancelled;
+        private bool _qsTimeoutEggShown;
 
         /// <summary>主按钮：网易云走扫码，其它平台引导粘贴 Cookie。</summary>
         private async void StartLogin(string src)
         {
+            _qsLoginCancelled = false;
+
+            // 汽水扫码彩蛋：首次展开二维码前先给开发者忠告；再次点击是“收起二维码”，不打断。
+            bool togglingQr = QrSrc == src && (_qrModules != null || _qrImage != null);
+            if (src == Src.Qishui && !togglingQr)
+            {
+                bool go;
+                try { go = ShowQishuiDevWarning(); }
+                catch (Exception ex) { Log.Warn("[qs-egg] 忠告弹窗失败：" + ex.Message); go = true; }
+                if (!go)
+                {
+                    _qsLoginCancelled = true;
+                    return;
+                }
+                try { ShowQishuiWaitEgg(); } catch { }
+            }
+
             // 四个平台都能应用内扫码了，统一走二维码流程；只有平台没实现扫码能力时才退浏览器。
             var prov = Agg.Get(src) as IQrLoginProvider;
             bool canQr = prov != null &&
@@ -151,7 +171,11 @@ namespace MVPlayerNative.UI
         {
             // 用户主动点「显示二维码」/重新登录：重置过期自动刷新计数。
             // 过期后的内部自动刷新传 isAutoRefresh=true，保留计数，避免每次重开循环都归零。
-            if (!isAutoRefresh) _qrAutoRefresh = 0;
+            if (!isAutoRefresh)
+            {
+                _qrAutoRefresh = 0;
+                _qsTimeoutEggShown = false;
+            }
             _qrScanned = false;
             // 再点一次收起。PNG 码（QQ/汽水）展开时 _qrModules 为 null，旧判断会漏，
             // 导致再点卡片不是收起而是重新取一张新码。
@@ -289,6 +313,12 @@ namespace MVPlayerNative.UI
                                 // 手机已扫但确认阶段持续被 2156/403 挡住（退避也无法恢复）。
                                 // 停止轮询、保留二维码与“粘贴 Cookie”按钮，明确引导兜底，别再无限转圈。
                                 Log.Warn("[" + src + "] 扫码确认后 " + (int)sinceScan + "s 仍无登录态，停止轮询并引导 Cookie");
+                                // 汽水彩蛋：扫了码却长时间拿不到登录数据时吐槽一次。
+                                if (src == Src.Qishui && !_qsTimeoutEggShown)
+                                {
+                                    _qsTimeoutEggShown = true;
+                                    SafeInvoke(delegate { try { ShowQishuiTimeoutEgg(); } catch { } });
+                                }
                                 StopQrPollingKeepCard("确认超时，建议改用 Cookie 登录");
                                 return;
                             }

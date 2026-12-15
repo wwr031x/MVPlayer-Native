@@ -108,6 +108,8 @@ namespace MVPlayerNative.Player
         private Thread _thread;
         private volatile bool _run;
         private volatile bool _paused;
+        private readonly object _ioGate = new object();
+        private bool _clientActive;   // IAudioClient 是否在运行；Reset 后必须重新 Start
 
         private int _rate = 48000;
         private int _channels = 2;
@@ -193,6 +195,7 @@ namespace MVPlayerNative.Player
             _run = true;
             _paused = false;
             _client.Start();
+            _clientActive = true;
             _thread = new Thread(Loop);
             _thread.IsBackground = true;
             _thread.Priority = ThreadPriority.AboveNormal;
@@ -200,12 +203,39 @@ namespace MVPlayerNative.Player
         }
 
         public void Pause() { _paused = true; }
-        public void Resume() { _paused = false; }
+
+        public void Resume()
+        {
+            _paused = false;
+            lock (_ioGate)
+            {
+                // Reset 后客户端处于停止态，必须重新 Start，否则 seek 后无声。
+                if (_client != null && !_clientActive)
+                {
+                    try { _client.Start(); _clientActive = true; } catch { }
+                }
+            }
+        }
+
+        /// <summary>
+        /// seek 前调用：先让渲染线程停止取数，再在锁内 Reset 清空设备缓冲，
+        /// 并把重采样相位归零。调用方随后定位解码器，再 Resume()。
+        /// </summary>
+        public void PauseAndFlush()
+        {
+            _paused = true;
+            lock (_ioGate)
+            {
+                try { if (_client != null) _client.Reset(); } catch { }
+                _clientActive = false;
+                _resPhase = 0;
+            }
+        }
 
         /// <summary>丢掉当前缓冲里的音频（seek 时用）。</summary>
         public void Flush()
         {
-            try { if (_client != null) _client.Reset(); } catch { }
+            PauseAndFlush();
         }
 
         private void Loop()
@@ -233,12 +263,17 @@ namespace MVPlayerNative.Player
 
                     if (_paused)
                     {
-                        // 暂停时送静音，保持管线活着（否则设备会报 underrun）
-                        IntPtr pz;
-                        if (_render.GetBuffer(free, out pz) == 0)
+                        // 暂停时送静音，保持管线活着（否则设备会报 underrun）。
+                        // 与 PauseAndFlush 的 Reset 串行；若已 Reset（seek 中）则跳过。
+                        lock (_ioGate)
                         {
-                            Marshal.Copy(new byte[frameBytes * (int)free], 0, pz, frameBytes * (int)free);
-                            _render.ReleaseBuffer(free, 0);
+                            if (!_run || !_clientActive) { Thread.Sleep(5); continue; }
+                            IntPtr pz;
+                            if (_render.GetBuffer(free, out pz) == 0)
+                            {
+                                Marshal.Copy(new byte[frameBytes * (int)free], 0, pz, frameBytes * (int)free);
+                                _render.ReleaseBuffer(free, 0);
+                            }
                         }
                         continue;
                     }
@@ -290,11 +325,18 @@ namespace MVPlayerNative.Player
                         ConvertTo(_mid, tmp, bytes);
                     }
 
-                    IntPtr p;
-                    int hr = _render.GetBuffer(free, out p);
-                    if (hr != 0) continue;
-                    Marshal.Copy(tmp, 0, p, bytes);
-                    _render.ReleaseBuffer(free, 0);
+                    lock (_ioGate)
+                    {
+                        // 解码读取在锁外完成；若期间发生 seek/停止/关闭，丢弃这块旧数据，
+                        // 绝不写入已 Reset 的设备缓冲（否则新旧片段拼接成“砰”）。
+                        if (!_run || _paused || !_clientActive) continue;
+
+                        IntPtr p;
+                        int hr = _render.GetBuffer(free, out p);
+                        if (hr != 0) continue;
+                        Marshal.Copy(tmp, 0, p, bytes);
+                        _render.ReleaseBuffer(free, 0);
+                    }
                     if ((++_dbgBlocks % 40) == 1)
                     {
                         var sb2 = new System.Text.StringBuilder();
@@ -393,7 +435,7 @@ namespace MVPlayerNative.Player
                 for (int i = 0, j = 0; i < n; i++, j += 3)
                 {
                     short s = (short)(src[i * 2] | (src[i * 2 + 1] << 8));
-                    int v = (int)(s * gain) << 8;
+                    long v = (long)(s * gain) << 8;
                     if (v > 8388607) v = 8388607; else if (v < -8388608) v = -8388608;
                     dst[j] = (byte)(v & 0xFF);
                     dst[j + 1] = (byte)((v >> 8) & 0xFF);
@@ -407,7 +449,7 @@ namespace MVPlayerNative.Player
                 for (int i = 0, j = 0; i < n; i++, j += 4)
                 {
                     short s = (short)(src[i * 2] | (src[i * 2 + 1] << 8));
-                    int v = (int)(s * gain) << 16;
+                    long v = (long)(s * gain) << 16;
                     dst[j] = (byte)(v & 0xFF);
                     dst[j + 1] = (byte)((v >> 8) & 0xFF);
                     dst[j + 2] = (byte)((v >> 16) & 0xFF);
@@ -438,7 +480,12 @@ namespace MVPlayerNative.Player
         public void Dispose()
         {
             _run = false;
-            try { if (_client != null) _client.Stop(); } catch { }
+            _paused = true;
+            lock (_ioGate)
+            {
+                try { if (_client != null) _client.Stop(); } catch { }
+                _clientActive = false;
+            }
             try { if (_thread != null) _thread.Join(500); } catch { }
             if (_evt != IntPtr.Zero) { try { CloseHandle(_evt); } catch { } _evt = IntPtr.Zero; }
             if (_fmtPtr != IntPtr.Zero) { try { Marshal.FreeCoTaskMem(_fmtPtr); } catch { } _fmtPtr = IntPtr.Zero; }

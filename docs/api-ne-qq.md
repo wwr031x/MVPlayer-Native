@@ -5,12 +5,12 @@
 >
 > 来源分三类，正文里分别标注：
 > - **[E]** Electron 源码里已实现（`app/server/*.mjs`），行为按源码描述；
-> - **[实测]** 本鱼在 2026-11-14 用真实登录态直接打平台接口验证过（脚本在 `%USERPROFILE%\Downloads\deepseek\probe-neqq\`）；
+> - **[实测]** 本鱼在 2026-11-14 用真实登录态直接打平台接口验证过（脚本在 `C:\Users\User\Downloads\deepseek\probe-neqq\`）；
 > - **[新方案]** Electron 版没做、由本次实测补出来的方案。
 >
 > 实测账号：
 > - 网易云：`userId=10019437820`（昵称「该民航」，vipType=110，黑胶 VIP）；
-> - QQ 音乐：微信扫码登录，`uin=<QQ_UIN>`（19 位 wxuin），2026-11-03 建立的新空账号，`musicKey` 长 99。该票据**可读歌单/可播放免费曲，但写接口与最近播放在本机一律 `req_0.code=1000`**，原因见 §2.9/§2.10。
+> - QQ 音乐：微信扫码登录，`uin=1152921505387254021`（19 位 wxuin），2026-11-03 建立的新空账号，`musicKey` 长 99。该票据**可读歌单/可播放免费曲，但写接口与最近播放在本机一律 `req_0.code=1000`**，原因见 §2.9/§2.10。
 >
 > 相关文档：`D:\MVPlayer-Native\docs\api-spec.md` 已有 weapi 加密的完整 C# 代码与四平台总览，本文不重复贴大段实现，只写接口契约与差异。
 
@@ -561,8 +561,8 @@ Electron 只有 `POST /api/login/import {src,cookie}`，且只支持 `qq`/`kg`�
 ```json
 {
   "ct": 24, "cv": 0, "format": "json",
-  "uin": "<QQ_UIN>",
-  "qq": "<QQ_UIN>",
+  "uin": "1152921505387254021",
+  "qq": "1152921505387254021",
   "platform": "yqq.json",
   "g_tk": 123456789,
   "g_tk_new_20200303": 123456789,
@@ -677,7 +677,7 @@ GET https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&p=1&n=30&w=%E7
 
 ```json
 {
-  "comm": {"uin":"<QQ_UIN>","format":"json","ct":19,"cv":0,"authst":"<musicKey>"},
+  "comm": {"uin":"1152921505387254021","format":"json","ct":19,"cv":0,"authst":"<musicKey>"},
   "req_0": {
     "module": "vkey.GetVkeyServer",
     "method": "CgiGetVkey",
@@ -685,7 +685,7 @@ GET https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&p=1&n=30&w=%E7
       "guid": "1234567890",
       "songmid": ["003aAYrm3GE0Ac","003aAYrm3GE0Ac","003aAYrm3GE0Ac","003aAYrm3GE0Ac","003aAYrm3GE0Ac"],
       "songtype": [0,0,0,0,0],
-      "uin": "<QQ_UIN>",
+      "uin": "1152921505387254021",
       "loginflag": 1,
       "platform": "20",
       "filename": ["M8000020wJDo3cx0j3.mp3","F0000020wJDo3cx0j3.flac","RS010020wJDo3cx0j3.flac","C4000020wJDo3cx0j3.m4a","M5000020wJDo3cx0j3.mp3"]
@@ -1158,4 +1158,4 @@ Cookie / Referer / Origin / UA 同 §2.0
 - 既有总规格：`D:\MVPlayer-Native\docs\api-spec.md`（weapi C# 实现、QQ 取流细节）。
 - QQ 签名：`https://github.com/jixunmoe/qmweb-sign`（zzc + ag-1，含 Python 参考）。
 - 公开 QQ 接口笔记：`Yyyangshenghao/simple-music` 的 `docs/qq-music-api.md`（每日 510、AddSonglist、签名通道）。
-- 探测脚本：`%USERPROFILE%\Downloads\deepseek\probe-neqq\`（probe.mjs ~ probe12.mjs，可复跑）。
+- 探测脚本：`C:\Users\User\Downloads\deepseek\probe-neqq\`（probe.mjs ~ probe12.mjs，可复跑）。

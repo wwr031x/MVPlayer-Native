@@ -53,9 +53,10 @@ namespace MVPlayerNative.UI
 
                 if (info == null)
                 {
-                    _updState = 5;
-                    _updError = "GitHub 未返回 Release 信息";
-                    Toast("检查更新失败：未找到 Release");
+                    // 404 / 尚无 Release：当前包即最新测试版，不把错误码展示给用户。
+                    _updState = 2;
+                    _updError = "";
+                    Toast("当前已是最新版本 v" + AppInfo.Version + "（正式更新包尚未发布）");
                 }
                 else if (UpdateService.Compare(info.Version, AppInfo.Version) > 0)
                 {

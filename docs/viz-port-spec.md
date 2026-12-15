@@ -1,6 +1,6 @@
 # 可视化引擎 C# 移植规格书（README for port）
 
-> 依据源码：`%USERPROFILE%\Downloads\deepseek\mineradio-lite\public\js\`（只读，本次未修改任何文件）
+> 依据源码：`C:\Users\User\Downloads\deepseek\mineradio-lite\public\js\`（只读，本次未修改任何文件）
 > 目标读者：没见过原源码、要照着这份文档写出等价 C# 实现的人。
 > 全文中文，代码标识符保持原样。**每一个数字、每一个系数都能在源码里定位**，行号即证据。
 

@@ -62,6 +62,21 @@ namespace MVPlayerNative.Player
             }
         }
 
+        /// <summary>
+        /// 清空所有 biquad 的历史状态。seek / 切歌 / 输出格式变化后必须调用：
+        /// 否则新位置或新歌开头会带着上一段样本的滤波记忆，产生“砰”的瞬态爆音。
+        /// </summary>
+        public void Reset()
+        {
+            lock (_gate)
+            {
+                if (_ch == null) return;
+                for (int c = 0; c < _ch.Length; c++)
+                    for (int b = 0; b < _ch[c].Length; b++)
+                        _ch[c][b] = default(Biquad);
+            }
+        }
+
         /// <summary>原地处理一段 16bit 交错 PCM。</summary>
         public void Process(byte[] pcm, int frames, int channels)
         {

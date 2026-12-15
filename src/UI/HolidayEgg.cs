@@ -22,10 +22,14 @@ namespace MVPlayerNative.UI
             return t.Year == Year && t.Month == Month && t.Day == Day;
         }
 
-        /// <summary>总开关开着，且（当天 或 手动预览）才激活。</summary>
+        /// <summary>
+        /// 激活条件：圣诞当天自动出现，或关于页连点版本号 5 次强制预览。
+        /// 设置里的彩蛋开关已隐藏；HolidayEggEnabled 仅为兼容旧配置保留，不再作为门槛，
+        /// 否则旧版本手动关闭过的用户连点预览也会被挡住。
+        /// </summary>
         public static bool ShouldActivate(Settings s)
         {
-            if (s == null || !s.HolidayEggEnabled) return false;
+            if (s == null) return false;
             return IsChristmasToday() || s.HolidayPreview;
         }
 
@@ -44,8 +48,11 @@ namespace MVPlayerNative.UI
                     g.Clear(Color.Transparent);
 
                     GraphicsPath path = RoundedRect(new Rectangle(0, 0, 32, 32), 7);
-                    using (SolidBrush red = new SolidBrush(Color.FromArgb(214, 48, 49)))
+                    using (var red = new LinearGradientBrush(new Rectangle(0, 0, 32, 32),
+                        Color.FromArgb(226, 74, 66), Color.FromArgb(150, 24, 32), 90f))
                         g.FillPath(red, path);
+                    using (var goldEdge = new Pen(Color.FromArgb(210, 244, 210, 138), 1.1f))
+                        g.DrawPath(goldEdge, path);
                     path.Dispose();
 
                     // 白色 M（矢量折线，避免字体差异）
@@ -90,10 +97,9 @@ namespace MVPlayerNative.UI
                 g.FillPolygon(red, body);
             }
             using (SolidBrush white = new SolidBrush(Color.White))
-            {
                 g.FillEllipse(white, x, y + s * 0.60f, s, s * 0.30f);
-                g.FillEllipse(white, x + s * 0.52f, y - s * 0.04f, s * 0.30f, s * 0.30f);
-            }
+            using (SolidBrush gold = new SolidBrush(Color.FromArgb(244, 210, 138)))
+                g.FillEllipse(gold, x + s * 0.52f, y - s * 0.04f, s * 0.30f, s * 0.30f);
         }
 
         private static GraphicsPath RoundedRect(Rectangle r, int radius)
@@ -123,9 +129,11 @@ namespace MVPlayerNative.UI
             private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
 
             private const int BucketW = 4;           // 雪堆分桶宽度（px）
-            private const float MaxPileH = 12f;      // 雪堆相对栏顶的最大高度（避免盖住悬浮进度条）
-            private const float BaseSnowH = 3.5f;    // 贴胶囊顶的连续薄雪基底
-            private const int MaxPileFlakes = 360;    // 堆积粒子总数上限
+            private const float MaxPileH = 14f;      // 雪堆相对栏顶的最大高度（避免盖住悬浮进度条）
+            private const int MaxPileFlakes = 320;
+            private const int PileLifeMin = 70;      // 积雪最短寿命（帧，33ms/帧）
+            private const int PileLifeRand = 130;    // 寿命随机增量：约 2.3~6.6 秒，独立随机避免整堆同时融化
+            private const double SettleChance = 0.35; // 落地后真正堆积的比例；其余直接循环，保证空中一直有雪
             private const float BlowRadius = 50f;     // 鼠标吹开半径
             private const float BlowSpeed = 3.6f;    // 触发吹开的每帧位移阈值
 
@@ -166,15 +174,15 @@ namespace MVPlayerNative.UI
                 _gold = new SolidBrush(Color.FromArgb(247, 220, 158));
                 _pink = new SolidBrush(Color.FromArgb(255, 190, 190));
 
-                for (int i = 0; i < 64; i++)
+                for (int i = 0; i < 280; i++)
                 {
                     int tint = _rnd.Next(10); // 约 20% 金/粉点缀，其余纯白
                     _flakes.Add(new Flake
                     {
                         X = _rnd.Next(0, 1200),
                         Y = _rnd.Next(0, 800),
-                        R = 1.4f + (float)_rnd.NextDouble() * 2.4f,
-                        Vy = 0.5f + (float)_rnd.NextDouble() * 1.1f,
+                        R = 1.6f + (float)_rnd.NextDouble() * 2.4f,
+                        Vy = 1.5f + (float)_rnd.NextDouble() * 2.0f,
                         Drift = 0.25f + (float)_rnd.NextDouble() * 0.6f,
                         Phase = (float)_rnd.NextDouble() * 6.28f,
                         Brush = tint <= 7 ? 0 : (tint == 8 ? 1 : 2)
@@ -351,7 +359,20 @@ namespace MVPlayerNative.UI
                         continue;
                     }
 
-                    if (f.State == 1) continue; // 已堆积，静止等待被吹走
+                    if (f.State == 1)
+                    {
+                        // 每片雪独立寿命，到期融化回顶部重新飘落；避免整桶同时融化、
+                        // 或所有雪花很快静止成一小堆后空中长时间无雪。
+                        f.Life++;
+                        if (f.Life >= f.LifeMax)
+                        {
+                            settled--;
+                            if (_hasGround && f.Bucket >= 0 && f.Bucket < _bucketCount)
+                                _pile[f.Bucket] = Math.Min(_groundTop, _pile[f.Bucket] + f.R * 0.9f);
+                            ResetFlake(f, w);
+                        }
+                        continue;
+                    }
 
                     // 下落
                     f.Phase += 0.03f;
@@ -364,9 +385,13 @@ namespace MVPlayerNative.UI
                         float surface = _pile[b];
                         if (f.Y >= surface - f.R * 0.35f)
                         {
-                            if (surface <= _groundTop - MaxPileH || settled >= MaxPileFlakes)
+                            // 雪堆已满、或本次不堆积（落到栏后/直接穿过），都回到顶部循环，
+                            // 保证空中始终有持续飘落的雪，而不是很快全部堆住。
+                            if (surface <= _groundTop - MaxPileH
+                                || settled >= MaxPileFlakes
+                                || _rnd.NextDouble() > SettleChance)
                             {
-                                ResetFlake(f, w); // 雪堆已满，新雪融化
+                                ResetFlake(f, w);
                             }
                             else if (TrySettle(f, b, ref settled))
                             {
@@ -396,6 +421,7 @@ namespace MVPlayerNative.UI
                 f.Vx = 0;
                 f.Vy = 0;
                 f.Life = 0;
+                f.LifeMax = PileLifeMin + _rnd.Next(PileLifeRand);
                 _pile[b] = surface - f.R * 0.6f;
                 settled++;
                 return true;
@@ -464,15 +490,7 @@ namespace MVPlayerNative.UI
                 g.Clear(Color.Magenta);
                 g.SmoothingMode = SmoothingMode.None;
 
-                // 贴顶连续薄雪基底：高度低于进度条与胶囊顶的间距，不遮挡进度条
-                if (_hasGround && _groundRight > _groundLeft)
-                {
-                    RectangleF baseRect = new RectangleF(
-                        _groundLeft, _groundTop - BaseSnowH,
-                        _groundRight - _groundLeft, BaseSnowH + 1f);
-                    using (SolidBrush baseBrush = new SolidBrush(Color.FromArgb(244, 248, 252)))
-                        g.FillRectangle(baseBrush, baseRect);
-                }
+                // 不再绘制连续贴顶白边（用户反馈像一条生硬白线）；雪堆由真实落雪错落形成。
 
                 for (int i = 0; i < _flakes.Count; i++)
                 {
@@ -510,6 +528,7 @@ namespace MVPlayerNative.UI
                 public float Vx;
                 public int Bucket = -1;
                 public int Life;
+                public int LifeMax;     // 本次堆积的独立寿命（帧）
             }
         }
     }

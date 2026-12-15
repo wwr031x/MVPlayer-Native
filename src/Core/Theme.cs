@@ -10,6 +10,21 @@ namespace MVPlayerNative.Core
         // ---- 底色（对齐 Mineradio：#08090B 底 / #0E1014 面板） ----
         public static Color BgDeep   = Color.FromArgb(5, 6, 8);
         public static Color Bg       = Color.FromArgb(8, 9, 11);      // #08090B
+
+        /// <summary>
+        /// 把可能带 alpha 的表面色与不透明底色混合，得到可直接赋给 Form.BackColor 的不透明色。
+        /// WinForms 窗体不支持半透明 BackColor（圣诞主题 SurfaceElevated 的 alpha=244 会抛
+        /// “控件不支持透明的背景色”），弹窗前统一走这里。
+        /// </summary>
+        public static Color OpaqueOnBg(Color c)
+        {
+            if (c.A >= 255) return c;
+            int a = c.A;
+            int r = (c.R * a + Bg.R * (255 - a)) / 255;
+            int g = (c.G * a + Bg.G * (255 - a)) / 255;
+            int b = (c.B * a + Bg.B * (255 - a)) / 255;
+            return Color.FromArgb(255, r, g, b);
+        }
         public static Color BgLift   = Color.FromArgb(14, 16, 20);    // #0E1014
         public static Color Glass    = Color.FromArgb(132, 16, 18, 24);
         public static Color GlassHard= Color.FromArgb(232, 14, 16, 20);

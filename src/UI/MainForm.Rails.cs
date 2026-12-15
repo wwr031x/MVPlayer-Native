@@ -582,9 +582,29 @@ namespace MVPlayerNative.UI
             g.Restore(st);
         }
 
+        private readonly System.Collections.Generic.HashSet<string> _railCoverKicked =
+            new System.Collections.Generic.HashSet<string>();
+
+        // 歌架卡片只在可见时按需拉封面：启动批量加载只覆盖首页/队列前若干，
+        // 滚动后出现的队列项、以及左侧歌单 Shelf（不在首页封面批量范围内）都靠这里补。
+        private void KickRailSongCover(Song s)
+        {
+            if (s == null || s.CoverImage != null || string.IsNullOrEmpty(s.PicUrl)) return;
+            if (!_railCoverKicked.Add("s:" + s.PicUrl)) return;
+            try { LoadOneCover(s); } catch { }
+        }
+
+        private void KickRailPlaylistCover(Playlist p)
+        {
+            if (p == null || p.CoverImage != null || string.IsNullOrEmpty(p.PicUrl)) return;
+            if (!_railCoverKicked.Add("p:" + p.PicUrl)) return;
+            try { LoadOnePlaylistCover(p); } catch { }
+        }
+
         private void PaintRailSong(Graphics g, Rectangle card, Song s, bool cur, float a, int alpha)
         {
             if (s == null) return;
+            KickRailSongCover(s);
             int bgA = (int)(alpha * (cur ? 0.85f : 0.45f) * a);
             Pen2.FillRound(g, card, 12, Color.FromArgb(Math.Max(0, Math.Min(255, bgA)),
                 Theme.CardHi.R, Theme.CardHi.G, Theme.CardHi.B));
@@ -640,6 +660,7 @@ namespace MVPlayerNative.UI
         private void PaintRailPlaylist(Graphics g, Rectangle card, Playlist p, bool cur, float a, int alpha)
         {
             if (p == null) return;
+            KickRailPlaylistCover(p);
             int bgA = (int)(alpha * (cur ? 0.85f : 0.45f) * a);
             Pen2.FillRound(g, card, 12, Color.FromArgb(Math.Max(0, Math.Min(255, bgA)),
                 Theme.CardHi.R, Theme.CardHi.G, Theme.CardHi.B));

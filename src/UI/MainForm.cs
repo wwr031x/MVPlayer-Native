@@ -165,11 +165,15 @@ namespace MVPlayerNative.UI
             Proxy.Start();
 
             Engine = new AudioEngine();
-            // 音频后端：0=内置(WPF MediaPlayer) 1=WASAPI(实验)
+            // 发布版固定内置 WPF MediaPlayer：自渲染 waveOut/WASAPI 在部分机器/蓝牙链路上
+            // 存在爆音，EQ 也尚未在该通路稳定；旧配置若为 1/2 一律归一化到 0，避免误触爆音。
             try
             {
-                if (St.AudioBackend == 1) Engine.UseWasapi(true);
-                else if (St.AudioBackend == 2) Engine.UseWaveOut(true);
+                if (St.AudioBackend != 0)
+                {
+                    St.AudioBackend = 0;
+                    St.SaveThrottled();
+                }
             }
             catch { }
             try { Engine.PreferredOutputDeviceId = St.OutputDeviceId; } catch { }
@@ -244,7 +248,12 @@ namespace MVPlayerNative.UI
             Shown += delegate
             {
                 var t0 = Environment.TickCount;
-                // 1) 插件（420ms）挪到这里：窗口已经出现，用户能先看到壳
+
+                // 主页快照内部已 await Task.Run 后台读取，先启动、不阻塞动画。
+                LoadHome();
+
+                // 插件加载（约 420ms）在 PluginManager 内部每个 DLL 之间泵送消息，
+                // 让启动动画的定时器/绘制穿插执行：动画不冻结，功能也不延后就绪。
                 try
                 {
                     MVPlayerNative.Core.PluginManager.SetDisabled(St.DisabledPlugins);
@@ -270,7 +279,7 @@ namespace MVPlayerNative.UI
                 try { RestoreSession(); } catch (Exception ex) { Log.Warn("恢复会话异常：" + ex.Message); }
                 int tSess = Environment.TickCount;
 
-                LoadHome();                 // 先铺快照，再后台刷新
+                // LoadHome 已在动画等待前启动（快照后台读取），这里只记录耗时。
                 int tHome = Environment.TickCount;
                 // 账号资料/浏览器登录态是纯 IO + 网络，再往后排一拍，
                 // 让消息循环先跑一轮，窗口在这 1 秒里是可点的
@@ -284,8 +293,12 @@ namespace MVPlayerNative.UI
             };
 
             // 老交互（Electron 版登录态迁移）更重，单独再往后挪一拍
-            Shown += delegate
+            Shown += async delegate
             {
+                // 同样避开启动动画播放期（本地迁移可能有同步文件 IO）。
+                int bootDelay2 = (St != null && St.BootStyle == "none") ? 200 : 2250;
+                await Task.Delay(bootDelay2);
+                if (IsDisposed) return;
                 // 从 Electron 版把登录态捞过来（只在原生版还没登录过任何平台时生效），
                 // 捞到之后逐个平台真实验证一遍，验证通过才算登录。
                 try
@@ -555,8 +568,9 @@ namespace MVPlayerNative.UI
                 }
             }
 
-            // 歌词：找当前行 + 平滑滚动
-            if (Now != null && LyricLines.Count > 0)
+            // 歌词：找当前行 + 平滑滚动。拖动进度条时由 ApplySeekFromX 实时预览，
+            // 这里不能用尚未 seek 的旧 Position 把歌词拉回旧行。
+            if (!Seeking && !_dragSeek && Now != null && LyricLines.Count > 0)
             {
                 double pos = Engine.PositionSec;
                 int idx = Lrc.ActiveIndex(LyricLines, pos);
@@ -630,6 +644,12 @@ namespace MVPlayerNative.UI
             {
                 m.Result = (IntPtr)1;
                 return;
+            }
+
+            // 蓝牙/音频设备热插拔：即时触发枚举与顶部连接横幅（不等 2.5s 轮询）。
+            if (m.Msg == 0x0219)
+            {
+                HandleDeviceChange(m.WParam);
             }
 
             base.WndProc(ref m);
@@ -1051,6 +1071,7 @@ namespace MVPlayerNative.UI
                     double target = total > 0 ? Math.Min(SeekValue, total) : SeekValue;
                     Log.Info("跳转到 " + target.ToString("0.0") + "s");
                     Engine.Position = TimeSpan.FromSeconds(target);
+                    PreviewLyricAt(target);
                 }
                 Seeking = false;
             }
@@ -1718,9 +1739,9 @@ namespace MVPlayerNative.UI
                 byte[] bytes = CoverStore.TryLoad(url);
                 if (bytes == null || bytes.Length == 0)
                 {
-                    bytes = await Net.General.GetBytesAsync(url).ConfigureAwait(false);
+                    bytes = await Net.General.GetBytesAsync(url, CoverReferer(url)).ConfigureAwait(false);
                     if (bytes == null || bytes.Length == 0)
-                        bytes = await Net.General.GetBytesAsync(url).ConfigureAwait(false);   // 失败重试一次
+                        bytes = await Net.General.GetBytesAsync(url, CoverReferer(url)).ConfigureAwait(false);   // 失败重试一次
                     if (bytes != null && bytes.Length > 0) CoverStore.Save(url, bytes);
                 }
                 if (bytes != null && bytes.Length > 0) pl.CoverImage = BytesToImage(bytes);
@@ -1765,7 +1786,7 @@ namespace MVPlayerNative.UI
                             byte[] bytes = CoverStore.TryLoad(cu);
                             if (bytes == null || bytes.Length == 0)
                             {
-                                bytes = await Net.General.GetBytesAsync(cu).ConfigureAwait(false);
+                                bytes = await Net.General.GetBytesAsync(cu, CoverReferer(cu)).ConfigureAwait(false);
                                 if (bytes != null && bytes.Length > 0) CoverStore.Save(cu, bytes);
                             }
                             if (bytes != null && bytes.Length > 0) s.CoverImage = BytesToImage(bytes);
@@ -1788,6 +1809,23 @@ namespace MVPlayerNative.UI
                 return url + "?param=180y180";
             }
             return url;
+        }
+
+        /// <summary>按图床域名补防盗链 Referer；部分签名 URL 不带来源会被 CDN 拒（返回空体）。</summary>
+        private static string CoverReferer(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return null;
+            if (url.IndexOf("music.126.net", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "https://music.163.com/";
+            if (url.IndexOf("qq.com", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                url.IndexOf("gtimg.cn", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "https://y.qq.com/";
+            if (url.IndexOf("kugou.com", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "https://www.kugou.com/";
+            if (url.IndexOf("douyinpic.com", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                url.IndexOf("douyin.com", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "https://music.douyin.com/";
+            return null;
         }
 
         public static Image BytesToImage(byte[] bytes)
@@ -2328,18 +2366,31 @@ namespace MVPlayerNative.UI
             {
                 if (s == null) return;
                 if (string.IsNullOrEmpty(s.PicUrl)) { Log.Warn("封面地址为空：" + s.Name + " [" + s.Source + "]"); return; }
-                // 播放页大图也落盘：换歌时上一首的封面能立刻出来，不用等网络
-                byte[] bytes = CoverStore.TryLoad(s.PicUrl);
+
+                // 统一走 180 缩略图并与批量加载共用缓存 key。旧逻辑直接下原图（2-5MB），
+                // 图片通道超时容易被掐断，表现为队列/切歌封面一直是音符占位。
+                string cu = CoverUrl(s.PicUrl);
+                byte[] bytes = CoverStore.TryLoad(cu);
+                if (bytes == null || bytes.Length == 0 &&
+                    !string.Equals(cu, s.PicUrl, StringComparison.OrdinalIgnoreCase))
+                {
+                    // 兼容旧版本按原图 URL 落盘的缓存
+                    bytes = CoverStore.TryLoad(s.PicUrl);
+                }
                 if (bytes == null || bytes.Length == 0)
                 {
-                    bytes = await Net.General.GetBytesAsync(s.PicUrl);
-                    if (bytes != null && bytes.Length > 0) CoverStore.Save(s.PicUrl, bytes);
+                    string referer = CoverReferer(cu);
+                    for (int attempt = 0; attempt < 2 && (bytes == null || bytes.Length == 0); attempt++)
+                    {
+                        bytes = await Net.General.GetBytesAsync(cu, referer);
+                        if (bytes != null && bytes.Length > 0) CoverStore.Save(cu, bytes);
+                    }
                 }
-                if (bytes == null || bytes.Length == 0) { Log.Warn("封面下载为空：" + s.Name + " " + s.PicUrl); return; }
+                if (bytes == null || bytes.Length == 0) { Log.Warn("封面下载为空：" + s.Name + " " + cu); return; }
                 var img = BytesToImage(bytes);
                 if (img == null)
                 {
-                    Log.Warn("封面解码失败（webp 之类 GDI+ 不认的格式）：" + s.Name + " " + s.PicUrl);
+                    Log.Warn("封面解码失败（webp 之类 GDI+ 不认的格式）：" + s.Name + " " + cu);
                     return;
                 }
                 s.CoverImage = img;
@@ -2825,6 +2876,18 @@ namespace MVPlayerNative.UI
             double total = Engine.DurationSec > 0 ? Engine.DurationSec : (Now != null ? Now.DurationMs / 1000.0 : 0);
             Seeking = true;
             SeekValue = t * total;
+            PreviewLyricAt(SeekValue);
+        }
+
+        // 拖动/跳转进度时让歌词立即定位到目标行（不做长距离平滑动画），
+        // 否则拖到哪歌词都停在旧行，看起来像“歌词固定不动”。
+        private void PreviewLyricAt(double pos)
+        {
+            if (LyricLines == null || LyricLines.Count == 0) return;
+            int idx = Lrc.ActiveIndex(LyricLines, pos);
+            LyricIndex = idx;
+            LyricTarget = idx;
+            LyricScroll = idx;
         }
 
         public void ApplyVolumeFromX(int x)

@@ -65,7 +65,15 @@ namespace MVPlayerNative.Core
                 throw new InvalidOperationException("尚未配置 GitHub 仓库地址（UpdateService.Owner/Repo）。");
 
             string url = "https://api.github.com/repos/" + Owner + "/" + Repo + "/releases/latest";
-            string json = await _http.GetStringAsync(url);
+            string json;
+            using (var req = new HttpRequestMessage(HttpMethod.Get, url))
+            using (var resp = await _http.SendAsync(req))
+            {
+                // 仓库还没发布 Release 时 GitHub 返回 404：按“暂无更新”处理，不把状态码抛给用户。
+                if (resp.StatusCode == HttpStatusCode.NotFound) return null;
+                resp.EnsureSuccessStatusCode();
+                json = await resp.Content.ReadAsStringAsync();
+            }
 
             var ser = new JavaScriptSerializer();
             var dict = ser.Deserialize<Dictionary<string, object>>(json);

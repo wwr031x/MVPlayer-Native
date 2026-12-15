@@ -2,7 +2,7 @@
 
 > **本文档定位**：Electron 版 MVPlayer 后端（`D:\MVPlayer\app\server\*`、`D:\MVPlayer\app\electron\*`）里酷狗与汽水两个平台的全部数据接口，逐条给出 **URL / 请求头 / 请求体 / 响应字段路径 / 字段到歌曲属性的映射 / 坑与降级**，供 .NET 4.8 版直接照写。
 >
-> **实测时间**：2026-11-14 10:05–10:20（Asia/Shanghai）。实测程序：`D:\tmp-apispec\p*.mjs`，运行于 `%USERPROFILE%\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe`（Node 22 内置 fetch/undici）。
+> **实测时间**：2026-11-14 10:05–10:20（Asia/Shanghai）。实测程序：`D:\tmp-apispec\p*.mjs`，运行于 `C:\Users\User\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe`（Node 22 内置 fetch/undici）。
 > **实测方式**：Node `fetch`（undici）+ 手工指定 UA/Referer，无 Electron、无浏览器 TLS 栈。
 >
 > 标记约定：✅ 实测通过可照抄 ｜ ⚠️ 能通但有坑 ｜ 🔒 需登录态 ｜ ❌ 经实测不可用 ｜ 🖥 只能靠 Electron/WebView2 能力 ｜ 🆕 本次实测新结论（Electron 版没做过）
@@ -710,7 +710,7 @@ preview {}                                      ← 空对象，没有地址
 
 ```jsonc
 { "playlists": [ {
-    "id": "<我的我喜欢歌单ID>", "title": "我喜欢的音乐", "public_title": "我喜欢的音乐",
+    "id": "7645930712215257139", "title": "我喜欢的音乐", "public_title": "我喜欢的音乐",
     "url_cover": { "urls": [...], "uri": "...", "template_prefix": "tplv-b829550vbb" },
     "stats": { "count": 123 }, "resource_cnt": { "count": 123 },
     "owner": { "nickname": "..." }, "update_time": 1794614736, "type": 1
@@ -872,7 +872,7 @@ Cookie: sessionid=...; sessionid_ss=...; sid_guard=...; sid_tt=...
 | `update_time` | updatedAt（秒） |
 | `type` | type：`1` = 我喜欢的音乐，`4` = 抖音收藏的音乐 |
 
-实测旧记录（HANDOFF）：`type=1「我喜欢的音乐」id=<我的我喜欢歌单ID>`、`type=4「抖音收藏的音乐」id=<我的抖音收藏歌单ID>`。
+实测旧记录（HANDOFF）：`type=1「我喜欢的音乐」id=7645930712215257139`、`type=4「抖音收藏的音乐」id=7645929800158494770`。
 
 #### 3.6.2 歌单曲目 🆕（Luna 主站，公开歌单免登录）
 
@@ -905,7 +905,7 @@ Cookie: <私有歌单必带>
 playlist_id=7200303561195061287（公开歌单，无 cookie）
   不带分页 → 200, 2 172 265 B, media_resources = 355 条（全量！）
   &cursor=0&count=20 → 20 条, has_more=true, next_cursor="3"
-playlist_id=<我的我喜欢歌单ID>（我喜欢的音乐，无 cookie）
+playlist_id=7645930712215257139（我喜欢的音乐，无 cookie）
   200, { "status_code": 1000005, "status_info": "ERR_RESOURCE_NOT_FOUND" }   ← 私有歌单需登录
 ```
 

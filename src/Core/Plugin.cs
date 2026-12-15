@@ -428,6 +428,10 @@ namespace MVPlayerNative.Core
                 {
                     Log.Warn("[plugin] 加载失败 " + System.IO.Path.GetFileName(path) + "：" + ex3.Message);
                 }
+
+                // 每个插件加载完泵送一次消息：启动动画的定时器/绘制得以穿插执行，
+                // 避免 11 个 DLL 串行 Assembly.LoadFrom + JIT 期间动画冻结成“卡一下”。
+                try { Application.DoEvents(); } catch { }
             }
             }
             Log.Info("[plugin] 插件加载完成：成功 " + ok + " 个 / 共 " + _all.Count + " 个");

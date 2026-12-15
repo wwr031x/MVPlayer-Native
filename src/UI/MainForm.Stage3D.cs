@@ -71,6 +71,10 @@ namespace MVPlayerNative.UI
             private int _dbgN;
             private double _tBg, _tCover, _tLyric;
 
+            // 歌词显隐时封面转盘的居中动画：0=歌词显示(封面偏左)，1=歌词隐藏(封面居中)
+            private float _hideAnim;
+            private int _lastHideTick;
+
             // 主封面透视缓存：只在切歌/尺寸/固定角度变化时重建（角度不随鼠标每帧变，避免低内存下反复采样）。
             private Bitmap _coverCache;
             private Image _coverCacheSrc;
@@ -80,7 +84,10 @@ namespace MVPlayerNative.UI
             // 横向滚轮转盘：左右相邻封面各一张小缓存（切歌即换），以及命中区/拖动状态。
             private Bitmap _sideL, _sideR;
             private string _sideLKey, _sideRKey;
-            private string _sideKickKey;
+            // 左右邻封面各自去重：旧实现只有一个 key，左/右交替调用会互相覆盖，
+            // 下载中的同一首可能被每帧重复发起。
+            private readonly System.Collections.Generic.HashSet<string> _sideKicked =
+                new System.Collections.Generic.HashSet<string>();
             private Rectangle _carLRect, _carCRect, _carRRect, _carWheelRect;
             private float _carDragX;
             private bool _carDragging;
@@ -715,9 +722,8 @@ namespace MVPlayerNative.UI
             private void KickSideCover(Song s, string side)
             {
                 if (s == null || s.CoverImage != null || string.IsNullOrEmpty(s.PicUrl)) return;
-                string k = _f.QueueIndex + "_" + side + "_" + (s.Key ?? "");
-                if (_sideKickKey == k) return;
-                _sideKickKey = k;
+                string k = side + ":" + (s.Key ?? s.PicUrl);
+                if (!_sideKicked.Add(k)) return;
                 try { System.Threading.Tasks.Task t = _f.LoadOneCover(s); } catch { }
             }
 
@@ -739,8 +745,9 @@ namespace MVPlayerNative.UI
                 RectangleF dest = new RectangleF(centerX - w / 2f, cy - h / 2f, w, h);
                 // 没有真实封面时（本地歌/未下载）用很低的透明度，避免两个鲜艳紫块抢戏
                 bool hasReal = s.CoverImage != null;
-                float baseA = hasReal ? 0.46f : 0.16f;
-                float hoverA = hasReal ? 0.40f : 0.20f;
+                // 无真实封面（本地歌/下载中/失败）时也保留可辨识的占位，避免用户误以为“少了一首”
+                float baseA = hasReal ? 0.46f : 0.30f;
+                float hoverA = hasReal ? 0.40f : 0.34f;
                 float alpha = baseA + hover * hoverA;
                 DrawImageAlpha(g, bmp, dest, alpha);
 
@@ -1133,6 +1140,23 @@ namespace MVPlayerNative.UI
                     skew = 0.16f;
                 }
 
+                // 歌词隐藏后，三个封面（主封面+左右邻封面）平滑移到水平正中；
+                // 显示歌词时平滑移回左侧让位位置。窄屏本就居中，不做位移。
+                int hideNow = Environment.TickCount;
+                float hideDt = _lastHideTick == 0 ? 0.033f
+                    : Math.Min(0.05f, (hideNow - _lastHideTick) / 1000f);
+                _lastHideTick = hideNow;
+                float hideTarget = _f.LyricVisible ? 0f : 1f;
+                float hideK = 1f - (float)Math.Exp(-hideDt * 9f);
+                _hideAnim += (hideTarget - _hideAnim) * hideK;
+                if (Math.Abs(hideTarget - _hideAnim) < 0.002f) _hideAnim = hideTarget;
+                if (!narrowStage)
+                {
+                    float cxShow = layX + layW * 0.245f;
+                    float cxCenter = layX + layW / 2f;
+                    cx = cxShow + (cxCenter - cxShow) * _hideAnim;
+                }
+
                 // 封面后光晕（仅透明度轻微呼吸，尺寸不再脉动，避免封面区域“抖”）
                 float glowSize = 560f * s;
                 DrawImageAlpha(g, _glow,
@@ -1155,10 +1179,18 @@ namespace MVPlayerNative.UI
 
                 // 横向滚轮转盘：左右相邻封面先画（压在主封面后），拖动时按 0.45 系数视差移动。
                 Song leftSong = null, rightSong = null;
-                if (_f.Queue != null && _f.QueueIndex >= 0)
+                int leftIdx = -1, rightIdx = -1;
+                if (_f.Queue != null && _f.QueueIndex >= 0 && _f.Queue.Count > 0)
                 {
-                    if (_f.QueueIndex > 0) leftSong = _f.Queue[_f.QueueIndex - 1];
-                    if (_f.QueueIndex + 1 < _f.Queue.Count) rightSong = _f.Queue[_f.QueueIndex + 1];
+                    int n = _f.Queue.Count;
+                    // 手动上一首/下一首在首尾会循环（见 Next/Prev），转盘邻封面与点击也要一致，
+                    // 否则最后一首右侧、第一首左侧会“凭空少一个封面”。
+                    if (_f.QueueIndex > 0) { leftIdx = _f.QueueIndex - 1; }
+                    else if (n > 1) { leftIdx = n - 1; }
+                    if (_f.QueueIndex + 1 < n) { rightIdx = _f.QueueIndex + 1; }
+                    else if (n > 1) { rightIdx = 0; }
+                    if (leftIdx >= 0) leftSong = _f.Queue[leftIdx];
+                    if (rightIdx >= 0) rightSong = _f.Queue[rightIdx];
                 }
                 KickSideCover(leftSong, "L");
                 KickSideCover(rightSong, "R");
@@ -1170,19 +1202,13 @@ namespace MVPlayerNative.UI
                 // 邻封面点击切歌（命中与绘制同源；AddHit 每帧随 Hits.Clear 重建）
                 if (leftSong != null)
                 {
-                    Song ls = leftSong;
-                    _f.AddHit(_carLRect, delegate
-                    {
-                        if (_f.QueueIndex > 0) _f.PlayQueueAt(_f.QueueIndex - 1);
-                    }, "上一首");
+                    int li = leftIdx;
+                    _f.AddHit(_carLRect, delegate { _f.PlayQueueAt(li); }, "上一首");
                 }
                 if (rightSong != null)
                 {
-                    Song rs = rightSong;
-                    _f.AddHit(_carRRect, delegate
-                    {
-                        if (_f.QueueIndex + 1 < _f.Queue.Count) _f.PlayQueueAt(_f.QueueIndex + 1);
-                    }, "下一首");
+                    int ri = rightIdx;
+                    _f.AddHit(_carRRect, delegate { _f.PlayQueueAt(ri); }, "下一首");
                 }
 
                 Bitmap cc = null;
@@ -1272,12 +1298,16 @@ namespace MVPlayerNative.UI
                 double tCover = swT.Elapsed.TotalMilliseconds;
                 swT.Restart();
 
-                // 歌词（右栏整体裁剪，防止超长句/异常测量画出屏幕或压到播放条）
-                var lyricState = g.Save();
-                g.SetClip(new RectangleF(lx - 14f * s, r.Y, maxW + 28f * s, r.Height),
-                    CombineMode.Replace);
-                DrawLyrics(g, lx, maxW, lyricCY, s);
-                g.Restore(lyricState);
+                // 歌词（右栏整体裁剪，防止超长句/异常测量画出屏幕或压到播放条）。
+                // 顶部“文”按钮切换 LyricVisible；隐藏时不绘制，封面同时平滑居中。
+                if (_f.LyricVisible)
+                {
+                    var lyricState = g.Save();
+                    g.SetClip(new RectangleF(lx - 14f * s, r.Y, maxW + 28f * s, r.Height),
+                        CombineMode.Replace);
+                    DrawLyrics(g, lx, maxW, lyricCY, s);
+                    g.Restore(lyricState);
+                }
 
                 double tLyric = swT.Elapsed.TotalMilliseconds;
                 _dbgN++;

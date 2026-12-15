@@ -56,6 +56,8 @@ namespace MVPlayerNative.Player
         private long _wpPlayed;
         private int _wpTick0;
         private int _wpChunks;
+        private int _wpUnderRun;
+        private int _wpUnderRunLastTick;
         private System.IO.FileStream _waveDump;
         private int _waveDumpCount;
         private readonly object _wpGate = new object();
@@ -465,6 +467,7 @@ namespace MVPlayerNative.Player
                 _outRate = rate;
                 _outCh = ch;
                 _eq.Configure(_outRate, _outCh, _eqOn, _eqGains);
+                _eq.Reset();   // 新流清空滤波器历史，避免上一首尾态带入新歌产生瞬态
                 wp.Volume = (int)Math.Round(_volume * 100);
                 _state = PlayState.Playing;
                 _currentUrl = url;
@@ -515,7 +518,23 @@ namespace MVPlayerNative.Player
                 if (dec.Eof) break;
             }
             // 不足部分必须清零，否则残留上一块数据 => 明显的爆音
-            if (got < want) Array.Clear(buf, got, want - got);
+            if (got < want)
+            {
+                Array.Clear(buf, got, want - got);
+                // 诊断：播放中途解码/网络供给不足（非 EOF）会补静音，连续出现即卡顿/爆音来源
+                if (!dec.Eof)
+                {
+                    _wpUnderRun++;
+                    int nowTick = Environment.TickCount;
+                    if (_wpUnderRun <= 3 || nowTick - _wpUnderRunLastTick > 2000)
+                    {
+                        _wpUnderRunLastTick = nowTick;
+                        MVPlayerNative.Core.Log.Warn("[waveout] 供给不足补静音 got=" + got + "/" + want
+                            + " ba=" + ba + " 累计=" + _wpUnderRun + " chunk=" + _wpChunks
+                            + " rtVol=" + _rtVol.ToString("F2"));
+                    }
+                }
+            }
 
             // 十段均衡：在交给声卡之前做（PCM 是 16bit 交错，按块对齐算帧数）
             if (_eq.Active && got > 0)
@@ -595,8 +614,14 @@ namespace MVPlayerNative.Player
             var dec = _mfDec;
             if (dec == null) return;
             if (ms < 0) ms = 0;
+
+            // 先停喂并清空 waveOut 已排队的旧缓冲（内部与 write 串行），
+            // 再定位解码器，最后按原播放状态恢复，避免 seek 瞬间旧 PCM 与新位置拼接产生“砰”。
+            bool wasPlaying = _state == PlayState.Playing;
+            try { if (_wp != null) _wp.PauseAndFlush(); } catch { }
             try { dec.SeekMs(ms); } catch { }
-            if (_wp != null) _wp.Flush();
+            try { _eq.Reset(); } catch { }
+
             lock (_wpGate)
             {
                 _wpPosBase = ms;
@@ -605,6 +630,8 @@ namespace MVPlayerNative.Player
                 _wpEnded = false;
             }
             if (_wp != null) _wp.ResumeEof();
+
+            if (wasPlaying) WavePlay();
         }
 
         private void WavePlay()
@@ -678,6 +705,7 @@ namespace MVPlayerNative.Player
                 _outRate = wo.SourceRate;
                 _outCh = wo.SourceChannels;
                 _eq.Configure(_outRate, _outCh, _eqOn, _eqGains);
+                _eq.Reset();   // 新流清空滤波器历史
                 wo.Gain = (float)_wVol;
                 wo.Start();
                 if (!autoPlay) wo.Pause();
@@ -806,21 +834,28 @@ namespace MVPlayerNative.Player
 
         private void WasapiSeek(long ms)
         {
-            if (_mfDec == null) return;
+            var dec = _mfDec;
+            if (dec == null) return;
             if (ms < 0) ms = 0;
-            try
-            {
-                _mfDec.SeekMs(ms);
-                if (_wo != null) _wo.Flush();
-                lock (_wGate)
-                {
-                    _wPosBaseMs = ms;
-                    _wPlayedMs = 0;
-                    _wEnded = false;
-                    _wTick0 = Environment.TickCount;
-                }
-            }
+
+            // 与 waveOut 对称：先停渲染并清空设备缓冲，再定位解码器、清 EQ 历史，
+            // 最后按原播放状态恢复，避免旧 PCM 与新位置拼接产生“砰”。
+            bool wasPlaying = _state == PlayState.Playing;
+            try { if (_wo != null) _wo.PauseAndFlush(); } catch { }
+            try { dec.SeekMs(ms); }
             catch (Exception ex) { Log.Warn("[wasapi] seek 失败：" + ex.Message); }
+            try { _eq.Reset(); } catch { }
+
+            lock (_wGate)
+            {
+                _wPosBaseMs = ms;
+                _wPlayedMs = 0;
+                _wEnded = false;
+                _wTick0 = Environment.TickCount;
+            }
+
+            if (wasPlaying) WasapiPlay();
+            else WasapiPause();
         }
 
         public void Dispose()

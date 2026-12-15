@@ -3,7 +3,7 @@
 > **适用对象**：`D:\MVPlayer-Native`（C# / GDI+ 原生播放器）的歌词可视化模块重写。
 > **取码来源**：`https://github.com/chthollyphile/folia-major`，分支 `main`，2026-11-15 取码。
 > **取码方式**（供复核）：本机无 git，`raw.githubusercontent.com` 直连超时，GitHub API 未认证限流（60 次/时）用尽，最终统一走 jsDelivr：
-> `https://cdn.jsdelivr.net/gh/chthollyphile/folia-major@main/<path>`，落盘镜像到 `%USERPROFILE%\Downloads\deepseek\.folia-src\<path>`（共 760 个文件，27 个 5xx 重试失败，缺失文件在正文中逐一标注）。
+> `https://cdn.jsdelivr.net/gh/chthollyphile/folia-major@main/<path>`，落盘镜像到 `C:\Users\User\Downloads\deepseek\.folia-src\<path>`（共 760 个文件，27 个 5xx 重试失败，缺失文件在正文中逐一标注）。
 > **本文所有 `文件:行号` 都相对于仓库根目录**，路径中的 `src/components/visualizer/` 为可视化根目录。
 >
 > **口径声明**（避免误读）：

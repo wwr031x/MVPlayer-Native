@@ -54,6 +54,7 @@ namespace MVPlayerNative.Core
 
             // 专门给封面用的短超时通道：汽水图床（p3-luna.douyinpic.com）经常要十几秒，
             // 走主通道会把整批封面拖到 14s 超时全灭，首页就是一片 ♪ 占位。
+            // 封面统一走 180 缩略图（几十 KB），10s 足够；原图几 MB 时 6s 容易被掐断。
             var ih = new HttpClientHandler
             {
                 AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
@@ -61,7 +62,7 @@ namespace MVPlayerNative.Core
                 AllowAutoRedirect = true,
                 MaxConnectionsPerServer = 16,
             };
-            _imgHttp = new HttpClient(ih) { Timeout = TimeSpan.FromSeconds(6) };
+            _imgHttp = new HttpClient(ih) { Timeout = TimeSpan.FromSeconds(10) };
             _imgHttp.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", UserAgent);
 
             var sh = new HttpClientHandler

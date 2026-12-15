@@ -322,6 +322,7 @@ namespace MVPlayerNative.UI
             for (int i = start; i < Queue.Count && i < start + rows + 1; i++)
             {
                 var s = Queue[i];
+                if (s != null) KickRailSongCover(s);   // 队列面板可见行按需加载封面（滚动到哪加载到哪）
                 var row = new Rectangle(listRect.X, (int)(listRect.Y + (i - start) * rowH - off), listRect.Width, (int)rowH - 4);
                 bool cur = i == QueueIndex;
                 bool hov = Hover(row);
@@ -866,35 +867,17 @@ namespace MVPlayerNative.UI
             g.SetClip(body);
             y = SettingToggle(g, body, y, "恢复上次播放", "重启后从上次那首继续", St.ResumeLast, delegate
             { St.ResumeLast = !St.ResumeLast; St.SaveThrottled(); });
-            y = SettingToggle(g, body, y, "呼吸灯", "播放条与封面上的呼吸光", St.BreathLight, delegate
-            { St.BreathLight = !St.BreathLight; St.SaveThrottled(); });
-            y = SettingToggle(g, body, y, "节拍驱动", "可视化跟着鼓点跳动", St.BeatViz, delegate
-            { St.BeatViz = !St.BeatViz; St.SaveThrottled(); });
+            // 呼吸灯 / 节拍驱动入口已按用户要求移除（Settings 字段保留以兼容旧配置）。
             y = SettingToggle(g, body, y, "桌面歌词", "独立悬浮窗显示当前行", St.DesktopLyric, delegate
             { St.DesktopLyric = !St.DesktopLyric; St.SaveThrottled(); Toast(St.DesktopLyric ? "桌面歌词：开" : "桌面歌词：关"); });
             y = SettingToggle(g, body, y, "随封面取色", "让强调色跟着封面走", St.AutoTheme, delegate
             { St.AutoTheme = !St.AutoTheme; St.SaveThrottled(); });
-            y = SettingToggle(g, body, y, "圣诞彩蛋", "12 月 25 日当天自动飘雪、红金主题与限定图标", St.HolidayEggEnabled, delegate
-            { HolidayToggleEnabled(); });
-
-            y += 12;
-            Pen2.Line(g, body.X, y, body.Right, y, Theme.LineSoft);
-            y += 16;
-            Pen2.Text(g, "桌面歌词字号", Pen2.Ui(12.5f), Theme.Text, body.X, y);
-            Pen2.TextR(g, St.DesktopLyricFont + " px", Pen2.Ui(11f), Theme.TextDim, new RectangleF(body.Right - 60, y, 60, 18));
-            y += 26;
-            var slider = new RectangleF(body.X, y, body.Width - 8, 4);
-            LyricSizeSlider = slider;
-            Pen2.FillRound(g, slider, 2, Theme.Alpha(Color.White, 20));
-            float lv = (St.DesktopLyricFont - 18) / 42f;
-            lv = Math.Max(0, Math.Min(1, lv));
-            Pen2.FillRound(g, new RectangleF(slider.X, slider.Y, slider.Width * lv, 4), 2, Theme.AccentNow);
-            g.FillEllipse(Pen2.B(Theme.Text), slider.X + slider.Width * lv - 5, slider.Y - 3, 10, 10);
-            var hit = new Rectangle((int)slider.X - 8, (int)slider.Y - 10, (int)slider.Width + 16, 24);
-            AddHit(hit, delegate { DragLyricSize = true; ApplyLyricSizeFromX(MousePos.X); }, "拖动调整字号");
+            // 圣诞彩蛋设置入口已隐藏：仅保留「关于」页连点版本号 5 次的隐藏预览；
+            // 圣诞当天仍会自动激活（见 HolidayEgg.ShouldActivate）。
+            // 桌面歌词字号滑块已按用户要求移除（字段与拖动逻辑保留，只是不再有入口）。
 
             // ---- 歌词颜色（7.11）----
-            y += 34;
+            y += 12;
             Pen2.Line(g, body.X, y, body.Right, y, Theme.LineSoft);
             y += 16;
             Pen2.Text(g, "歌词颜色", Pen2.Ui(12.5f), Theme.Text, body.X, y);
@@ -929,18 +912,9 @@ namespace MVPlayerNative.UI
             SettingsHit(lyricCustomB, PickLyricColor, "用系统调色板选择歌词颜色");
             y += 38;
 
-            // ---- 歌词位置与微调（7.12）----
-            y = SettingSegment(g, body, y, "歌词位置", Settings.LyricPosIds,
-                new[] { "居中", "靠左", "靠右", "靠上", "靠下" }, St.LyricPosId,
-                delegate(string v) { St.LyricPos = v; St.SaveThrottled(); });
-            y = SettingSlider(g, body, y, "歌词水平微调",
-                ((int)Math.Round(St.LyricXClamped)).ToString(),
-                (float)((St.LyricXClamped + 62) / 124.0),
-                delegate(float f) { St.LyricX = Math.Round(-62 + f * 124); }, "左右拖动");
-            y = SettingSlider(g, body, y, "歌词垂直微调",
-                ((int)Math.Round(St.LyricYClamped)).ToString(),
-                (float)((St.LyricYClamped + 48) / 96.0),
-                delegate(float f) { St.LyricY = Math.Round(-48 + f * 96); }, "上下拖动");
+            // 歌词位置/微调（LyricPos/LyricX/LyricY）当前未接入实际绘制，且不同可视化模式
+            // 布局不同；按用户要求先隐藏，待按模式分别接入定位后再开放。
+            y += 12;
 
             // ---- 本地音乐（导入本机文件，离线可播）----
             y = SettingsSection(g, body, y, "本地音乐");
@@ -1051,17 +1025,14 @@ namespace MVPlayerNative.UI
                         : v == "higher" ? "音质偏好：较高（约 320k）"
                         : v == "standard" ? "音质偏好：标准" : "音质偏好：自动（平台能给什么用什么）");
                 });
-            y = SettingSegment(g, body, y, "音频后端", new[] { "0", "1", "2" },
-                new[] { "内置播放器", "WASAPI（实验）", "waveOut（实验）" },
-                St.AudioBackend.ToString(),
-                delegate(string v)
-                {
-                    int ab;
-                    if (!int.TryParse(v, out ab)) ab = 0;
-                    St.AudioBackend = ab;
-                    St.SaveThrottled();
-                    Toast("音频后端已改为 " + (ab == 1 ? "WASAPI" : ab == 2 ? "waveOut" : "内置播放器") + "，重启程序生效");
-                });
+            // 发布版固定内置播放器（稳定、无爆音）；WASAPI/waveOut 实验入口已隐藏，
+            // 底层代码保留，待自渲染通路（含 EQ）稳定后再作为高级选项开放。
+            Pen2.Text(g, "音频输出", Pen2.Ui(12.5f), Theme.Text, body.X, y);
+            y += 24;
+            var backendB = new Rectangle((int)body.X, (int)y, 220, 28);
+            Pen2.FillRound(g, backendB, 14, Theme.Alpha(Theme.AccentNow, 26));
+            Pen2.TextC(g, "内置播放器 · 稳定", Pen2.Ui(10.5f), Theme.AccentNow, backendB);
+            y += 38;
 
             // 输出设备：waveOut 可运行时切换；选具体设备会自动切到 waveOut 后端。
             Pen2.Text(g, "输出设备", Pen2.Ui(12.5f), Theme.Text, body.X, y);
@@ -1166,7 +1137,7 @@ namespace MVPlayerNative.UI
             Pen2.TextC(g, "恢复默认设置", Pen2.Ui(11.5f), Theme.DangerText, resetB);
             SettingsHit(resetB, ResetSettingsWithConfirm, "把播放/歌词/视觉等偏好恢复为默认（不影响收藏与登录）");
 
-            y += btnH;
+            y += btnH + btnGap;
 
             // 第三行：GitHub 检查更新 / 下载并自动替换重启（状态与点击逻辑在 MainForm.Update.cs）
             const float updW = 168f;
@@ -1411,6 +1382,43 @@ namespace MVPlayerNative.UI
 
         private void PaintMixerBody(Graphics g, Rectangle body)
         {
+            // 发布版固定内置 MediaPlayer：它不暴露 PCM，应用层 EQ 无法插入。
+            // 待自渲染内核（waveOut/WASAPI）爆音根治后，十段均衡会随唯一“内置”内核一起开放。
+            if (St.AudioBackend == 0)
+            {
+                // 顶部醒目提示卡：内置 MediaPlayer 不暴露 PCM，应用层 EQ 无法插入。
+                var box = new RectangleF(body.X, body.Y + 8, body.Width, 86);
+                Pen2.FillRound(g, box, 14, Theme.Alpha(Theme.Gold, 24));
+                Pen2.StrokeRound(g, box, 14, Theme.Alpha(Theme.Gold, 96), 1f);
+
+                var ic = new RectangleF(body.X + 18, body.Y + 28, 40, 40);
+                using (var gb = new LinearGradientBrush(ic,
+                    Color.FromArgb(255, 244, 210, 138), Color.FromArgb(214, 201, 150, 60), 90f))
+                {
+                    g.FillEllipse(gb, ic);
+                }
+                using (var ep = new Pen(Color.FromArgb(70, 44, 10), 2.6f)
+                {
+                    StartCap = LineCap.Round,
+                    EndCap = LineCap.Round
+                })
+                {
+                    float bx = ic.X + 11, by = ic.Y + 29;
+                    g.DrawLine(ep, bx, by, bx, by - 10);
+                    g.DrawLine(ep, bx + 6, by, bx + 6, by - 16);
+                    g.DrawLine(ep, bx + 12, by, bx + 12, by - 6);
+                    g.DrawLine(ep, bx + 18, by, bx + 18, by - 13);
+                }
+
+                float tx = body.X + 70;
+                Pen2.Text(g, "均衡器暂不可用", Pen2.Ui(13.5f, FontStyle.Bold), Theme.Gold, tx, body.Y + 20);
+                Pen2.Text(g, "内置播放器不暴露 PCM 数据，应用层均衡无法插入输出链路。",
+                    Pen2.Ui(10f), Theme.TextSub, tx, body.Y + 47);
+                Pen2.Text(g, "自渲染内核稳定后将开放十段均衡；当前可先用系统或驱动自带音效。",
+                    Pen2.Ui(9.5f), Theme.TextFaint, tx, body.Y + 68);
+                return;
+            }
+
             var eq = St.Eq;
             int n = eq.Bands.Length;
             if (_eqDrag == null || _eqDrag.Length != n) _eqDrag = new float[n];
@@ -1687,6 +1695,17 @@ namespace MVPlayerNative.UI
                 Pen2.TextC(g, LoginHint(src), Pen2.Ui(10f), Theme.TextDim, new RectangleF(body.X, body.Y + 96, body.Width, 18));
             }
 
+            // 汽水扫码常驻风险提示（点击主按钮还会先弹“开发者的话”彩蛋）。
+            // 固定在主按钮上方，二维码展开/收起时都可见。
+            if (!acc.Logged && src == Src.Qishui)
+            {
+                var warn = new Rectangle(card.X + 14, card.Bottom - 108, card.Width - 28, 20);
+                Pen2.FillRound(g, warn, 10, Theme.Alpha(Theme.Gold, 24));
+                Pen2.StrokeRound(g, warn, 10, Theme.Alpha(Theme.Gold, 96), 1f);
+                Pen2.TextC(g, "扫码可能无法登录，建议粘贴 Cookie",
+                    Pen2.Ui(9f), Theme.Gold, warn);
+            }
+
             // 主按钮：未登录=扫码，已登录=刷新资料
             var main = new Rectangle(card.X + 14, card.Bottom - 82, card.Width - 28, 32);
             Pen2.FillRound(g, main, 16, Theme.Alpha(brand, acc.Logged ? 26 : 200));
@@ -1792,8 +1811,9 @@ namespace MVPlayerNative.UI
             // 四个平台现在都能应用内扫码：点了就立刻出码，不再先跑"读浏览器 cookie"
             // （那 1~3 秒在用户眼里就是"点了没反应"）。
             StartLogin(src);
-            // 顺手在后台读一次本机浏览器登录态：读到了就直接用，省得用户再扫一遍。
-            TryBrowserCookieInBackground(src);
+            // 用户在汽水彩蛋里选了“不弄了”，就别再后台读 Cookie 自动登录，尊重其选择。
+            if (!_qsLoginCancelled)
+                TryBrowserCookieInBackground(src);
         }
 
         /// <summary>后台读一次浏览器 cookie，读到了就直接登录，不阻塞 UI。</summary>
