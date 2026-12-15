@@ -1,6 +1,7 @@
-﻿// UpdateService.cs - 应用内更新：GitHub Releases 检测、下载 zip、解压并生成退出后替换脚本。
+// UpdateService.cs - 应用内更新：GitHub Releases 检测、下载 zip、解压并生成退出后替换脚本。
 // 仅在用户点击“立即更新”时下载/安装；启动时不自动联网、不自动安装。
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -89,13 +90,14 @@ namespace MVPlayerNative.Core
             object assetsObj;
             if (dict.TryGetValue("assets", out assetsObj))
             {
-                var assets = assetsObj as object[];
+                // JavaScriptSerializer 把 JSON 数组反序列化为 ArrayList，不能强转 object[]
+                var assets = assetsObj as IList;
                 if (assets != null)
                 {
                     string fallbackUrl = null;
                     string fallbackName = null;
                     long fallbackSize = 0;
-                    for (int i = 0; i < assets.Length; i++)
+                    for (int i = 0; i < assets.Count; i++)
                     {
                         var a = assets[i] as Dictionary<string, object>;
                         if (a == null) continue;
