@@ -320,6 +320,13 @@ namespace MVPlayerNative.UI
                 int bootDelay2 = (St != null && St.BootStyle == "none") ? 200 : 2250;
                 await Task.Delay(bootDelay2);
                 if (IsDisposed) return;
+                // 官网 mvplayer:// 协议启动安装完成后的提示：等启动动画播完再弹，避免被启动遮罩盖住
+                string startupNotice = MVPlayerNative.Core.PluginInstaller.StartupNotice;
+                if (!string.IsNullOrEmpty(startupNotice))
+                {
+                    MVPlayerNative.Core.PluginInstaller.StartupNotice = null;
+                    Toast(startupNotice);
+                }
                 // 从 Electron 版把登录态捞过来（只在原生版还没登录过任何平台时生效），
                 // 捞到之后逐个平台真实验证一遍，验证通过才算登录。
                 try
@@ -739,11 +746,13 @@ namespace MVPlayerNative.UI
                 ModeMenuOpen = false;
                 // 搜索框是 WinForms 子控件，自绘层隐藏它不会跟着藏，得单独处理
                 if (_searchBox != null) _searchBox.Visible = false;
+                Toast("已进入全屏 · 按 Esc 或 F11 退出");
             }
             else
             {
                 Bounds = _restoreRect;
                 _fullScreen = false;
+                Toast("已退出全屏");
             }
             LayoutSearchBox();
             _paintSig = null;   // 签名里没有全屏标志，强制重画
