@@ -10,7 +10,7 @@ namespace MVPlayerNative
     internal static class Program
     {
         [STAThread]
-        private static void Main()
+        private static void Main(string[] args)
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -32,6 +32,69 @@ namespace MVPlayerNative
             int tNet = Environment.TickCount;
             if (!SelfTest()) return;
             int tTest = Environment.TickCount;
+
+            // 注册 mvplayer:// 协议（官网插件页一键直装用）；注册失败不影响正常启动。
+            PluginProtocol.Register();
+
+            // 命令行或协议唤起：先处理官方插件安装，再决定是否创建主窗体。
+            string protoPluginId;
+            if (PluginProtocol.TryGetInstallPluginId(args, out protoPluginId))
+            {
+                Log.Info("[protocol] 收到插件安装请求：" + protoPluginId);
+                bool otherInstance = PluginProtocol.HasOtherInstance();
+                bool changed, staged;
+                string installError;
+                bool installed = PluginInstaller.Install(protoPluginId, out changed, out staged, out installError);
+                OfficialPluginInfo info = OfficialPlugins.Find(protoPluginId);
+                string pluginName = info != null ? info.Name : protoPluginId;
+
+                if (otherInstance)
+                {
+                    // 已有 MVPlayer 在运行：当前进程只做安装，不再开第二个播放器窗口。
+                    // MessageBox 必须挂在已有主窗体上，否则会被置前的主窗口挡住。
+                    PluginProtocol.ActivateExistingInstance();
+                    IntPtr ownerHandle = PluginProtocol.FindExistingWindowHandle();
+                    IWin32Window owner = ownerHandle != IntPtr.Zero
+                        ? new PluginProtocol.WindowOwner(ownerHandle) : null;
+                    if (!installed)
+                    {
+                        MessageBox.Show(owner, installError ?? "安装失败，请稍后重试。", "MVPlayer 官方插件",
+                            MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                    else if (!changed)
+                    {
+                        MessageBox.Show(owner, "官方插件「" + pluginName + "」已安装，无需重复安装。", "MVPlayer 官方插件",
+                            MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                    else
+                    {
+                        MessageBox.Show(owner, "官方插件「" + pluginName + "」已安装。\n\nMVPlayer 当前正在运行，请关闭后重新打开，让插件生效。",
+                            "MVPlayer 官方插件", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                    PluginProtocol.ActivateExistingInstance();
+                    Log.Info("======== 退出 ========");
+                    return;
+                }
+
+                if (!installed)
+                {
+                    MessageBox.Show(installError ?? "安装失败，请稍后重试。", "MVPlayer 官方插件",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                else if (!changed)
+                {
+                    PluginInstaller.StartupNotice = "官方插件「" + pluginName + "」已安装，无需重复安装";
+                }
+                else if (staged)
+                {
+                    PluginInstaller.StartupNotice = "官方插件「" + pluginName + "」已安装，重启后生效";
+                }
+                else
+                {
+                    PluginInstaller.StartupNotice = "官方插件「" + pluginName + "」已安装并启用";
+                }
+            }
+
             try
             {
                 var form = new MainForm();
