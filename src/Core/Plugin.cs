@@ -363,6 +363,35 @@ namespace MVPlayerNative.Core
             catch (Exception ex) { Log.Warn("[plugin] 内置插件同步失败：" + ex.Message); }
         }
 
+        /// <summary>应用官网直装留下的待生效插件（plugins\pending\*.dll）。</summary>
+        private static void ApplyPending(string targetDir)
+        {
+            string pend = System.IO.Path.Combine(targetDir, "pending");
+            if (!System.IO.Directory.Exists(pend)) return;
+            string[] files;
+            try { files = System.IO.Directory.GetFiles(pend, "*.dll"); }
+            catch (Exception ex)
+            {
+                Log.Warn("[plugin] 枚举待生效插件失败：" + ex.Message);
+                return;
+            }
+            for (int i = 0; i < files.Length; i++)
+            {
+                string name = System.IO.Path.GetFileName(files[i]);
+                string dst = System.IO.Path.Combine(targetDir, name);
+                try
+                {
+                    System.IO.File.Copy(files[i], dst, true);
+                    System.IO.File.Delete(files[i]);
+                    Log.Info("[plugin] 已应用官网直装插件：" + name);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("[plugin] 应用待生效插件失败 " + name + "：" + ex.Message);
+                }
+            }
+        }
+
         /// <summary>
         /// 加载全部插件。host 是宿主能力实现。
         /// 返回成功加载的数量。
@@ -384,6 +413,10 @@ namespace MVPlayerNative.Core
                 Log.Warn("[plugin] 插件目录不可用：" + ex.Message);
                 return 0;
             }
+
+            // 官网直装时若目标 dll 正被运行中的程序占用，会先写进 pending 子目录；
+            // 必须在扫描插件与 SyncBundled 之前覆盖到插件根目录，保证下次启动加载新版本。
+            ApplyPending(dir);
 
             // 分发版自带的插件：exe 同目录 plugins\ 下的 dll。
             // 只补缺失的，绝不覆盖用户自己装/自己编的版本（先到先得，本地优先）。
@@ -414,7 +447,6 @@ namespace MVPlayerNative.Core
             for (int i = 0; i < files.Length; i++)
             {
                 string path = files[i];
-                int fileStart = Environment.TickCount;
                 try
                 {
                     Assembly asm = Assembly.LoadFrom(path);
@@ -456,11 +488,9 @@ namespace MVPlayerNative.Core
                     Log.Warn("[plugin] 加载失败 " + System.IO.Path.GetFileName(path) + "：" + ex3.Message);
                 }
 
-                // 每个插件加载完泵送一次消息：启动动画的定时器/绘制得以穿插执行，
-                // 避免 11 个 DLL 串行 Assembly.LoadFrom + JIT 期间动画冻结成“卡一下”。
-                try { Application.DoEvents(); } catch { }
-                Log.Info("[plugin] 文件耗时 " + System.IO.Path.GetFileName(path) + " "
-                    + (Environment.TickCount - fileStart) + "ms");
+                // 不要在加载循环里 Application.DoEvents()/泵消息：那会把启动阶段排队的
+                // 重回调（封面加载等）提前拉进来同步执行，卡住后面所有插件不加载。
+                // 插件本身很小（每个十几毫秒），串行跑完再回到消息循环即可。
             }
             }
             Log.Info("[plugin] 插件加载完成：成功 " + ok + " 个 / 共 " + _all.Count + " 个");
