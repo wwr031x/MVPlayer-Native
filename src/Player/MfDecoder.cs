@@ -145,7 +145,6 @@ namespace MVPlayerNative.Player
         private delegate int SRGetNativeType(IntPtr self, uint index, uint mediaTypeIndex, out IntPtr type);
         private const int SR_VT_GET_NATIVE_TYPE = 5;
         private const uint MF_SOURCE_READERF_ENDOFSTREAM = 0x00000002;
-        private const uint MF_SOURCE_READERF_STREAMTICK = 0x00000100;
         private const int S_OK = 0;
 
         private static readonly Guid MF_MT_MAJOR_TYPE = new Guid("48eba18e-f8c9-4687-bf11-0a74c9f96a8f");

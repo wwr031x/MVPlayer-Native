@@ -383,6 +383,8 @@ namespace MVPlayerNative.Core
                 s.LastPos = j.Dbl("lastPos");
                 s.RailLeftLocked = j.Bool("railLeftLocked");
                 s.RailRightLocked = j.Bool("railRightLocked");
+                s.HolidayEggEnabled = j.At("holidayEggEnabled").IsNull ? true : j.Bool("holidayEggEnabled");
+                s.HolidayPreview = j.At("holidayPreview").IsNull ? false : j.Bool("holidayPreview");
 
                 foreach (var it in j.At("searchHistory").Items)
                 {
@@ -583,12 +585,13 @@ namespace MVPlayerNative.Core
                         { "lastPos", Math.Round(LastPos, 2) },
                         { "railLeftLocked", RailLeftLocked },
                         { "railRightLocked", RailRightLocked },
+                        { "holidayEggEnabled", HolidayEggEnabled },
+                        { "holidayPreview", HolidayPreview },
                         { "quality", Quality },
                         { "accounts", accounts },
                         { "queue", SongsToJson(Queue) },
                         { "favorites", SongsToJson(Favorites) },
                         { "localSongs", SongsToJson(LocalSongs) },
-                        { "history", History },
                         { "eq", new Dictionary<string, object>
                             {
                                 { "enabled", Eq.Enabled },
@@ -751,13 +754,9 @@ namespace MVPlayerNative.Core
             return a;
         }
 
-        public Account EnsureAccount(string src) { return GetAccount(src); }
-
         // ---------------- 从 Electron 版迁移登录态 ----------------
         // 原生版每装一份就是新用户，老用户（Electron 版）的四个平台登录态得捞过来，
         // 不然换个实现就得重新扫码。只在「本程序还没有任何登录过的账号」时做一次。
-
-        private static readonly string[] LegacyProviders = { "ne", "qq", "kg", "qs" };
 
         /// <summary>返回迁移进来的平台数；0 表示没迁移。</summary>
         public int ImportLegacyLogins()

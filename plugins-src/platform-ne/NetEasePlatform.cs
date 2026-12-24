@@ -129,7 +129,8 @@ namespace MVPlayerNative.Platforms
             }
         }
 
-        private async Task<J> EapiJsonAsync(string path, Dictionary<string, object> payload)
+        private async Task<J> EapiJsonAsync(string path, Dictionary<string, object> payload,
+            CancellationToken ct = default(CancellationToken))
         {
             EnsureCookie();
             // eapi 的 payload 里必须塞一个 header 对象：服务端会先看 os 决定走哪套推荐。
@@ -157,7 +158,7 @@ namespace MVPlayerNative.Platforms
             hdr["Origin"] = "https://music.163.com";
             hdr["Referer"] = "https://music.163.com/";
             string url = BaseUrl + "/eapi" + path;
-            string text = await _net.PostFormAsync(url, form, Referer, hdr).ConfigureAwait(false);
+            string text = await _net.PostFormAsync(url, form, Referer, hdr, null, ct).ConfigureAwait(false);
             var j = J.Parse(text);
             long code = j.Long("code");
             if (!j.IsNull && j.At("code") != null && !j.At("code").IsNull && code != 200 && code != 800 && code != 0)
@@ -204,7 +205,7 @@ namespace MVPlayerNative.Platforms
 
             var form = new Dictionary<string, string> { { "params", p2 }, { "encSecKey", enc } };
             string url = BaseUrl + path + (path.IndexOf('?') >= 0 ? "&" : "?") + "csrf_token=" + Uri.EscapeDataString(csrf);
-            return await _net.PostFormAsync(url, form, Referer).ConfigureAwait(false);
+            return await _net.PostFormAsync(url, form, Referer, null, null, ct).ConfigureAwait(false);
         }
 
         private async Task<J> WeapiJsonAsync(string path, Dictionary<string, object> payload, CancellationToken ct)
@@ -287,6 +288,7 @@ namespace MVPlayerNative.Platforms
             // 而 eapi 带 deviceId/requestId 才是 App 真正用的那条路。eapi 全失败再退回 weapi。
             foreach (var level in levels)
             {
+                if (ct.IsCancellationRequested) return false;
                 var payload = new Dictionary<string, object>
                 {
                     { "ids", "[" + song.Id + "]" },
@@ -296,7 +298,7 @@ namespace MVPlayerNative.Platforms
                 string text = null;
                 try
                 {
-                    var je = await EapiJsonAsync("/api/song/enhance/player/url/v1", payload).ConfigureAwait(false);
+                    var je = await EapiJsonAsync("/api/song/enhance/player/url/v1", payload, ct).ConfigureAwait(false);
                     var de = je.At("data.0");
                     if (de != null && !de.IsNull)
                     {
@@ -316,10 +318,10 @@ namespace MVPlayerNative.Platforms
                         }
                     }
                 }
-                catch (Exception ex) { Log.Warn("网易云 eapi 取地址失败：" + ex.Message); }
+                catch (Exception ex) { if (ct.IsCancellationRequested) return false; Log.Warn("网易云 eapi 取地址失败：" + ex.Message); }
 
                 try { text = await WeapiAsync("/weapi/song/enhance/player/url/v1", payload, ct).ConfigureAwait(false); }
-                catch (Exception ex) { Log.Warn("网易云取地址失败：" + ex.Message); }
+                catch (Exception ex) { if (ct.IsCancellationRequested) return false; Log.Warn("网易云取地址失败：" + ex.Message); }
                 if (string.IsNullOrEmpty(text)) continue;
 
                 var j = J.Parse(text);
@@ -369,9 +371,23 @@ namespace MVPlayerNative.Platforms
         public async Task<List<Playlist>> GetMyPlaylistsAsync(CancellationToken ct)
         {
             var list = new List<Playlist>();
+            EnsureCookie();
             var acc = GetAccount();
             string uid = acc != null ? acc.Uid : "";
-            if (string.IsNullOrEmpty(uid)) return list;
+
+            // 老账号可能只持久化了 Cookie、UID 字段为空；歌单接口必须带 uid。
+            // 先补一次账号资料，成功后 FetchAccountAsync 会把 UID/Cookie 一起落盘。
+            if (string.IsNullOrEmpty(uid))
+            {
+                Log.Info("[ne] 我的歌单：本地 UID 为空，先刷新账号资料");
+                var fresh = await FetchAccountAsync(ct).ConfigureAwait(false);
+                if (fresh != null && fresh.Logged) uid = fresh.Uid;
+            }
+            if (string.IsNullOrEmpty(uid))
+            {
+                Log.Warn("[ne] 我的歌单跳过：仍未取得 UID；若 Cookie 已过期请重新扫码或粘贴 Cookie");
+                return list;
+            }
 
             var payload = new Dictionary<string, object>
             {
@@ -379,7 +395,12 @@ namespace MVPlayerNative.Platforms
             };
             J j;
             try { j = await WeapiJsonAsync("/weapi/user/playlist", payload, ct).ConfigureAwait(false); }
-            catch (Exception ex) { Log.Warn("网易云我的歌单失败：" + ex.Message); return list; }
+            catch (Exception ex)
+            {
+                Log.Warn("网易云我的歌单失败：" + ex.Message);
+                if (IsLoginExpiredError(ex.Message)) MarkAccountExpired("歌单接口返回未登录：" + ex.Message);
+                return list;
+            }
 
             foreach (var p in j.At("playlist").Items)
             {
@@ -518,7 +539,7 @@ namespace MVPlayerNative.Platforms
                 try
                 {
                     var je = await EapiJsonAsync("/api/v3/discovery/recommend/songs",
-                        new Dictionary<string, object> { { "offset", 0 }, { "limit", 200 }, { "total", true } }).ConfigureAwait(false);
+                        new Dictionary<string, object> { { "offset", 0 }, { "limit", 200 }, { "total", true } }, ct).ConfigureAwait(false);
                     J ce = je.At("data.dailySongs");
                     if (ce == null || ce.IsNull || ce.Count == 0) ce = je.At("recommend");
                     Log.Info("[ne] eapi 兜底日推：code=" + je.Long("code")
@@ -571,64 +592,6 @@ namespace MVPlayerNative.Platforms
                 if (!string.IsNullOrEmpty(pl.Id)) list.Add(pl);
             }
             Log.Info("网易云每日推荐歌单 " + list.Count + " 个");
-            return list;
-        }
-
-        /// <summary>「我喜欢」的全部歌曲 id（用来给列表标红心）。</summary>
-        public async Task<HashSet<string>> GetLikedIdsAsync(CancellationToken ct)
-        {
-            var set = new HashSet<string>();
-            var acc = GetAccount();
-            if (acc == null || string.IsNullOrEmpty(acc.Uid)) return set;
-            long uid;
-            if (!long.TryParse(acc.Uid, out uid)) return set;
-            var payload = new Dictionary<string, object> { { "uid", uid } };
-            J j;
-            try { j = await WeapiJsonAsync("/weapi/song/like/get", payload, ct).ConfigureAwait(false); }
-            catch (Exception ex) { Log.Warn("网易云喜欢列表失败：" + ex.Message); return set; }
-            foreach (var id in j.At("ids").Items) set.Add(id.Long().ToString());
-            Log.Info("网易云我喜欢 " + set.Count + " 首");
-            return set;
-        }
-
-        /// <summary>加/取消红心。返回是否成功。</summary>
-        public async Task<bool> SetLikeAsync(string songId, bool like, CancellationToken ct)
-        {
-            try
-            {
-                string path = "/weapi/radio/like?alg=itembased&trackId=" + Uri.EscapeDataString(songId) +
-                              "&like=" + (like ? "true" : "false") + "&time=3";
-                var j = await WeapiJsonAsync(path, new Dictionary<string, object>(), ct).ConfigureAwait(false);
-                int code = (int)j.Long("code");
-                if (code == 200) return true;
-                Log.Warn("网易云红心失败 code=" + code);
-                return false;
-            }
-            catch (Exception ex) { Log.Warn("网易云红心异常：" + ex.Message); return false; }
-        }
-
-        /// <summary>最近播放记录。</summary>
-        public async Task<List<Song>> GetRecentAsync(int limit, CancellationToken ct)
-        {
-            var list = new List<Song>();
-            var acc = GetAccount();
-            if (acc == null || string.IsNullOrEmpty(acc.Uid)) return list;
-            long uid;
-            if (!long.TryParse(acc.Uid, out uid)) return list;
-            var payload = new Dictionary<string, object>
-            {
-                { "uid", uid }, { "type", 0 }, { "limit", limit <= 0 ? 100 : limit },
-                { "offset", 0 }, { "total", true }
-            };
-            J j;
-            try { j = await WeapiJsonAsync("/weapi/v1/play/record", payload, ct).ConfigureAwait(false); }
-            catch (Exception ex) { Log.Warn("网易云最近播放失败：" + ex.Message); return list; }
-            foreach (var s in j.At("allData").Items)
-            {
-                var song = ToSong(s);
-                if (song != null) list.Add(song);
-            }
-            Log.Info("网易云最近播放 " + list.Count + " 首");
             return list;
         }
 
@@ -700,16 +663,50 @@ namespace MVPlayerNative.Platforms
 
         public async Task<Account> FetchAccountAsync(CancellationToken ct)
         {
+            EnsureCookie();
+
+            string text;
+            try
+            {
+                text = await WeapiAsync("/weapi/w/nuser/account/get", new Dictionary<string, object>(), ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("网易云账号请求失败：" + ex.Message);
+                if (IsLoginExpiredError(ex.Message)) MarkAccountExpired(ex.Message);
+                return null;
+            }
+
             J j;
-            try { j = await WeapiJsonAsync("/weapi/w/nuser/account/get", new Dictionary<string, object>(), ct).ConfigureAwait(false); }
-            catch (Exception ex) { Log.Warn("网易云账号失败：" + ex.Message); return null; }
+            try { j = J.Parse(text); }
+            catch (Exception ex)
+            {
+                Log.Warn("网易云账号响应解析失败：" + ex.Message);
+                return null;
+            }
+
+            long code = j.Long("code");
+            string message = j.Str("message");
+            if (code != 200)
+            {
+                Log.Warn("网易云账号接口 code=" + code + " message=" + message);
+                if (code == 301 || IsLoginExpiredMessage(message)) MarkAccountExpired("code=" + code + " " + message);
+                return null;
+            }
 
             var p = j.At("profile");
-            if (p.IsNull) return null;
-            var acc = new Account();
+            if (p.IsNull)
+            {
+                // code=200 但没有 profile，可能是风控/临时空响应；不能直接把旧登录态打成过期。
+                Log.Warn("网易云账号接口未返回 profile，保留原登录态；message=" + message);
+                return null;
+            }
+
+            var old = GetAccount();
+            var acc = old ?? new Account();
             acc.Source = MVPlayerNative.Core.Src.NetEase;
             acc.Logged = true;
-            acc.Uid = p.Str("userId");
+            acc.Uid = ExtractUid(j);
             acc.Name = p.Str("nickname");
             acc.Avatar = p.Str("avatarUrl");
             // 会员状态：网易云 profile.vipType 11 = 黑胶SVIP、10 = 黑胶VIP、0 = 普通
@@ -717,13 +714,76 @@ namespace MVPlayerNative.Platforms
             long vipType = p.Long("vipType");
             int vipLevel = (int)p.Long("vipLevel");
             bool hasRights = p.At("vipRights").Count > 0;
-            Log.Info("网易云会员：vipType=" + vipType + " vipLevel=" + vipLevel + " vipRights=" + p.At("vipRights").Count);
+            Log.Info("网易云会员：vipType=" + vipType + " vipLevel=" + vipLevel + " vipRights=" + p.At("vipRights").Count
+                     + " uid=" + (string.IsNullOrEmpty(acc.Uid) ? "(空)" : "有"));
             if (vipType >= 11) acc.Note = vipLevel > 0 ? ("黑胶SVIP" + VipLevelCn(vipLevel)) : "黑胶SVIP";
             else if (vipType >= 10 || hasRights) acc.Note = vipLevel > 0 ? ("黑胶VIP" + VipLevelCn(vipLevel)) : "黑胶VIP";
             else acc.Note = "普通用户";
             acc.Cookie = SafeDump();
-            if (string.IsNullOrEmpty(acc.Uid)) { acc.Logged = false; return null; }
+
+            if (string.IsNullOrEmpty(acc.Uid))
+            {
+                // profile/会员数据能返回，说明 Cookie 仍有效；这里更可能是 UID 字段路径变化。
+                // 保留 Cookie 和登录状态，避免一次字段兼容问题把用户踢去重新扫码。
+                if (string.IsNullOrEmpty(acc.Note)) acc.Note = "已登录（UID 字段缺失）";
+                _st.Accounts[MVPlayerNative.Core.Src.NetEase] = acc;
+                _st.Save();
+                Log.Warn("网易云账号资料缺少 UID，但 profile/会员数据有效；Cookie 已保留");
+                return acc;
+            }
+
+            _st.Accounts[MVPlayerNative.Core.Src.NetEase] = acc;
+            _st.Save();
             return acc;
+        }
+
+        private static string ExtractUid(J j)
+        {
+            string[] paths =
+            {
+                "profile.userId", "account.id", "account.userId", "userId",
+                "profile.user_id", "account.user_id"
+            };
+            for (int i = 0; i < paths.Length; i++)
+            {
+                string uid = j.Str(paths[i]);
+                if (!string.IsNullOrEmpty(uid) && uid != "0") return uid;
+            }
+            return "";
+        }
+
+        private static bool IsLoginExpiredMessage(string message)
+        {
+            if (string.IsNullOrEmpty(message)) return false;
+            return message.IndexOf("未登录", StringComparison.OrdinalIgnoreCase) >= 0
+                || message.IndexOf("登录已过期", StringComparison.OrdinalIgnoreCase) >= 0
+                || message.IndexOf("请先登录", StringComparison.OrdinalIgnoreCase) >= 0
+                || message.IndexOf("login", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool IsLoginExpiredError(string error)
+        {
+            if (string.IsNullOrEmpty(error)) return false;
+            return error.IndexOf("code=301", StringComparison.OrdinalIgnoreCase) >= 0
+                || IsLoginExpiredMessage(error);
+        }
+
+        private void MarkAccountExpired(string reason)
+        {
+            try
+            {
+                var acc = GetAccount();
+                if (acc == null) return;
+                bool wasLogged = acc.Logged;
+                acc.Logged = false;
+                acc.Note = "登录已过期，请重新登录";
+                _st.Save();
+                if (wasLogged) Log.Warn("网易云登录态已标记过期：" + reason);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("标记网易云过期状态失败：" + ex.Message);
+            }
         }
 
         // ------------------------------------------------------------ 扫码登录

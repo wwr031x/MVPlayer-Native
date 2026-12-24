@@ -10,7 +10,7 @@ namespace MVPlayerNative.UI
     /// 播放页两侧的滑出栏：左「歌单架」、右「播放队列」。
     /// 手感对齐 Electron 版 public/js/app.js：
     ///   layoutRail()       —— 5.4 立体排布（translateY(d*76) / translateZ(-|d|*44) / rotateX(-d*12deg) / scale(0.88)）
-    ///   bindRailHover()    —— 5.5 贴屏幕左右边缘 16% 宽度也呼出
+    ///   bindRailHover()    —— 5.5 贴屏幕左右极窄边缘、纵向贴近架子时呼出
     ///   setRailHover()     —— 5.6 收起时焦点回位到「当前歌单 / 当前歌曲」
     ///   bindRailGestures() —— 5.8 双击锁定常显（写 Settings）、长按 620ms 打开全量列表
     /// </summary>
@@ -35,11 +35,12 @@ namespace MVPlayerNative.UI
         private const float RailFadeMin = 0.34f;    // 下限：max(0.34, ...)
         private const int RailMaxDist = 6;          // 最多同时可见 6 层
 
-        // ---- 5.5 贴边 hover（照 app.js:2163 bindRailHover）----
-        private const float RailEdgeRatio = 0.16f;  // 屏幕左右各 16% 宽度即算 hover
-        private const int RailHoverPadX = 26;       // rail 自身外扩 26px
-        private const int RailHoverPadY = 34;       // rail 上下外扩 34px
-        private const double RailHoverDwell = 0.30; // 收起态悬停 0.3s 才弹出，避免划过误触
+        // ---- 5.5 贴边 hover：宽度按相邻封面左缘动态收缩，纵向只比架子多一点 ----
+        private const int RailEdgeMaxWidth = 72;    // 即使封面离屏幕边较远，也不把整条空白都变成热区
+        private const int RailCoverSafetyGap = 4;   // 热区与封面点击区之间保留的安全间距
+        private const int RailHoverPadX = 26;       // 展开后保持/点击区横向余量
+        private const int RailHoverPadY = 12;        // 收起态和展开态纵向只比架子多 12px
+        private const double RailHoverDwell = 0.5;   // 收起态悬停 0.5s 后弹出
         private const int RailBarTopGap = 30;       // 边缘热区在悬浮胶囊(含进度条/时间)上方再留的间距
 
         // ---- 5.8 长按 / 双击（照 app.js:2225 bindRailGestures）----
@@ -157,22 +158,41 @@ namespace MVPlayerNative.UI
             // 底部悬浮播放胶囊（含其上方的进度条/时间）不参与边缘呼出：
             // 否则鼠标在左下封面/曲名、右下音量/模式等控制区点击时，歌单架会误弹出。
             // 全屏时播放条隐藏、舞台占满整块屏幕，不做底部裁剪。
-            int edgeBottom = stage.Bottom;
+            int safeBottom = stage.Bottom;
             if (!_fullScreen)
             {
                 int barTop = ClientSize.Height - Theme.PlayerH - Theme.PlayerBottomGap;
-                int safeBottom = barTop - RailBarTopGap;
-                if (safeBottom < edgeBottom) edgeBottom = safeBottom;
+                safeBottom = Math.Min(safeBottom, barTop - RailBarTopGap);
             }
 
-            float edgeL = stage.Width * RailEdgeRatio;
-            float edgeR = edgeL;
+            // 纵向范围：3D 舞台要避开左右邻封面，只在架子高度附近响应；
+            // 其它模式（Muse 可视化）两侧没有封面冲突，整条舞台左右边缘都可以呼出。
+            int leftEdgeTop, leftEdgeBottom, rightEdgeTop, rightEdgeBottom;
+            if (IsStage3D)
+            {
+                leftEdgeTop = Math.Max(stage.Top, RailLeftRect.Top - RailHoverPadY);
+                leftEdgeBottom = Math.Min(safeBottom, RailLeftRect.Bottom + RailHoverPadY);
+                rightEdgeTop = Math.Max(stage.Top, RailRightRect.Top - RailHoverPadY);
+                rightEdgeBottom = Math.Min(safeBottom, RailRightRect.Bottom + RailHoverPadY);
+            }
+            else
+            {
+                leftEdgeTop = rightEdgeTop = stage.Top;
+                leftEdgeBottom = rightEdgeBottom = safeBottom;
+            }
+            if (leftEdgeBottom < leftEdgeTop) leftEdgeBottom = leftEdgeTop;
+            if (rightEdgeBottom < rightEdgeTop) rightEdgeBottom = rightEdgeTop;
 
-            // 边缘触发带：纵向截止到控制栏上方，避免在播放控制区误触。
-            // 封面所在的中部高度也正常响应（快速划过由 0.3s 悬停延迟过滤）。
-            bool inEdgeY = MousePos.Y >= stage.Top && MousePos.Y <= edgeBottom;
-            bool edgeLHit = inStage && inEdgeY && MousePos.X <= stage.X + edgeL;
-            bool edgeRHit = inStage && inEdgeY && MousePos.X >= stage.Right - edgeR;
+            // 收起态只在屏幕最边缘的窄条内响应；宽度按相邻封面的实际点击区收缩，
+            // 保证热区右缘不会压到左侧封面，快速划过或点封面也不会误弹出。
+            int leftEdgeWidth = RailEdgeWidthForCover(stage, true);
+            int rightEdgeWidth = RailEdgeWidthForCover(stage, false);
+            bool edgeLHit = inStage
+                && MousePos.Y >= leftEdgeTop && MousePos.Y <= leftEdgeBottom
+                && MousePos.X <= stage.X + leftEdgeWidth;
+            bool edgeRHit = inStage
+                && MousePos.Y >= rightEdgeTop && MousePos.Y <= rightEdgeBottom
+                && MousePos.X >= stage.Right - rightEdgeWidth;
 
             // 展开保持区：仅在架子已展开/正在展开时生效，统一外扩一点，
             // 鼠标在卡片附近移动时不会因为稍微移出卡片就立刻收起。
@@ -201,6 +221,26 @@ namespace MVPlayerNative.UI
             _railHoverRPrev = hovR;
             _railHoverL = hovL;
             _railHoverR = hovR;
+        }
+
+        /// <summary>
+        /// 计算收起态边缘热区宽度：3D 舞台下以相邻封面点击区为硬边界，
+        /// 再留 4px 安全间距；封面离边太近时宁可把热区收窄到 0，也不与封面重叠。
+        /// </summary>
+        private int RailEdgeWidthForCover(Rectangle stage, bool left)
+        {
+            int width = RailEdgeMaxWidth;
+            // Muse 等非 3D 舞台模式没有邻封面占位（或 3D 舞台尚未绘制过），
+            // 直接给满宽度热区；之前错误地回退成 12px，导致新模式下几乎呼不出两侧架子。
+            if (!IsStage3D) return width;
+            Rectangle cover = left ? LeftCoverHitRect : RightCoverHitRect;
+            if (cover.IsEmpty) return width;
+
+            int available = left
+                ? cover.Left - stage.X - RailCoverSafetyGap
+                : stage.Right - cover.Right - RailCoverSafetyGap;
+            if (available < 0) available = 0;
+            return Math.Min(width, available);
         }
 
         // 边缘带需持续悬停一小段时间才呼出；keep（已展开的保持区）立即保持。

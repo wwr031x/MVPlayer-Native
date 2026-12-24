@@ -16,7 +16,6 @@ namespace MVPlayerNative.UI
     {
         public Rectangle Rect;
         public Action Click;
-        public Action RightClick;
         public string Tip;
         public CursorKind Cursor;
     }
@@ -25,7 +24,6 @@ namespace MVPlayerNative.UI
     {
         public static float OutCubic(float t) { t = 1 - t; return 1 - t * t * t; }
         public static float InOutCubic(float t) { return t < 0.5f ? 4 * t * t * t : 1 - (float)Math.Pow(-2 * t + 2, 3) / 2; }
-        public static float OutQuint(float t) { t = 1 - t; return 1 - t * t * t * t * t; }
         public static float OutBack(float t, float s = 1.56f)
         {
             t -= 1;
@@ -44,8 +42,6 @@ namespace MVPlayerNative.UI
         public float Speed = 14f;
 
         public Anim(float v = 0) { Value = v; Target = v; }
-
-        public void Snap(float v) { Value = v; Target = v; }
 
         public void Update(float dt)
         {
@@ -444,28 +440,6 @@ namespace MVPlayerNative.UI
             // HighQualityBilinear 视觉上几乎看不出差别，但快 2–3 倍。
             g.InterpolationMode = InterpolationMode.HighQualityBilinear;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        }
-
-        /// <summary>模糊：把源图缩小再放大（便宜的高斯近似）。</summary>
-        public static Bitmap Blur(Bitmap src, int tinyW)
-        {
-            if (src == null) return null;
-            tinyW = Math.Max(8, tinyW);
-            int tinyH = Math.Max(8, src.Height * tinyW / Math.Max(1, src.Width));
-            var small = new Bitmap(tinyW, tinyH, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-            using (var g = Graphics.FromImage(small))
-            {
-                g.InterpolationMode = InterpolationMode.HighQualityBilinear;
-                g.DrawImage(src, 0, 0, tinyW, tinyH);
-            }
-            var big = new Bitmap(src.Width, src.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-            using (var g = Graphics.FromImage(big))
-            {
-                g.InterpolationMode = InterpolationMode.HighQualityBilinear;
-                g.DrawImage(small, 0, 0, src.Width, src.Height);
-            }
-            small.Dispose();
-            return big;
         }
     }
 

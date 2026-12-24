@@ -41,8 +41,6 @@ namespace MVPlayerNative.Platforms
     {
         private readonly Dictionary<string, IPlatform> _map = new Dictionary<string, IPlatform>();
 
-        public Aggregator() { }
-
         public void Register(IPlatform p)
         {
             if (p != null) _map[p.Src] = p;
@@ -55,12 +53,6 @@ namespace MVPlayerNative.Platforms
         }
 
         public IEnumerable<IPlatform> All { get { return _map.Values; } }
-
-        /// <summary>该平台是否具备某项能力（等价于 PlatformCaps.Can，挂在实例上方便点）。</summary>
-        public bool Supports(string src, string cap)
-        {
-            return PlatformCaps.Can(src, cap);
-        }
 
         /// <summary>在指定平台（或全部）搜索，结果合并成一首列表，带平台标签。
         /// 同一关键词 15s 内复用结果；相同 key 的并发请求合并成一个（切歌多源候选会重复搜同一首）。</summary>
@@ -416,15 +408,6 @@ namespace MVPlayerNative.Platforms
     /// <summary>能力位表与静态查询（UI 直接 PlatformCaps.Can("ne", "liked") 即可）。</summary>
     public static class PlatformCaps
     {
-        /// <summary>四个平台的 src 标识。</summary>
-        public static readonly string[] Sources = { "ne", "qq", "kg", "qs" };
-
-        /// <summary>六个能力位名（表头原文，UI 遍历用）。</summary>
-        public static readonly string[] Fields =
-        {
-            "search", "playUrl", "userPlaylists", "playlistTracks", "daily", "liked"
-        };
-
         private static readonly Dictionary<string, PlatformCapabilities> Table = BuildTable();
 
         private static Dictionary<string, PlatformCapabilities> BuildTable()

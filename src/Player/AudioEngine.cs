@@ -94,15 +94,6 @@ namespace MVPlayerNative.Player
             try { _mpCore.Close(); } catch { }
         }
 
-        /// <summary>
-        /// 后台预热：提前把那两分钟的 WMP COM 初始化跑掉，免得用户第一次点播放卡住。
-        /// 必须由宿主在 UI 线程上调（MediaPlayer 要 STA）。
-        /// </summary>
-        public void Warmup()
-        {
-            try { var m = _mp; if (m != null) { } } catch { }
-        }
-
         public PlayState State { get { return _state; } }
         public string CurrentUrl { get { return _currentUrl; } }
 
@@ -170,21 +161,6 @@ namespace MVPlayerNative.Player
         }
 
         public double DurationSec { get { return Duration.TotalSeconds; } }
-
-        /// <summary>打开并播放一个流地址。seq 变化时旧的开门回调会被丢弃。</summary>
-        /// <summary>切到 WASAPI 后端（实验）。必须在第一次 Open 之前调用。</summary>
-        public void UseWasapi(bool on)
-        {
-            _useWasapi = on;
-            if (on) _useWaveOut = false;
-        }
-
-        /// <summary>切到 waveOut（winmm）后端。与 UseWasapi 互斥。</summary>
-        public void UseWaveOut(bool on)
-        {
-            _useWaveOut = on;
-            if (on) _useWasapi = false;
-        }
 
         /// <summary>偏好的 waveOut 输出设备（-1=系统默认）。下次打开流时生效。</summary>
         public int PreferredOutputDeviceId
@@ -266,6 +242,7 @@ namespace MVPlayerNative.Player
             return true;
         }
 
+        /// <summary>打开并播放一个流地址。seq 变化时旧的开门回调会被丢弃。</summary>
         public void Open(string url, bool autoPlay = true)
         {
             if (string.IsNullOrEmpty(url)) return;
@@ -957,8 +934,6 @@ namespace MVPlayerNative.Player
         public string Platform = "";
         public Song Song;
 
-        public PlaySource() { }
-
         public PlaySource(Song song)
         {
             Song = song;
@@ -1031,23 +1006,63 @@ namespace MVPlayerNative.Player
         /// </summary>
         public async Task<ResolveOutcome> ResolveSongAsync(Song seed, CancellationToken ct)
         {
-            var list = new List<PlaySource>();
-            if (seed != null)
+            if (seed == null)
             {
-                List<Song> cands = null;
-                if (_agg != null)
-                {
-                    try { cands = await _agg.BuildPlaySourcesAsync(seed, MaxTries, ct).ConfigureAwait(false); }
-                    catch (OperationCanceledException) { throw; }
-                    catch (Exception ex) { Log.Warn("多来源候选搜索失败：" + PlayFailText.Short(ex)); }
-                }
-                if (cands != null)
-                {
-                    foreach (Song s in cands) list.Add(new PlaySource(s));
-                }
-                if (list.Count == 0) list.Add(new PlaySource(seed));
+                return await ResolveAsync(new List<PlaySource>(), ct).ConfigureAwait(false);
             }
-            return await ResolveAsync(list, ct).ConfigureAwait(false);
+
+            // 先直接解析原平台。绝大多数可播歌曲在这里就能拿到地址；
+            // 旧逻辑先做跨平台同名搜索，网易云歌曲也要白等 5~7 秒才开始取流。
+            var direct = await ResolveAsync(new List<PlaySource> { new PlaySource(seed) }, ct).ConfigureAwait(false);
+            if (direct.Cancelled || ct.IsCancellationRequested)
+            {
+                direct.Cancelled = true;
+                return direct;
+            }
+            if (direct.Ok) return direct;
+
+            // 原平台失败（VIP/下架/超时）后，再搜索跨平台候选。
+            var list = new List<PlaySource>();
+            List<Song> cands = null;
+            if (_agg != null)
+            {
+                try { cands = await _agg.BuildPlaySourcesAsync(seed, MaxTries, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex) { Log.Warn("多来源候选搜索失败：" + PlayFailText.Short(ex)); }
+            }
+
+            bool hasOtherSource = false;
+            if (cands != null)
+            {
+                foreach (Song s in cands)
+                {
+                    if (s == null) continue;
+                    // 原平台/同一首已经试过，失败后不再把它放在候选第一位重复等待。
+                    if (string.Equals(s.Source, seed.Source, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(s.Key, seed.Key, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                    list.Add(new PlaySource(s));
+                    hasOtherSource = true;
+                }
+            }
+            if (!hasOtherSource) return direct;
+
+            var fallback = await ResolveAsync(list, ct).ConfigureAwait(false);
+            if (fallback.Cancelled || ct.IsCancellationRequested)
+            {
+                fallback.Cancelled = true;
+                return fallback;
+            }
+            // 跨平台也失败时，保留原平台的失败归因（VIP/超时/平台不可用），避免错误文案被覆盖。
+            if (!fallback.Ok && !string.IsNullOrEmpty(direct.Detail))
+            {
+                fallback.Detail = direct.Detail + "；跨平台：" + fallback.Detail;
+                if (direct.Kind != UnplayableKind.None && fallback.Kind == UnplayableKind.AllSourcesFailed)
+                    fallback.Kind = direct.Kind;
+            }
+            return fallback;
         }
 
         /// <summary>按顺序试来源：第一个拿到 StreamUrl 的胜出；全失败时按四档归因。</summary>
@@ -1300,6 +1315,8 @@ namespace MVPlayerNative.Player
             target.Referer = from.Referer == null ? "" : from.Referer;
             target.Cookie = from.Cookie == null ? "" : from.Cookie;
             if (!string.IsNullOrEmpty(from.Quality)) target.Quality = from.Quality;
+            // 汽水会员曲会走试听片段：把解析阶段确认的付费标记带回界面歌对象
+            if (from.Fee != 0) target.Fee = from.Fee;
         }
     }
 
@@ -1311,8 +1328,7 @@ namespace MVPlayerNative.Player
         public Song Source;
         /// <summary>解析结果；Ok 时 Outcome.Song 是胜出来源、StreamUrl 已填好。</summary>
         public ResolveOutcome Outcome;
-        public string Lyric = "";
-        public bool LyricLoaded;
+        public volatile string Lyric = "";
         public System.DateTime At = System.DateTime.UtcNow;
 
         public bool HasStream
@@ -1322,14 +1338,17 @@ namespace MVPlayerNative.Player
 
         public bool HasLyric
         {
-            get { return LyricLoaded && !string.IsNullOrEmpty(Lyric); }
+            get { return !string.IsNullOrEmpty(Lyric); }
         }
     }
 
-    /// <summary>预取缓存：上限 60 条，超了整体清空（对齐要求里「超了清空」的语义）。</summary>
+    /// <summary>
+    /// 预取缓存：上限 120 条。以前到上限「整体清空」，长队列播到后面会把下一首刚预取好的地址也
+    /// 一起清掉，于是又出现等待；现在按时间淘汰最旧的一条，最近预取的下一首永远留着。
+    /// </summary>
     internal sealed class PlayPrefetcher
     {
-        public const int Capacity = 60;
+        public const int Capacity = 120;
 
         private readonly object _gate = new object();
         private readonly Dictionary<string, PrefetchEntry> _map = new Dictionary<string, PrefetchEntry>();
@@ -1349,12 +1368,22 @@ namespace MVPlayerNative.Player
             if (string.IsNullOrEmpty(key) || entry == null) return;
             lock (_gate)
             {
-                if (_map.Count >= Capacity)
-                {
-                    _map.Clear();
-                    Log.Info("预取缓存到上限 " + Capacity + " 条，已整体清空");
-                }
                 entry.Key = key;
+                entry.At = System.DateTime.UtcNow;
+                if (!_map.ContainsKey(key) && _map.Count >= Capacity)
+                {
+                    string oldestKey = null;
+                    System.DateTime oldest = System.DateTime.MaxValue;
+                    foreach (var kv in _map)
+                    {
+                        if (kv.Value != null && kv.Value.At < oldest)
+                        {
+                            oldest = kv.Value.At;
+                            oldestKey = kv.Key;
+                        }
+                    }
+                    if (oldestKey != null) _map.Remove(oldestKey);
+                }
                 _map[key] = entry;
             }
         }
@@ -1379,7 +1408,9 @@ namespace MVPlayerNative.Player
     /// </summary>
     internal sealed class NextTrackPrefetcher
     {
-        public const int DefaultDelayMs = 800;
+        // 以前延迟 800ms 才开始预取：用户开播后立刻连点下一首就会撞上空窗。
+        // 现在地址一开播就在后台立刻起跑，和音频缓冲并行，切歌时地址已经在缓存里。
+        public const int DefaultDelayMs = 0;
 
         private readonly Aggregator _agg;
         private readonly StreamResolver _resolver;
@@ -1388,6 +1419,7 @@ namespace MVPlayerNative.Player
 
         private CancellationTokenSource _cts = new CancellationTokenSource();
         private string _inflightKey = "";
+        private readonly Dictionary<string, Task<PrefetchEntry>> _pending = new Dictionary<string, Task<PrefetchEntry>>();
 
         public NextTrackPrefetcher(Aggregator agg)
         {
@@ -1400,9 +1432,27 @@ namespace MVPlayerNative.Player
         /// <summary>切歌 / 暂停时叫停正在跑的预取（不叫停也不会出错，只是浪费流量）。</summary>
         public void Cancel()
         {
-            CancellationTokenSource old;
+            CancelExcept(null);
+        }
+
+        /// <summary>
+        /// 切到正在预取的同一首时不要取消：否则用户点击会把已进行一半的解析作废，
+        /// 然后 StartPlay 再从头请求一次。切到别的歌时才取消旧批次。
+        /// </summary>
+        public void CancelExcept(string keepKey)
+        {
+            CancellationTokenSource old = null;
             lock (_gate)
             {
+                if (!string.IsNullOrEmpty(keepKey))
+                {
+                    if (_inflightKey == keepKey) return;
+                    // 批量预取的下一首可能仍在 _pending 里（批次 key 是第一首），
+                    // 用户正好点了它时同样要保住这批任务，否则等待中的解析会被取消、切歌重新卡一轮。
+                    Task<PrefetchEntry> keepTask;
+                    if (_pending.TryGetValue(keepKey, out keepTask) && keepTask != null && !keepTask.IsCompleted)
+                        return;
+                }
                 old = _cts;
                 _cts = new CancellationTokenSource();
                 _inflightKey = "";
@@ -1420,46 +1470,43 @@ namespace MVPlayerNative.Player
             return _cache.TryGetFor(song, out entry);
         }
 
-        /// <summary>预取一首（fire-and-forget，预取失败绝不影响正在播放的歌）。</summary>
-        public void PrefetchNext(Song next, int delayMs)
+        /// <summary>某首歌的预取仍在进行时，返回可等待的任务；StartPlay 可直接等它，避免重复解析。</summary>
+        public bool TryGetPending(Song song, out Task<PrefetchEntry> task)
         {
-            if (next == null) return;
-            var list = new List<Song>();
-            list.Add(next);
-            PrefetchNextList(list, delayMs);
+            task = null;
+            if (song == null || string.IsNullOrEmpty(song.Key)) return false;
+            lock (_gate) { return _pending.TryGetValue(song.Key, out task); }
         }
 
         /// <summary>预取「下一首」的候选列表（队列可能过滤掉不可播的，多给几首更稳），取第一首能用的。</summary>
-        public void PrefetchNextList(IList<Song> nextCandidates, int delayMs)
+        public void PrefetchNextList(IList<Song> nextCandidates, int delayMs, int maxSongs = 1)
         {
             // 故意不 await：这是后台顺手活（内部全 try/catch，不会抛到线程池）
 #pragma warning disable 4014
-            PrefetchNextListAsync(nextCandidates, delayMs <= 0 ? DefaultDelayMs : delayMs);
+            PrefetchNextListAsync(nextCandidates, delayMs <= 0 ? DefaultDelayMs : delayMs, maxSongs);
 #pragma warning restore 4014
         }
 
         /// <summary>预取的异步本体（需要等待结果时直接用这个）。</summary>
-        public async Task PrefetchNextListAsync(IList<Song> nextCandidates, int delayMs)
+        public async Task PrefetchNextListAsync(IList<Song> nextCandidates, int delayMs, int maxSongs = 1)
         {
             if (nextCandidates == null || nextCandidates.Count == 0) return;
-            Song seed = null;
-            for (int i = 0; i < nextCandidates.Count; i++)
+            int count = Math.Max(1, Math.Min(maxSongs, nextCandidates.Count));
+            Song first = null;
+            for (int i = 0; i < count; i++)
             {
-                if (nextCandidates[i] != null) { seed = nextCandidates[i]; break; }
+                if (nextCandidates[i] != null) { first = nextCandidates[i]; break; }
             }
-            if (seed == null) return;
+            if (first == null) return;
 
-            string key = seed.Key;
-            PrefetchEntry already;
-            if (_cache.TryGet(key, out already)) return;   // 已经预取过
-
+            string firstKey = first.Key;
             CancellationTokenSource cts;
             lock (_gate)
             {
-                if (_inflightKey == key) return;            // 同一首正在预取，不重复发起
+                if (_inflightKey == firstKey) return;            // 同一批次正在预取，不重复发起
                 if (_cts != null) { try { _cts.Cancel(); } catch { } try { _cts.Dispose(); } catch { } }
                 _cts = new CancellationTokenSource();
-                _inflightKey = key;
+                _inflightKey = firstKey;
                 cts = _cts;
             }
 
@@ -1473,58 +1520,77 @@ namespace MVPlayerNative.Player
                 }
                 if (ct.IsCancellationRequested) return;
 
-                // 1) 多来源候选（含跨平台同名搜索）
-                var targets = new List<PlaySource>();
-                if (_agg != null)
+                for (int i = 0; i < count; i++)
                 {
-                    List<Song> cands = null;
-                    try { cands = await _agg.BuildPlaySourcesAsync(seed, StreamResolver.MaxTries, ct).ConfigureAwait(false); }
-                    catch (OperationCanceledException) { return; }
-                    catch (Exception ex) { Log.Warn("预取候选搜索失败：" + PlayFailText.Short(ex)); }
-                    if (cands != null)
+                    if (ct.IsCancellationRequested) return;
+                    Song seed = nextCandidates[i];
+                    if (seed == null || string.IsNullOrEmpty(seed.Key)) continue;
+
+                    PrefetchEntry cached;
+                    if (_cache.TryGet(seed.Key, out cached)) continue;   // 已经预取过
+
+                    Task<PrefetchEntry> pending;
+                    lock (_gate)
                     {
-                        foreach (Song s in cands) targets.Add(new PlaySource(s));
+                        if (_pending.TryGetValue(seed.Key, out pending)) continue;
+                        pending = ResolveAndCacheAsync(seed, ct);
+                        _pending[seed.Key] = pending;
                     }
-                }
-                if (targets.Count == 0) targets.Add(new PlaySource(seed));
 
-                // 2) 解析播放地址
-                ResolveOutcome outcome = await _resolver.ResolveAsync(targets, ct).ConfigureAwait(false);
-                if (ct.IsCancellationRequested || outcome.Cancelled) return;
-
-                var entry = new PrefetchEntry();
-                entry.Source = seed;
-                entry.Outcome = outcome;
-
-                // 3) 歌词（地址成功后顺手取，失败不影响地址缓存）
-                if (outcome.Ok && outcome.Song != null && _agg != null)
-                {
-                    IPlatform plat = _agg.Get(outcome.Platform);
-                    if (plat != null)
+                    try { await pending.ConfigureAwait(false); }
+                    catch { }
+                    finally
                     {
-                        try
-                        {
-                            string lrc = await plat.GetLyricAsync(outcome.Song, ct).ConfigureAwait(false);
-                            entry.Lyric = lrc == null ? "" : lrc;
-                            entry.LyricLoaded = true;
-                        }
-                        catch (OperationCanceledException) { return; }
-                        catch (Exception lex) { Log.Warn("预取歌词失败：" + PlayFailText.Short(lex)); }
+                        lock (_gate) { _pending.Remove(seed.Key); }
                     }
+                    if (ct.IsCancellationRequested) return;
                 }
-                if (ct.IsCancellationRequested) return;
-
-                _cache.Put(key, entry);
-                Log.Info("预取下一首完成：" + seed.Name + " · "
-                         + (outcome.Ok ? "地址 OK[" + outcome.Platform + "]" : "无地址（" + PlayFailText.Title(outcome.Kind) + "）")
-                         + " · " + (entry.HasLyric ? "歌词 " + entry.Lyric.Length + " 字" : "无歌词")
-                         + " · 缓存 " + _cache.Count + "/" + PlayPrefetcher.Capacity);
             }
             catch (OperationCanceledException) { }
             catch (Exception ex) { Log.Warn("预取下一首失败：" + PlayFailText.Short(ex)); }
             finally
             {
                 lock (_gate) { if (ReferenceEquals(_cts, cts)) _inflightKey = ""; }
+            }
+        }
+
+        private async Task<PrefetchEntry> ResolveAndCacheAsync(Song seed, CancellationToken ct)
+        {
+            int startedTick = Environment.TickCount;
+            try
+            {
+                // 原平台先解析；失败后内部再做跨平台候选搜索，避免预取也白等一轮搜索。
+                ResolveOutcome outcome = await _resolver.ResolveSongAsync(seed, ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested || outcome.Cancelled) return null;
+
+                var entry = new PrefetchEntry();
+                entry.Source = seed;
+                entry.Outcome = outcome;
+
+                // 地址一就绪立刻进缓存：切下一首时可以马上开播，不再等歌词接口。
+                // 歌词统一由 LyricWarmer / LyricHub 串行后台热身（与预取器共享去重），这里只顺手读一次内存/磁盘缓存，
+                // 避免预取器再开一条并发歌词请求把网易云接口拖慢。
+                if (outcome.Ok && seed != null && !string.IsNullOrEmpty(seed.Key))
+                {
+                    string cachedLyric;
+                    if (LyricStore.TryGet(seed.Key, out cachedLyric))
+                    {
+                        entry.Lyric = cachedLyric;
+                    }
+                }
+                _cache.Put(seed.Key, entry);
+
+                Log.Info("预取下一首完成：" + seed.Name + " · "
+                         + (outcome.Ok ? "地址 OK[" + outcome.Platform + "]" : "无地址（" + PlayFailText.Title(outcome.Kind) + "）")
+                         + " · " + (Environment.TickCount - startedTick) + "ms"
+                         + " · 歌词由预热队列准备 · 缓存 " + _cache.Count + "/" + PlayPrefetcher.Capacity);
+                return entry;
+            }
+            catch (OperationCanceledException) { return null; }
+            catch (Exception ex)
+            {
+                Log.Warn("预取下一首失败：" + PlayFailText.Short(ex));
+                return null;
             }
         }
     }

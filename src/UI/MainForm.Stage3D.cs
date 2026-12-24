@@ -24,12 +24,15 @@ namespace MVPlayerNative.UI
 
         internal const string Stage3DPresetId = "stage3d";
 
+        /// <summary>左右相邻封面的实际点击热区（客户端坐标），供歌单架边缘热区避让。</summary>
+        internal Rectangle LeftCoverHitRect { get { return _stage3d == null ? Rectangle.Empty : _stage3d.LeftCoverHit; } }
+        internal Rectangle RightCoverHitRect { get { return _stage3d == null ? Rectangle.Empty : _stage3d.RightCoverHit; } }
+
         private sealed class Stage3D
         {
             private readonly MainForm _f;
 
             // 设计基准
-            private const float DesignW = 1280f;
             private const float DesignH = 720f;
 
             // 背景资产（随封面/尺寸重建）
@@ -39,9 +42,14 @@ namespace MVPlayerNative.UI
             private Bitmap _grain;
             private Bitmap _vignette;
             private int _vigW, _vigH;
-            private Bitmap _glow;
+            // 光晕 / 地面阴影：按「显示尺寸 + 透明度档」分桶缓存，透明度烘焙进位图里，
+            // 每帧直接 1:1 贴图。旧版每帧把 480 的图用 HighQualityBilinear 放缩 + ColorMatrix 叠 alpha，
+            // 实测这一步单独就吃掉 10–20ms/帧。
+            private readonly Dictionary<string, Bitmap> _glowCache = new Dictionary<string, Bitmap>();
+            private string _glowSizeKey = "";
             private Color _glowColor = Color.FromArgb(120, 140, 255);
-            private Bitmap _ground;
+            private readonly Dictionary<string, Bitmap> _groundCache = new Dictionary<string, Bitmap>();
+            private string _groundSizeKey = "";
             private Bitmap _placeholder;
 
             // 静态背景合成（模糊底 + 压暗 + 底部渐变 + 颗粒 + 暗角），仅在封面/尺寸变化时重建
@@ -89,6 +97,11 @@ namespace MVPlayerNative.UI
             private readonly System.Collections.Generic.HashSet<string> _sideKicked =
                 new System.Collections.Generic.HashSet<string>();
             private Rectangle _carLRect, _carCRect, _carRRect, _carWheelRect;
+
+            /// <summary>最近一帧左右邻封面的点击热区；没有邻封面时为空。</summary>
+            internal Rectangle LeftCoverHit { get { return _carLRect; } }
+            internal Rectangle RightCoverHit { get { return _carRRect; } }
+
             private float _carDragX;
             private bool _carDragging;
             private int _carLastX;
@@ -367,8 +380,100 @@ namespace MVPlayerNative.UI
                 Color avg = AverageCoverColor(cover);
                 _tint = Blend(avg, Color.White, 0.22f);
                 _tint2 = Blend(_tint, Color.Black, 0.46f);
-                if (_glow != null) { _glow.Dispose(); _glow = null; }
                 _glowColor = _tint;
+                ClearGlowCache();
+                ClearGroundCache();
+            }
+
+            private void ClearGlowCache()
+            {
+                foreach (var v in _glowCache.Values) { try { v.Dispose(); } catch { } }
+                _glowCache.Clear();
+                _glowSizeKey = "";
+            }
+
+            private void ClearGroundCache()
+            {
+                foreach (var v in _groundCache.Values) { try { v.Dispose(); } catch { } }
+                _groundCache.Clear();
+                _groundSizeKey = "";
+            }
+
+            /// <summary>取一张「显示尺寸=size、中心透明度=centerAlpha」的径向光晕（PArgb，烘焙好 alpha，直接贴）。</summary>
+            private Bitmap GetGlow(int size, int centerAlpha)
+            {
+                if (size < 32) size = 32;
+                size = ((size + 15) / 16) * 16;                 // 16px 一档，避免逐帧重建
+                int a = Math.Max(0, Math.Min(255, centerAlpha));
+                string sk = size.ToString();
+                if (sk != _glowSizeKey)
+                {
+                    // 尺寸变了旧档全作废（每张约 0.8–1MB，不能无限攒）
+                    ClearGlowCache();
+                    _glowSizeKey = sk;
+                }
+                string key = sk + "|" + a;
+                Bitmap b;
+                if (_glowCache.TryGetValue(key, out b)) return b;
+                if (_glowCache.Count >= 6) ClearGlowCache();
+                try
+                {
+                    b = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
+                    using (Graphics g = Graphics.FromImage(b))
+                    using (GraphicsPath path = new GraphicsPath())
+                    {
+                        path.AddEllipse(0, 0, size, size);
+                        using (PathGradientBrush pgb = new PathGradientBrush(path))
+                        {
+                            pgb.CenterColor = Color.FromArgb(a, _glowColor);
+                            pgb.SurroundColors = new Color[] { Color.FromArgb(0, _glowColor) };
+                            g.FillPath(pgb, path);
+                        }
+                    }
+                    _glowSizeKey = sk;
+                    _glowCache[key] = b;
+                    return b;
+                }
+                catch (OutOfMemoryException) { return null; }
+            }
+
+            /// <summary>取一张「显示尺寸 w×h、中心透明度=centerAlpha」的椭圆地面阴影（烘焙好 alpha，直接贴）。</summary>
+            private Bitmap GetGround(int w, int h, int centerAlpha)
+            {
+                if (w < 8) w = 8;
+                if (h < 4) h = 4;
+                w = ((w + 7) / 8) * 8;                          // 8px 一档
+                h = ((h + 3) / 4) * 4;
+                int a = Math.Max(0, Math.Min(255, centerAlpha));
+                string sk = w + "x" + h;
+                if (sk != _groundSizeKey)
+                {
+                    ClearGroundCache();
+                    _groundSizeKey = sk;
+                }
+                string key = sk + "|" + a;
+                Bitmap b;
+                if (_groundCache.TryGetValue(key, out b)) return b;
+                if (_groundCache.Count >= 8) ClearGroundCache();
+                try
+                {
+                    b = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+                    using (Graphics g = Graphics.FromImage(b))
+                    using (GraphicsPath path = new GraphicsPath())
+                    {
+                        path.AddEllipse(0, h * 0.125f, w, h * 0.75f);
+                        using (PathGradientBrush pgb = new PathGradientBrush(path))
+                        {
+                            pgb.CenterColor = Color.FromArgb(a, 0, 0, 0);
+                            pgb.SurroundColors = new Color[] { Color.FromArgb(0, 0, 0, 0) };
+                            g.FillPath(pgb, path);
+                        }
+                    }
+                    _groundSizeKey = sk;
+                    _groundCache[key] = b;
+                    return b;
+                }
+                catch (OutOfMemoryException) { return null; }
             }
 
             private static Color AverageCoverColor(Image img)
@@ -457,21 +562,27 @@ namespace MVPlayerNative.UI
             private bool EnsureBackdrop(Image cover, int w, int h)
             {
                 if (_backdrop != null && _bdW == w && _bdH == h && ReferenceEquals(_bdSrc, cover)) return true;
-                if (_backdrop != null) { _backdrop.Dispose(); _backdrop = null; }
                 _bdW = w; _bdH = h; _bdSrc = cover;
 
-                Bitmap b = null;
+                // 切歌时复用同一块全屏缓冲重画，不再每首歌 new 一张 3–4MB 的位图（减少 LOH 分配与 GC 卡顿）
+                Bitmap b = _backdrop;
+                bool fresh = b == null || b.Width != w || b.Height != h;
                 try
                 {
                     EnsureBg(cover, w, h);
                     EnsureVignette(w, h);
                     EnsureGrain();
 
-                    b = new Bitmap(w, h);
+                    if (fresh)
+                    {
+                        if (b != null) { try { b.Dispose(); } catch { } }
+                        b = new Bitmap(w, h);
+                    }
                     using (Graphics g = Graphics.FromImage(b))
                     {
-                        g.InterpolationMode = InterpolationMode.HighQualityBilinear;
-                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        // 底图是 1/10 缩略图放大 10 倍，双线性已经足够糊，比高质量双线性快得多
+                        g.InterpolationMode = InterpolationMode.Bilinear;
+                        g.CompositingQuality = CompositingQuality.HighSpeed;
                         g.DrawImage(_bgBlur, 0, 0, w, h);
 
                         using (SolidBrush dim = new SolidBrush(Color.FromArgb(156, 6, 7, 13)))
@@ -485,7 +596,7 @@ namespace MVPlayerNative.UI
                         using (TextureBrush tb = new TextureBrush(_grain))
                             g.FillRectangle(tb, 0, 0, w, h);
 
-                        g.DrawImage(_vignette, 0, 0, w, h);
+                        g.DrawImageUnscaled(_vignette, 0, 0);
                     }
                     // 暗角已烘焙进背景，释放这张全屏位图（约 4MB）；
                     // 仅在背景合成失败的 OOM 降级路径才需要重新生成。
@@ -502,48 +613,10 @@ namespace MVPlayerNative.UI
                 catch (OutOfMemoryException)
                 {
                     // 内存紧张时放弃合成位图，调用方改用纯色/原图降级，下一帧自动重试。
-                    if (b != null) b.Dispose();
-                    if (_backdrop != null) { _backdrop.Dispose(); _backdrop = null; }
+                    if (fresh && b != null) { try { b.Dispose(); } catch { } }
+                    if (_backdrop != null) { try { _backdrop.Dispose(); } catch { } _backdrop = null; }
                     return false;
                 }
-            }
-
-            private void EnsureGlow()
-            {
-                if (_glow != null) return;
-                // 光晕是柔和径向渐变，480 足够（显示时会放大到约 560*s），省约 0.6MB
-                int s = 480;
-                Bitmap b = new Bitmap(s, s);
-                using (Graphics g = Graphics.FromImage(b))
-                using (GraphicsPath path = new GraphicsPath())
-                {
-                    path.AddEllipse(0, 0, s, s);
-                    using (PathGradientBrush pgb = new PathGradientBrush(path))
-                    {
-                        pgb.CenterColor = Color.FromArgb(64, _glowColor);
-                        pgb.SurroundColors = new Color[] { Color.FromArgb(0, _glowColor) };
-                        g.FillPath(pgb, path);
-                    }
-                }
-                _glow = b;
-            }
-
-            private void EnsureGround()
-            {
-                if (_ground != null) return;
-                Bitmap b = new Bitmap(320, 80);
-                using (Graphics g = Graphics.FromImage(b))
-                using (GraphicsPath path = new GraphicsPath())
-                {
-                    path.AddEllipse(0, 10, 320, 60);
-                    using (PathGradientBrush pgb = new PathGradientBrush(path))
-                    {
-                        pgb.CenterColor = Color.FromArgb(150, 0, 0, 0);
-                        pgb.SurroundColors = new Color[] { Color.FromArgb(0, 0, 0, 0) };
-                        g.FillPath(pgb, path);
-                    }
-                }
-                _ground = b;
             }
 
             private void DrawImageAlpha(Graphics g, Image img, RectangleF dest, float alpha)
@@ -1072,8 +1145,6 @@ namespace MVPlayerNative.UI
                 float fade = 1f - (1f - _fadeT) * (1f - _fadeT);
 
                 bool bgReady = EnsureBackdrop(cover, r.Width, r.Height);
-                EnsureGlow();
-                EnsureGround();
 
                 float s = Math.Max(0.80f, Math.Min(1.28f, r.Height / DesignH));
 
@@ -1082,7 +1153,7 @@ namespace MVPlayerNative.UI
                 if (bgReady && _backdrop != null)
                 {
                     if (fade >= 0.999f)
-                        g.DrawImage(_backdrop, r.X, r.Y);
+                        g.DrawImageUnscaled(_backdrop, r.X, r.Y);
                     else
                     {
                         g.FillRectangle(Pen2.B(Color.FromArgb(255, 6, 7, 13)), r);
@@ -1157,11 +1228,18 @@ namespace MVPlayerNative.UI
                     cx = cxShow + (cxCenter - cxShow) * _hideAnim;
                 }
 
-                // 封面后光晕（仅透明度轻微呼吸，尺寸不再脉动，避免封面区域“抖”）
-                float glowSize = 560f * s;
-                DrawImageAlpha(g, _glow,
-                    new RectangleF(cx - glowSize / 2f, cy - glowSize / 2f, glowSize, glowSize),
-                    0.46f + 0.12f * _beat);
+                // 封面后光晕（仅透明度轻微呼吸，尺寸不再脉动，避免封面区域“抖”）。
+                // 亮度分 4 档（0.46 / 0.50 / 0.54 / 0.58）预先烘焙进位图，每帧 1:1 贴图，
+                // 不再做「480 → 560*s 高质量缩放 + ColorMatrix 叠 alpha」。
+                float glowAlpha = 0.46f + 0.12f * _beat;
+                int glowBucket = (int)Math.Round((glowAlpha - 0.46f) / 0.04f);
+                if (glowBucket < 0) glowBucket = 0; else if (glowBucket > 3) glowBucket = 3;
+                Bitmap glowBmp = GetGlow((int)Math.Round(560f * s), (int)Math.Round(64f * (0.46f + glowBucket * 0.04f)));
+                if (glowBmp != null)
+                {
+                    int gsz = glowBmp.Width;
+                    g.DrawImageUnscaled(glowBmp, (int)Math.Round(cx - gsz / 2f), (int)Math.Round(cy - gsz / 2f));
+                }
 
                 // 颗粒与暗角已在 EnsureBackdrop 里合成进 _backdrop，正常路径不再每帧
                 // 重复平铺纹理 + 全屏叠暗角（省一次全屏填充和一次全屏位图 blit）；
@@ -1173,9 +1251,12 @@ namespace MVPlayerNative.UI
                 // 地面阴影也固定；节拍只保留在背景光晕的轻微呼吸上。
                 float shW = cw * 1.12f;
                 float shY = cy + cw / 2f + 54f * s;
-                DrawImageAlpha(g, _ground,
-                    new RectangleF(cx - shW / 2f + _carDragX * 0.3f, shY, shW, 30f * s),
-                    0.48f + 0.16f * _beat);
+                int shBucket = (int)Math.Round(((0.48f + 0.16f * _beat) - 0.48f) / 0.04f);
+                if (shBucket < 0) shBucket = 0; else if (shBucket > 3) shBucket = 3;
+                Bitmap gndBmp = GetGround((int)Math.Round(shW), (int)Math.Round(30f * s),
+                    (int)Math.Round(150f * (0.48f + shBucket * 0.04f)));
+                if (gndBmp != null)
+                    g.DrawImageUnscaled(gndBmp, (int)Math.Round(cx - gndBmp.Width / 2f + _carDragX * 0.3f), (int)Math.Round(shY));
 
                 // 横向滚轮转盘：左右相邻封面先画（压在主封面后），拖动时按 0.45 系数视差移动。
                 Song leftSong = null, rightSong = null;
@@ -1224,7 +1305,7 @@ namespace MVPlayerNative.UI
                 {
                     RectangleF coverDest = new RectangleF(originX, originY, cc.Width, cc.Height);
                     if (fade >= 0.999f)
-                        g.DrawImage(cc, originX, originY, cc.Width, cc.Height);
+                        g.DrawImageUnscaled(cc, (int)Math.Round(originX), (int)Math.Round(originY));
                     else
                         DrawImageAlpha(g, cc, coverDest, fade);
                 }

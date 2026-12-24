@@ -56,7 +56,6 @@ namespace MVPlayerNative.Core
         /// <summary>列表缩略图（36×36）缓存。从 CoverImage 缩一次就留着 ——
         /// 每帧从 640×640 的大图 bicubic 缩到 36×36 单张要 5~10ms，一屏 8 行就是 80ms。</summary>
         public System.Drawing.Image ThumbSmall;
-        public byte[] CoverBytes;
         public string StreamUrl = "";
         /// <summary>拉流时该带的 Referer / Cookie（下发给本地代理）。</summary>
         public string Referer = "";
@@ -139,8 +138,9 @@ namespace MVPlayerNative.Core
     /// <summary>播放模式。</summary>
     public enum PlayMode
     {
-        List = 0,     // 列表循环
-        Single = 1,   // 单曲循环
-        Shuffle = 2,  // 随机
+        List = 0,       // 列表循环
+        Single = 1,     // 单曲循环
+        Shuffle = 2,    // 随机播放
+        Sequential = 3, // 顺序播放（播到末尾停止）
     }
 }

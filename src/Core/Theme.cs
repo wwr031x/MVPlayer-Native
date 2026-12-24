@@ -131,13 +131,6 @@ namespace MVPlayerNative.Core
                 return Color.FromArgb(a.R * 76 / 100, a.G * 76 / 100, a.B * 76 / 100);
             }
         }
-
-        /// <summary>AccentNow 的低透明度光晕。</summary>
-        public static Color AccentNowGlow(int alpha)
-        {
-            Color a = AccentNow;
-            return Color.FromArgb(alpha, a.R, a.G, a.B);
-        }
         public static Color LyricGlow  = Color.FromArgb(94, 205, 255);
         public static Color Gold       = Color.FromArgb(244, 210, 138);   // #f4d28a
         public static Color Danger     = Color.FromArgb(236, 65, 65);     // 危险/退出/删除（与网易红同值，语义化命名）
@@ -158,32 +151,10 @@ namespace MVPlayerNative.Core
         public const int PlayerBottomGap = 16;   // 胶囊离窗口底部的距离
         public const int PlayerSideGap   = 36;   // 胶囊左右内缩
         public const int WinBtnW  = 34;
-        public const int Radius   = 14;
-        public const int RadiusLg = 18;
         public const int CapsuleRadius = 46;     // 播放胶囊圆角（Mineradio 是 50px）
 
         // ---- 圆角阶梯（组件统一用这里，避免 10/12/14/16/18 混用） ----
-        public const int RadiusSm = 10;   // 小封面、徽章、小按钮
         public const int RadiusMd = 14;   // 卡片、输入框
-        public const int RadiusXl = 22;   // 大卡片、弹层
-
-        // ---- 间距阶梯（4 的倍数） ----
-        public const int SpXs = 4;
-        public const int SpSm = 8;
-        public const int SpMd = 12;
-        public const int SpLg = 16;
-        public const int SpXl = 24;
-        public const int Sp2Xl = 32;
-
-        // ---- 字号阶梯（px，正文基准 12.5） ----
-        public const float FsXs   = 10f;
-        public const float FsSm    = 11f;
-        public const float FsBase  = 12.5f;
-        public const float FsMd    = 13.5f;
-        public const float FsLg    = 15f;
-        public const float FsXl    = 17f;
-        public const float Fs2Xl   = 22f;
-        public const float Fs3Xl   = 25f;
 
         // ---- 表面层级（卡片/胶囊/弹层），插件主题可覆盖 ----
         public static Color SurfaceCapsule = Color.FromArgb(228, 23, 26, 33);  // 播放胶囊：比普通卡片更实，避免后面内容透出来显脏
@@ -191,7 +162,6 @@ namespace MVPlayerNative.Core
 
         // ---- 字体 ----
         public const string UiFont   = "Microsoft YaHei UI";
-        public const string MonoFont = "Consolas";
 
         public static Color SourceColor(string src)
         {

@@ -17,8 +17,11 @@ namespace MVPlayerNative.Core
 {
     public static class CoverStore
     {
-        private const int CoverMaxFiles = 3000;
-        private const long CoverMaxBytes = 200L * 1024 * 1024;   // 200MB
+        private const int CoverMaxFiles = 2400;
+        private const long CoverMaxBytes = 96L * 1024 * 1024;     // 96MB
+        // 单张超过 1.5MB 的封面一定是「原图级」缓存（旧版本按 7MB 的抖音原图 URL 落过盘）。
+        // 现在所有 URL 都换成了缩略图（10–80KB），这些旧键永远不会再命中，留着只是白占几百 MB 磁盘。
+        private const long CoverSingleMaxBytes = 1500L * 1024;
 
         private static string _root;
         private static readonly object Gate = new object();
@@ -75,6 +78,8 @@ namespace MVPlayerNative.Core
         public static void Save(string url, byte[] bytes)
         {
             if (bytes == null || bytes.Length < 256) return;
+            // 原图级大图（几 MB）不落盘：正常缩略图只有 10–80KB，存了它下次启动还要多读几 MB
+            if (bytes.Length > CoverSingleMaxBytes) return;
             string p = PathFor(url);
             if (p == null) return;
             try
@@ -93,9 +98,20 @@ namespace MVPlayerNative.Core
         /// <summary>
         /// 启动时清一次超量缓存。放后台线程调，别占首屏时间。
         /// </summary>
+        private static int _pruning;
+
+        /// <summary>
+        /// 启动时清一次超量缓存。放后台线程调，别占首屏时间。
+        /// 同一次启动里 LoadHome 会跑多轮（快照一轮 + 网络回来一轮），用单飞标记避免两轮清理并发删同一批文件。
+        /// </summary>
         public static void PruneAsync()
         {
-            System.Threading.Tasks.Task.Run((Action)Prune);
+            if (System.Threading.Interlocked.CompareExchange(ref _pruning, 1, 0) != 0) return;
+            System.Threading.Tasks.Task.Run((Action)delegate
+            {
+                try { Prune(); }
+                finally { System.Threading.Interlocked.Exchange(ref _pruning, 0); }
+            });
         }
 
         private static void Prune()
@@ -105,12 +121,29 @@ namespace MVPlayerNative.Core
                 var dir = new DirectoryInfo(Root);
                 if (!dir.Exists) return;
                 FileInfo[] files = dir.GetFiles("*.img");
-                if (files.Length <= CoverMaxFiles) return;
+                if (files.Length == 0) return;
 
                 long total = 0;
+                int removedBig = 0;
                 var all = new List<FileInfo>(files.Length);
-                for (int i = 0; i < files.Length; i++) { total += files[i].Length; all.Add(files[i]); }
-                if (files.Length <= CoverMaxFiles && total <= CoverMaxBytes) return;
+                for (int i = 0; i < files.Length; i++)
+                {
+                    if (files[i].Length > CoverSingleMaxBytes)
+                    {
+                        try { files[i].Delete(); removedBig++; } catch { }
+                        continue;
+                    }
+                    total += files[i].Length;
+                    all.Add(files[i]);
+                }
+                // 注意：原实现第一行写的是 `if (files.Length <= CoverMaxFiles) return;`，
+                // 于是字节数超了也不清 —— 实测缓存涨到 405MB / 2944 张（< 3000）时永远不触发清理。
+                if (all.Count <= CoverMaxFiles && total <= CoverMaxBytes)
+                {
+                    if (removedBig > 0)
+                        Log.Info("封面缓存清理：删除 " + removedBig + " 张原图级大图，剩余 " + all.Count + " 张 / " + (total / 1024) + "KB");
+                    return;
+                }
 
                 // 最旧的先删，删到目标以内（留 10% 余量，免得每次启动都删）
                 all.Sort(delegate (FileInfo a, FileInfo b) { return a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc); });
@@ -123,7 +156,8 @@ namespace MVPlayerNative.Core
                     try { all[idx].Delete(); } catch { }
                     idx++;
                 }
-                Log.Info("封面缓存清理：删除 " + idx + " 张，剩余 " + (all.Count - idx) + " 张 / " + (total / 1024) + "KB");
+                Log.Info("封面缓存清理：删除 " + (idx + removedBig) + " 张（含 " + removedBig + " 张大图），剩余 "
+                         + (all.Count - idx) + " 张 / " + (total / 1024) + "KB");
             }
             catch (Exception ex) { Log.Warn("封面缓存清理失败：" + ex.Message); }
         }

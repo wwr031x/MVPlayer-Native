@@ -10,33 +10,28 @@ namespace MVPlayerNative.UI
 {
     internal sealed partial class MainForm
     {
-        // 内置可视化模式。当前只保留旗舰 3D 舞台（用户要求删掉原来的一堆模式）。
-        // 旧的插件可视化（粒子/丝绸/镜台/星云/歌词特效等）在验证期先从选择器移除入口，
-        // 插件本身（平台登录 / 时钟 / 主题 / 统计等）仍正常加载；验收后再物理删除对应源码与 dll。
+        // v1.0.2 内置 3D 舞台保留；其余模式只来自当前安装的 MuseViz 插件。
         private static readonly string[] BuiltinPresetIds = { Stage3DPresetId };
         private static readonly string[] BuiltinPresetNames = { "3D 舞台" };
         private static readonly string[] BuiltinPresetHints = { "透视封面、悬浮倒影、节拍律动与逐字歌词" };
-
         public static string[] PresetIds = { Stage3DPresetId };
         public static string[] PresetNames = { "3D 舞台" };
         public static string[] PresetHints = { "透视封面、悬浮倒影、节拍律动与逐字歌词" };
 
-        /// <summary>把插件提供的可视化模式合并进预设列表。启动时调用一次。</summary>
+        /// <summary>启动时合并内置 3D 舞台与插件提供的模式。</summary>
         public static void RefreshPresetsFromPlugins()
         {
-            var ids = new System.Collections.Generic.List<string>();
-            var names = new System.Collections.Generic.List<string>();
-            var hints = new System.Collections.Generic.List<string>();
+            var ids = new List<string>();
+            var names = new List<string>();
+            var hints = new List<string>();
             for (int i = 0; i < BuiltinPresetIds.Length; i++)
             {
                 ids.Add(BuiltinPresetIds[i]);
                 names.Add(BuiltinPresetNames[i]);
                 hints.Add(BuiltinPresetHints[i]);
             }
-            // 旧插件可视化模式已按用户要求从选择器下线（M2 验收后连同插件源码/dll 一起删除）。
-            // 如需临时回退，恢复下面这行 CollectViz 即可。
-            // try { MVPlayerNative.Core.PluginManager.CollectViz(ids, names, hints, null); }
-            // catch (Exception ex) { MVPlayerNative.Core.Log.Warn("[plugin] 收集可视化模式失败：" + ex.Message); }
+            try { MVPlayerNative.Core.PluginManager.CollectViz(ids, names, hints, null); }
+            catch (Exception ex) { MVPlayerNative.Core.Log.Warn("[plugin] 收集可视化模式失败：" + ex.Message); }
             PresetIds = ids.ToArray();
             PresetNames = names.ToArray();
             PresetHints = hints.ToArray();
@@ -71,9 +66,9 @@ namespace MVPlayerNative.UI
             var box = new Rectangle(x, sr.Bottom + 6, w, (int)h);
             if (box.Bottom > ClientSize.Height - 20) box.Y = ClientSize.Height - 20 - box.Height;
 
-            // 拦截底层点击（面板外）
+            // 拦截底层点击（面板外）：只关结果浮层，不改变当前页面
             AddHit(new Rectangle(0, 0, ClientSize.Width, ClientSize.Height),
-                delegate { Panel = PanelKind.None; View = Now != null ? ViewMode.Now : ViewMode.Home; }, null, CursorKind.Default);
+                delegate { Panel = PanelKind.None; }, null, CursorKind.Default);
 
             Pen2.Shadow(g, box, 14, 120, 5);
             Pen2.FillRound(g, box, 14, Theme.SurfaceElevated);   // 搜索浮层统一用 SurfaceElevated
@@ -227,7 +222,11 @@ namespace MVPlayerNative.UI
 
                 int idx = i;
                 AddHit(row, delegate { PlayListAt(Results, idx, true, "搜索结果"); Panel = PanelKind.None; }, s.Name);
-                AddHit(addB, delegate { Enqueue(new List<Song> { Results[idx] }); }, "加入队列");
+                AddHit(addB, delegate
+                {
+                    RememberSearch(Query);
+                    Enqueue(new List<Song> { Results[idx] });
+                }, "加入队列（同时记住本次搜索）");
                 }
                 catch (Exception exRow)
                 {
@@ -250,6 +249,9 @@ namespace MVPlayerNative.UI
             AddDismissHit(new Rectangle(0, 0, (int)x, ClientSize.Height), delegate { Panel = PanelKind.None; });
 
             if (t < 0.02) return;
+
+            // 抽屉铺在播放条右侧上方时，空白处也要拦住底层点击（否则会点到被遮住的收藏/模式/无限按钮）
+            AddHit(r, delegate { }, null, CursorKind.Default);
 
             // 液态玻璃开着时抽屉更透（能看见后面的封面光晕），关掉就变成实心面板
             int bgA = St.Glass ? 238 : 252;
@@ -297,7 +299,13 @@ namespace MVPlayerNative.UI
 
         private void PaintQueueBody(Graphics g, Rectangle body)
         {
-            Pen2.Text(g, Queue.Count + " 首 · " + ModeLabel(St.Mode), Pen2.Ui(11f), Theme.TextDim, body.X + 4, body.Y - 4);
+            string qmode = Queue.Count + " 首 · " + ModeLabel(St.Mode);
+            float qmw = g.MeasureString(qmode, Pen2.Ui(11f)).Width + 18f;
+            var qmodeB = new Rectangle(body.X, body.Y - 10, (int)Math.Min(qmw, body.Width - 86), 26);
+            if (Hover(qmodeB)) Pen2.FillRound(g, qmodeB, 13, Theme.Alpha(Color.White, 12));
+            Pen2.Text(g, Pen2.Ellipsis(g, qmode, Pen2.Ui(11f), qmodeB.Width - 12), Pen2.Ui(11f),
+                Hover(qmodeB) ? Theme.TextSoft : Theme.TextDim, qmodeB.X + 4, body.Y - 4);
+            AddHit(qmodeB, delegate { ToggleMode(); }, "点击切换播放模式（当前：" + ModeLabel(St.Mode) + "）");
 
             var clearB = new Rectangle(body.Right - 76, body.Y - 8, 76, 26);
             if (Hover(clearB)) Pen2.FillRound(g, clearB, 13, Theme.Alpha(Color.White, 10));
@@ -444,14 +452,10 @@ namespace MVPlayerNative.UI
 
         // ---- 预设 ----
 
-        /// <summary>「沉浸歌词」这一类只剩 classic（左侧封面右侧歌词）；silk / cover / bars 都算「视觉效果」。</summary>
+        /// <summary>群唱舞台归到「沉浸歌词」，封面与莫比乌斯环留在「视觉效果」。</summary>
         private static bool IsFolia(string id)
         {
-            // 丝绸是纯视觉背景（8 段频谱驱动的绸面），不属于沉浸歌词，归「视觉效果」tab
-            if (id == "silk") return false;
-            // 沉浸歌词 tab：经典 + 五个歌词模式（文字为主、特效为辅）
-            return id == "classic" || id == "rain" || id == "smash"
-                || id == "karaoke" || id == "decode" || id == "minimal";
+            return id == "muse-lyric-chorus";
         }
 
         private void PaintPresetBody(Graphics g, Rectangle body)
@@ -537,8 +541,12 @@ namespace MVPlayerNative.UI
         /// <param name="announce">false 用于启动时还原，不要弹 Toast 也不要写盘。</param>
         public void SelectPreset(string id, bool announce)
         {
-            // 空值、旧内置 id（cover/classic）或已下线的插件模式 id（lyrics-particle 等）
-            // 统一回退到当前唯一的 3D 舞台，避免启动后落到空画面。
+            // 旧预设 id 或缺失插件统一回退到第一个原创模式；插件未就绪时只记录，不空引用。
+            if (PresetIds.Length == 0)
+            {
+                Log.Warn("没有可用的可视化插件");
+                return;
+            }
             if (string.IsNullOrEmpty(id) || Array.IndexOf(PresetIds, id) < 0)
                 id = PresetIds[0];
             Log.Info("切换可视化预设：" + id + "（旧的是 " + (St.Preset ?? "null") + "）");
@@ -1354,28 +1362,6 @@ namespace MVPlayerNative.UI
             return y + 38;
         }
 
-        /// <summary>设置面板的滑块：点击或按住拖动都改值（f ∈ 0..1）。</summary>
-        private float SettingSlider(Graphics g, Rectangle body, float y, string title, string valueText,
-            float f, Action<float> apply, string tip)
-        {
-            Pen2.Text(g, title, Pen2.Ui(12.5f), Theme.Text, body.X, y);
-            Pen2.TextR(g, valueText, Pen2.Ui(11f), Theme.TextDim, new RectangleF(body.Right - 80, y, 80, 18));
-            y += 24;
-            f = Math.Max(0f, Math.Min(1f, f));
-            var track = new RectangleF(body.X + 4, y, body.Width - 12, 4);
-            Pen2.FillRound(g, track, 2, Theme.Alpha(Color.White, 20));
-            Pen2.FillRound(g, new RectangleF(track.X, track.Y, track.Width * f, track.Height), 2, Theme.AccentNow);
-            g.FillEllipse(Pen2.B(Theme.Text), track.X + track.Width * f - 5, track.Y - 3, 10, 10);
-            var hit = new Rectangle((int)track.X - 8, (int)track.Y - 10, (int)track.Width + 16, 24);
-            SettingsHit(hit, delegate
-            {
-                _setDragTrack = track;
-                _setDragApply = apply;
-                ApplySettingsDrag(MousePos.X);
-            }, tip);
-            return y + 30;
-        }
-
         // ---- 调音台 ----
 
         private float[] _eqDrag;
@@ -1695,14 +1681,13 @@ namespace MVPlayerNative.UI
                 Pen2.TextC(g, LoginHint(src), Pen2.Ui(10f), Theme.TextDim, new RectangleF(body.X, body.Y + 96, body.Width, 18));
             }
 
-            // 汽水扫码常驻风险提示（点击主按钮还会先弹“开发者的话”彩蛋）。
-            // 固定在主按钮上方，二维码展开/收起时都可见。
+            // 汽水扫码常驻风险提示。固定在主按钮上方，二维码展开/收起时都可见。
             if (!acc.Logged && src == Src.Qishui)
             {
                 var warn = new Rectangle(card.X + 14, card.Bottom - 108, card.Width - 28, 20);
                 Pen2.FillRound(g, warn, 10, Theme.Alpha(Theme.Gold, 24));
                 Pen2.StrokeRound(g, warn, 10, Theme.Alpha(Theme.Gold, 96), 1f);
-                Pen2.TextC(g, "扫码可能无法登录，建议粘贴 Cookie",
+                Pen2.TextC(g, "扫码卡住？可浏览器扫码或粘贴 Cookie",
                     Pen2.Ui(9f), Theme.Gold, warn);
             }
 
@@ -1726,13 +1711,22 @@ namespace MVPlayerNative.UI
             }
             else if (src == Src.Qishui)
             {
-                // 汽水没有官方网页登录（www.qishui.com 只是下载/官网，music.douyin.com 是合作平台页），
-                // 浏览器登录对它无效；只保留「粘贴 Cookie」并占满整行，主入口仍是上面的抖音扫码。
-                var cookieFull = new Rectangle(card.X + 14, rowY, card.Width - 28, 28);
-                Pen2.FillRound(g, cookieFull, 14, Theme.Alpha(Color.White, 12));
-                Pen2.StrokeRound(g, cookieFull, 14, Theme.Alpha(Color.White, 26), 1f);
-                Pen2.TextC(g, "粘贴 Cookie", Pen2.Ui(10.5f, FontStyle.Bold), Theme.TextSoft, cookieFull);
-                AddHit(cookieFull, delegate { OnLoginSub(src); }, "从剪贴板粘贴 Cookie 登录");
+                // www.qishui.com 本身只是下载页，但 passport 的 sdk-next 扫码页可在真实
+                // Edge 中运行；专用浏览器会让官方 JS 完成轮询，再由 CDP 读取 qishui 域 Cookie。
+                int gap = 10;
+                int bw = (card.Width - 28 - gap) / 2;
+                var browser = new Rectangle(card.X + 14, rowY, bw, 28);
+                var cookie = new Rectangle(card.X + 14 + bw + gap, rowY, bw, 28);
+
+                Pen2.FillRound(g, browser, 14, Theme.Alpha(Color.White, 12));
+                Pen2.StrokeRound(g, browser, 14, Theme.Alpha(Color.White, 26), 1f);
+                Pen2.TextC(g, "浏览器扫码", Pen2.Ui(10.5f, FontStyle.Bold), Theme.TextSoft, browser);
+                AddHit(browser, delegate { OpenQishuiBrowserLogin(); }, "打开汽水官方扫码页，登录后自动读取 Cookie");
+
+                Pen2.FillRound(g, cookie, 14, Theme.Alpha(Color.White, 12));
+                Pen2.StrokeRound(g, cookie, 14, Theme.Alpha(Color.White, 26), 1f);
+                Pen2.TextC(g, "粘贴 Cookie", Pen2.Ui(10.5f, FontStyle.Bold), Theme.TextSoft, cookie);
+                AddHit(cookie, delegate { OnLoginSub(src); }, "从剪贴板粘贴 Cookie 登录");
             }
             else
             {
@@ -1811,9 +1805,7 @@ namespace MVPlayerNative.UI
             // 四个平台现在都能应用内扫码：点了就立刻出码，不再先跑"读浏览器 cookie"
             // （那 1~3 秒在用户眼里就是"点了没反应"）。
             StartLogin(src);
-            // 用户在汽水彩蛋里选了“不弄了”，就别再后台读 Cookie 自动登录，尊重其选择。
-            if (!_qsLoginCancelled)
-                TryBrowserCookieInBackground(src);
+            TryBrowserCookieInBackground(src);
         }
 
         /// <summary>后台读一次浏览器 cookie，读到了就直接登录，不阻塞 UI。</summary>
@@ -1860,28 +1852,6 @@ namespace MVPlayerNative.UI
                 done++;
             }
             if (done > 0) { LoadHome(); Toast("已从浏览器自动登录 " + done + " 个平台"); }
-        }
-
-        /// <summary>从本机浏览器 cookie 自动登录；读不到再退回扫码/粘贴。</summary>
-        public async void AutoLoginFromBrowser(string src)
-        {
-            Toast("正在从浏览器读取《" + Theme.SourceLabel(src) + "》登录态…");
-            string ck = null;
-            try
-            {
-                ck = await System.Threading.Tasks.Task.Run(delegate { return MVPlayerNative.Core.BrowserCookie.ForPlatform(src); });
-            }
-            catch (Exception ex) { Log.Warn("读浏览器 cookie 失败：" + ex.Message); }
-
-            if (string.IsNullOrEmpty(ck))
-            {
-                Log.Info("[" + src + "] 浏览器里没有登录态，回退到扫码/粘贴");
-                Toast("浏览器里没找到登录态 —— 请先用浏览器登录一次，或者扫码登录");
-                StartLogin(src);
-                return;
-            }
-            Log.Info("[" + src + "] 从浏览器读到 cookie，长度 " + ck.Length);
-            await LoginWithCookie(src, ck);
         }
 
         private void OnLoginSub(string src)

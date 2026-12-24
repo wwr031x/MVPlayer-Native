@@ -9,7 +9,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$root   = Split-Path -Parent $MyInvocation.MyCommand.Path
+$root   = Split-Path -Parent ((Resolve-Path -LiteralPath $MyInvocation.MyCommand.Path).Path)
 $src    = Join-Path $root 'src'
 $outDir = Join-Path $root 'build'
 $exe    = Join-Path $outDir 'MVPlayer.exe'
@@ -83,6 +83,24 @@ try {
     Copy-Item $exe $rootExe -Force
 } catch {
     Write-Host "警告：拷贝到根目录失败：$($_.Exception.Message)" -ForegroundColor Yellow
+}
+
+# 桌面上的 MVPlayer.exe 是用户常用的启动入口；插件目录是全局共享的，
+# 如果桌面 exe 比插件旧，会出现 MissingMethodException（新旧版本混用）。
+# 所以桌面若已有副本，构建时一并覆盖，避免两处 exe 版本分叉。
+$desktopDir = [System.IO.Path]::GetDirectoryName($root)
+if ([System.IO.Path]::GetFileName($desktopDir) -ne 'Desktop') {
+    $desktopDir = if ($env:USERPROFILE) { Join-Path $env:USERPROFILE 'Desktop' } else { $null }
+}
+if ($desktopDir) {
+    $desktopExe = Join-Path $desktopDir 'MVPlayer.exe'
+    if ((Test-Path -LiteralPath $desktopExe) -and ($desktopExe -ne $rootExe)) {
+        try {
+            Copy-Item $exe $desktopExe -Force
+        } catch {
+            Write-Host "警告：同步桌面 MVPlayer.exe 失败：$($_.Exception.Message)" -ForegroundColor Yellow
+        }
+    }
 }
 
 if ($Run) {

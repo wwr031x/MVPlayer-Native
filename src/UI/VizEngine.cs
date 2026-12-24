@@ -74,18 +74,13 @@ namespace MVPlayerNative.UI
         private int _bloomSkip;
         // 只保留两套需要绘制的可视化（classic 模式不画可视化，只留底噪）
 
-        /// <summary>封面模式的滚轮缩放。</summary>
-        /// <summary>封面模式的拖拽旋转。</summary>
-        /// <summary>封面模式双击回正。</summary>
-        /// <summary>当前是否是封面模式（决定鼠标手势归属）。</summary>
-        /// <summary>封面模式视角指纹，供整帧缓存判断"相机动过没"。</summary>
             private int _cacheW, _cacheH;
             private string _cachePreset;
         // 插件模式缓存帧的频谱指纹：频谱一变就重算，否则整帧缓存会把画面冻住
         private int _cacheCtx;
         private int _lastCtx;
             private object _cacheCover;
-            public int _dbgHit, _dbgMiss, _dbgFrames;
+            public int _dbgHit, _dbgMiss;
             // 封面模糊光晕
             private Bitmap _glowBmp;
             private Image _glowSrc;
@@ -105,6 +100,8 @@ namespace MVPlayerNative.UI
                     _cache = null;
                     _cachePreset = null;
                     _cacheCover = null;
+                    InvalidatePluginViz(1.6f);
+                    _pvDrag = false;
                 }
             }
 
@@ -112,25 +109,7 @@ namespace MVPlayerNative.UI
 
             // ================= 每帧状态 =================
 
-            /// <summary>当前是不是封面模式（交互要按它分流）。</summary>
-        // 「粒子专辑」也要吃鼠标：拖拽旋转、滚轮缩放、双击回正。
-        // 复用原来 cover 模式那套 IsCover/Drag/Zoom/Reset 接口，MainForm 里的事件分发不用改。
-        public bool IsCover { get { return false; } }
-
-        // 封面模式已经不在了，交互接口保留成空实现，免得 MainForm 那边到处判空
-        public void ZoomCover(float delta)
-        {
-        }
-        public void DragCover(float dx, float dy)
-        {
-        }
-        public void EndCoverDrag() { }
-        public void ResetCover()
-        {
-        }
-        public string CoverViewKey() { return ""; }
-
-        public void Tick(double dt)
+            public void Tick(double dt)
             {
                 if (dt > 0.12) dt = 0.12;
                 _t += dt;
@@ -192,6 +171,7 @@ namespace MVPlayerNative.UI
             _glowSrc = null;
             if (_cache != null) { _cache.Dispose(); _cache = null; }
             if (_layer != null) { _layer.Dispose(); _layer = null; }
+            InvalidatePluginViz(1.2f);
         }
 
         /// <summary>当前预设是不是某个插件提供的可视化模式。</summary>
@@ -206,15 +186,29 @@ namespace MVPlayerNative.UI
             string p = Preset;
             if (string.IsNullOrEmpty(p) || p == "classic") return false;
             if (MVPlayerNative.Core.PluginManager.FindByViz(p) == null) return false;
+            _pvBounds = bounds;
 
             int lw = Math.Max(8, bounds.Width), lh = Math.Max(8, bounds.Height);
-            EnsureLayer(lw, lh);
 
-            // 插件画一帧实测 ~85ms（星云/Aurora 这类每帧全屏重绘），
-            // 播放中隔帧重算、其余帧贴缓存 —— 和 PaintBackground 的策略保持一致。
             bool playing = _f.Engine != null &&
                 (_f.Engine.State == MVPlayerNative.Player.PlayState.Playing ||
                  _f.Engine.State == MVPlayerNative.Player.PlayState.Opening);
+            double posNow = _f.PositionSec;
+            int lyricIdx = _f.LyricIndex;
+            object nowRef = _f.Now;
+            // 换歌、换句、拖动进度或歌词异步到达时，让暂停状态下的插件模式也持续重绘一小段，
+            // 否则滚动/入场动画会被缓存冻在中间帧，看起来就是歌词不跟手/不同步。
+            if (!object.ReferenceEquals(nowRef, _pvSongRef))
+            {
+                _pvSongRef = nowRef;
+                _pvSongGen++;
+                ExtendPluginSettle(1.6f);
+            }
+            if (lyricIdx != _pvLyricIdx || posNow < _pvPosSec - 0.35 || posNow > _pvPosSec + 0.35)
+                ExtendPluginSettle(1.5f);
+            _pvLyricIdx = lyricIdx;
+            _pvPosSec = posNow;
+
             int ctx = 0;
             MVPlayerNative.Core.VizFrame fr = null;
             try
@@ -223,22 +217,35 @@ namespace MVPlayerNative.UI
                 if (fr != null) ctx = (int)(fr.Energy * 24f) * 2 + (fr.Beat > 0.55f ? 1 : 0);
             }
             catch { }
+            int sig = PluginVizSignature(p, lw, lh, ctx);
             _pvTick++;
-            // 节流按「插件上一帧实际花了多久」自适应，不再写死 3/4 帧：
-            // 便宜的模式（<6ms）每帧都重画，跟拍才不糊；贵的模式自动降频保住帧率。
-            int stride = _pvCostMs < 6 ? 1 : (_pvCostMs < 12 ? 2 : 4);
-            bool canReuse = !playing || (_pvTick % stride) != 0;
-            if (canReuse && _pvCache != null
-                && _pvCache.Width == lw && _pvCache.Height == lh
-                && _pvCachePreset == p)
+            // MuseViz 优化后四模式单帧约 11~45ms：40ms 以内每帧直接更新最顺滑；
+            // 只有更贵的场景才隔帧重算，避免把主线程交互完全拖死。
+            int stride = _pvCostMs < 42 ? 1 : (_pvCostMs < 80 ? 2 : 4);
+            bool strideSkip = playing && (_pvTick % stride) != 0;
+            bool sameFrame = _pvHasCacheSig && _pvSig == sig;
+            bool cached = _pvCache != null && _pvCache.Width == lw && _pvCache.Height == lh && _pvCachePreset == p;
+            bool settling = _t < _pvSettleUntil;
+            // 播放期沿用原来的隔帧节流；暂停/未播放时只有“画面内容完全没变、也没有动画在播”才复用缓存。
+            bool canReuse = cached && (playing ? strideSkip : (!settling && sameFrame));
+            if (canReuse)
             {
                 dst.DrawImageUnscaled(_pvCache, bounds.X, bounds.Y);
                 return true;
             }
 
+            // 直接画进缓存帧，成功后只做一次贴图；不再先从 _layer 拷到 _pvCache 再贴一次。
+            if (_pvCache == null || _pvCache.Width != lw || _pvCache.Height != lh)
+            {
+                if (_pvCache != null) _pvCache.Dispose();
+                _pvCache = new Bitmap(lw, lh, PixelFormat.Format32bppPArgb);
+                _pvCachePreset = "";
+                _pvHasCacheSig = false;
+            }
             int t0 = Environment.TickCount;
             bool ok = false;
-            using (var lg = Graphics.FromImage(_layer))
+            _pvCachePreset = "";
+            using (var lg = Graphics.FromImage(_pvCache))
             {
                 Pen2.SetQuality(lg);
                 lg.Clear(Theme.Bg);
@@ -248,26 +255,131 @@ namespace MVPlayerNative.UI
             _pvCostMs += ((Environment.TickCount - t0) - _pvCostMs) * 0.25;
             if (ok)
             {
-                if (_pvCache == null || _pvCache.Width != lw || _pvCache.Height != lh)
-                {
-                    if (_pvCache != null) _pvCache.Dispose();
-                    _pvCache = new Bitmap(lw, lh);
-                }
-                using (var cg = Graphics.FromImage(_pvCache)) cg.DrawImageUnscaled(_layer, 0, 0);
-                _pvCacheCtx = ctx;
+                _pvSig = sig;
+                _pvHasCacheSig = true;
                 _pvCachePreset = p;
-                dst.DrawImageUnscaled(_layer, bounds.X, bounds.Y);
+                dst.DrawImageUnscaled(_pvCache, bounds.X, bounds.Y);
             }
             return ok;
         }
 
-        private int _pvTick, _pvCacheCtx = -1;
+        private int PluginVizSignature(string p, int lw, int lh, int ctx)
+        {
+            unchecked
+            {
+                int h = 17;
+                h = h * 31 + (p == null ? 0 : p.GetHashCode());
+                h = h * 31 + lw;
+                h = h * 31 + lh;
+                h = h * 31 + Theme.Version;
+                h = h * 31 + ctx;
+                h = h * 31 + _f.LyricIndex;
+                // 20Hz 的位置量化：暂停时拖动进度条/逐字高亮变化都会跨过某个刻度，从而触发重绘；
+                // 位置不动时同一行内量化值不变，缓存仍可命中。
+                h = h * 31 + (int)Math.Floor(_f.PositionSec * 20.0);
+                h = h * 31 + _pvSongGen;
+                Song s = _f.Now;
+                if (s != null)
+                {
+                    string lt = s.LyricText ?? "";
+                    // 歌词文本只在替换时重新求哈希，避免播放中每帧遍历整段歌词。
+                    if (!object.ReferenceEquals(lt, _pvLyricTextRef))
+                    {
+                        _pvLyricTextRef = lt;
+                        _pvLyricTextHash = lt.GetHashCode();
+                    }
+                    h = h * 31 + lt.Length;
+                    h = h * 31 + _pvLyricTextHash;
+                    Image cov = s.CoverImage;
+                    h = h * 31 + (cov == null ? 0 : cov.GetHashCode());
+                }
+                return h;
+            }
+        }
+
+        private void ExtendPluginSettle(float sec)
+        {
+            float until = (float)_t + sec;
+            if (until > _pvSettleUntil) _pvSettleUntil = until;
+        }
+
+        private void InvalidatePluginViz(float settleSec)
+        {
+            _pvCachePreset = "";
+            _pvHasCacheSig = false;
+            if (settleSec > 0f) ExtendPluginSettle(settleSec);
+        }
+
+        /// <summary>插件模式是否正在播放换歌/换句/指针交互后的收尾动画（主循环据此提高帧率）。</summary>
+        public bool PluginVizAnimating { get { return _t < _pvSettleUntil; } }
+
+        private int _pvTick;
         private double _pvCostMs = 8;   // 插件一帧实测耗时（指数平滑），用来决定节流档位
         private string _pvCachePreset = "";
         private Bitmap _pvCache;
+        private int _pvSig;
+        private bool _pvHasCacheSig;
+        private object _pvSongRef;
+        private int _pvSongGen;
+        private string _pvLyricTextRef;
+        private int _pvLyricTextHash;
+        private int _pvLyricIdx = int.MinValue;
+        private double _pvPosSec = -1;
+        private float _pvSettleUntil;
 
-        public bool HasPluginViz()
-        {
+        Rectangle _pvBounds;
+            bool _pvDrag;
+
+            public bool PluginVizPointerDown(Point p)
+            {
+                string id = Preset;
+                if (_pvBounds.Width <= 0 || !_pvBounds.Contains(p)) return false;
+                if (MVPlayerNative.Core.PluginManager.VizMouse(id, 0, p.X - _pvBounds.X, p.Y - _pvBounds.Y, 0))
+                {
+                    _pvDrag = true;
+                    InvalidatePluginViz(1.2f);
+                    return true;
+                }
+                return false;
+            }
+
+            public bool PluginVizPointerMove(Point p)
+            {
+                if (!_pvDrag) return false;
+                bool used = MVPlayerNative.Core.PluginManager.VizMouse(Preset, 1, p.X - _pvBounds.X, p.Y - _pvBounds.Y, 0);
+                if (used) InvalidatePluginViz(1.2f);
+                return true;
+            }
+
+            public void PluginVizPointerUp(Point p)
+            {
+                if (!_pvDrag) return;
+                _pvDrag = false;
+                MVPlayerNative.Core.PluginManager.VizMouse(Preset, 2, p.X - _pvBounds.X, p.Y - _pvBounds.Y, 0);
+                InvalidatePluginViz(1.2f);
+            }
+
+            public bool PluginVizPointerWheel(Point p, int delta)
+            {
+                string id = Preset;
+                if (_pvBounds.Width <= 0 || !_pvBounds.Contains(p)) return false;
+                if (!MVPlayerNative.Core.PluginManager.VizMouse(id, 3, p.X - _pvBounds.X, p.Y - _pvBounds.Y, delta)) return false;
+                InvalidatePluginViz(1.2f);
+                return true;
+            }
+
+            public bool PluginVizHasPointer(string id)
+            {
+                return !string.IsNullOrEmpty(id) && MVPlayerNative.Core.PluginManager.FindByViz(id) != null;
+            }
+
+            public bool PluginVizPointerInBounds(Point p)
+            {
+                return _pvBounds.Width > 0 && _pvBounds.Contains(p);
+            }
+
+            public bool HasPluginViz()
+            {
             string p = Preset == null ? "" : Preset;
             return p.Length > 0 && p != "classic" && MVPlayerNative.Core.PluginManager.FindByViz(p) != null;
         }
@@ -278,8 +390,8 @@ namespace MVPlayerNative.UI
                 int W = bounds.Width, H = bounds.Height;
                 if (W < 8 || H < 8) return;
 
-                // 旗舰 3D 舞台整屏自绘（背景/封面/歌词都在 Stage3D 里），
-                // 宿主旧粒子、bloom、上下压暗一律跳过，避免重复覆盖和无谓开销。
+
+                // 3D 舞台整屏自绘，跳过 2D 模糊背景，避免每帧重复全屏采样。
                 if (Preset == Stage3DPresetId) return;
 
                 var now0 = _f.Now;

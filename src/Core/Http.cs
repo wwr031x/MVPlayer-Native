@@ -80,28 +80,31 @@ namespace MVPlayerNative.Core
 
         // ------------------------------------------------------------ 基础请求
 
-        public async Task<string> GetAsync(string url, string referer = null, IDictionary<string, string> headers = null)
+        public async Task<string> GetAsync(string url, string referer = null, IDictionary<string, string> headers = null,
+            CancellationToken ct = default(CancellationToken))
         {
-            return await SendAsync(HttpMethod.Get, url, null, referer, headers, null).ConfigureAwait(false);
+            return await SendAsync(HttpMethod.Get, url, null, referer, headers, null, ct).ConfigureAwait(false);
         }
 
         public async Task<string> PostFormAsync(string url, IDictionary<string, string> form,
-            string referer = null, IDictionary<string, string> headers = null, string contentType = null)
+            string referer = null, IDictionary<string, string> headers = null, string contentType = null,
+            CancellationToken ct = default(CancellationToken))
         {
             var body = FormEncode(form);
-            var ct = contentType ?? "application/x-www-form-urlencoded; charset=UTF-8";
-            return await SendAsync(HttpMethod.Post, url, body, referer, headers, ct).ConfigureAwait(false);
+            var ctType = contentType ?? "application/x-www-form-urlencoded; charset=UTF-8";
+            return await SendAsync(HttpMethod.Post, url, body, referer, headers, ctType, ct).ConfigureAwait(false);
         }
 
         public async Task<string> PostJsonAsync(string url, string json,
-            string referer = null, IDictionary<string, string> headers = null)
+            string referer = null, IDictionary<string, string> headers = null,
+            CancellationToken ct = default(CancellationToken))
         {
-            return await SendAsync(HttpMethod.Post, url, json, referer, headers, "application/json; charset=UTF-8")
+            return await SendAsync(HttpMethod.Post, url, json, referer, headers, "application/json; charset=UTF-8", ct)
                 .ConfigureAwait(false);
         }
 
         private async Task<string> SendAsync(HttpMethod method, string url, string body, string referer,
-            IDictionary<string, string> headers, string contentType)
+            IDictionary<string, string> headers, string contentType, CancellationToken ct = default(CancellationToken))
         {
             Exception last = null;
             // 只重试 1 次：首页并发拉十几个接口，每个都重试 3 次会把最慢那条拖到几十秒。
@@ -122,7 +125,7 @@ namespace MVPlayerNative.Core
                             foreach (var kv in headers)
                                 req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
 
-                        using (var resp = await _http.SendAsync(req).ConfigureAwait(false))
+                        using (var resp = await _http.SendAsync(req, ct).ConfigureAwait(false))
                         {
                             var text = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
                             if ((int)resp.StatusCode >= 500) last = new Exception("HTTP " + (int)resp.StatusCode);
@@ -130,8 +133,17 @@ namespace MVPlayerNative.Core
                         }
                     }
                 }
-                catch (Exception ex) { last = ex; }
-                if (attempt < 1) await Task.Delay(250).ConfigureAwait(false);
+                catch (Exception ex)
+                {
+                    // 上层主动取消（切歌 / 预取被取代 / 首源超时）：请求真的断掉，不重试、不刷警告。
+                    // 旧实现完全不接 ct，被放弃的请求还会在后台跑满 6s×2 次，占着连接拖慢下一首。
+                    if (ct.IsCancellationRequested) throw;
+                    last = ex;
+                    // POST 超时不要重试：请求可能已经在服务端生效（发短信 / 校验验证码），
+                    // 再提交一次等于连发两次，汽水会直接记「错误次数过多」。
+                    if (method == HttpMethod.Post && ex is OperationCanceledException) break;
+                }
+                if (attempt < 1) await Task.Delay(250, ct).ConfigureAwait(false);
             }
             Log.Warn("[" + Name + "] 请求失败 " + method + " " + Trim(url) + " :: " + Describe(last));
             throw last ?? new Exception("请求失败");
@@ -149,7 +161,7 @@ namespace MVPlayerNative.Core
         /// 只能记成「空响应（cookie 没接住？）」。风控/限流这类问题必须能看到状态码。
         /// </summary>
         public async Task<NetStatus> GetWithStatusAsync(string url, string referer = null,
-            IDictionary<string, string> headers = null)
+            IDictionary<string, string> headers = null, CancellationToken ct = default(CancellationToken))
         {
             using (var req = new HttpRequestMessage(HttpMethod.Get, url))
             {
@@ -161,7 +173,7 @@ namespace MVPlayerNative.Core
                         req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
                 try
                 {
-                    using (var resp = await _http.SendAsync(req).ConfigureAwait(false))
+                    using (var resp = await _http.SendAsync(req, ct).ConfigureAwait(false))
                     {
                         string text = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
                         return new NetStatus { Status = (int)resp.StatusCode, Body = text };
@@ -169,7 +181,8 @@ namespace MVPlayerNative.Core
                 }
                 catch (Exception ex)
                 {
-                    Log.Warn("[" + Name + "] 状态请求失败 " + Trim(url) + " :: " + Describe(ex));
+                    if (!ct.IsCancellationRequested)
+                        Log.Warn("[" + Name + "] 状态请求失败 " + Trim(url) + " :: " + Describe(ex));
                     return new NetStatus { Status = 0, Body = null };
                 }
             }
@@ -219,7 +232,8 @@ namespace MVPlayerNative.Core
         /// 走 GetBytesAsync 的图片通道（UseCookies=false）会把 Set-Cookie 整个丢掉。
         /// </summary>
         public async Task<byte[]> GetBytesWithCookiesAsync(string url, string referer = null,
-            IDictionary<string, string> headers = null, int maxBytes = 24 * 1024 * 1024)
+            IDictionary<string, string> headers = null, int maxBytes = 24 * 1024 * 1024,
+            CancellationToken ct = default(CancellationToken))
         {
             try
             {
@@ -229,33 +243,11 @@ namespace MVPlayerNative.Core
                     if (!string.IsNullOrEmpty(refToUse)) req.Headers.TryAddWithoutValidation("Referer", refToUse);
                     if (headers != null)
                         foreach (var kv in headers) req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
-                    using (var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead).ConfigureAwait(false))
+                    using (var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct).ConfigureAwait(false))
                     {
                         if (!resp.IsSuccessStatusCode) return null;
-                        var data = await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-                        if (data != null && data.Length > maxBytes) return null;
-                        return data;
-                    }
-                }
-            }
-            catch (Exception ex) { Log.Warn("[" + Name + "] 请求失败 " + url + "：" + ex.Message); return null; }
-        }
-
-        public async Task<byte[]> GetBytesAsync(string url, string referer = null,
-            IDictionary<string, string> headers = null, int maxBytes = 24 * 1024 * 1024)
-        {
-            try
-            {
-                using (var req = new HttpRequestMessage(HttpMethod.Get, url))
-                {
-                    var refToUse = referer ?? DefaultReferer;
-                    if (!string.IsNullOrEmpty(refToUse)) req.Headers.TryAddWithoutValidation("Referer", refToUse);
-                    if (headers != null)
-                        foreach (var kv in headers) req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
-
-                    using (var resp = await _imgHttp.SendAsync(req, HttpCompletionOption.ResponseContentRead).ConfigureAwait(false))
-                    {
-                        if (!resp.IsSuccessStatusCode) return null;
+                        var cl = resp.Content.Headers.ContentLength;
+                        if (cl.HasValue && cl.Value > maxBytes) return null;
                         var data = await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
                         if (data != null && data.Length > maxBytes) return null;
                         return data;
@@ -264,30 +256,47 @@ namespace MVPlayerNative.Core
             }
             catch (Exception ex)
             {
-                Log.Warn("[" + Name + "] 下载失败 " + Trim(url) + " :: " + ex.Message);
+                if (!ct.IsCancellationRequested) Log.Warn("[" + Name + "] 请求失败 " + url + "：" + ex.Message);
                 return null;
             }
         }
 
-        /// <summary>探测远端音频：返回 (是否可用, MIME, 首字节)。用于播放地址可用性判定。</summary>
-        public async Task<string> ProbeMimeAsync(string url, string referer = null, int maxBytes = 2048)
+        public async Task<byte[]> GetBytesAsync(string url, string referer = null,
+            IDictionary<string, string> headers = null, int maxBytes = 24 * 1024 * 1024,
+            CancellationToken ct = default(CancellationToken))
         {
             try
             {
                 using (var req = new HttpRequestMessage(HttpMethod.Get, url))
                 {
-                    req.Headers.TryAddWithoutValidation("Range", "bytes=0-" + (maxBytes - 1));
                     var refToUse = referer ?? DefaultReferer;
                     if (!string.IsNullOrEmpty(refToUse)) req.Headers.TryAddWithoutValidation("Referer", refToUse);
-                    using (var resp = await _streamHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
+                    if (headers != null)
+                        foreach (var kv in headers) req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
+
+                    using (var resp = await _imgHttp.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct).ConfigureAwait(false))
                     {
                         if (!resp.IsSuccessStatusCode) return null;
-                        var mime = resp.Content.Headers.ContentType == null ? "" : resp.Content.Headers.ContentType.MediaType;
-                        return string.IsNullOrEmpty(mime) ? "unknown" : mime;
+                        // 先看 Content-Length：原图级大图在下载前就拒掉，别占带宽也别等 10s 超时
+                        var cl = resp.Content.Headers.ContentLength;
+                        if (cl.HasValue && cl.Value > maxBytes)
+                        {
+                            Log.Info("[" + Name + "] 图片过大已跳过 " + (cl.Value / 1024) + "KB " + Trim(url));
+                            return null;
+                        }
+                        var data = await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                        if (data != null && data.Length > maxBytes) return null;
+                        return data;
                     }
                 }
             }
-            catch { return null; }
+            catch (Exception ex)
+            {
+                // 超时（HttpClient.Timeout）和主动取消都会走到这里：前者照旧告警，后者静默
+                if (!ct.IsCancellationRequested)
+                    Log.Warn("[" + Name + "] 下载失败 " + Trim(url) + " :: " + ex.Message);
+                return null;
+            }
         }
 
         /// <summary>拿一个可直接播放的流地址：GET 一次，返回最终 URL（处理 302 跳转）。</summary>
@@ -341,11 +350,6 @@ namespace MVPlayerNative.Core
             "kugou.com", "www.kugou.com", "login-user.kugou.com",
             "music.douyin.com", "douyin.com", "www.douyin.com", "api.qishui.com", "qishui.com"
         };
-
-        public void AddKnownHost(string host)
-        {
-            if (!string.IsNullOrEmpty(host) && !_knownHosts.Contains(host)) _knownHosts.Add(host);
-        }
 
         public void LoadCookies(string cookieHeader, string domain)
         {

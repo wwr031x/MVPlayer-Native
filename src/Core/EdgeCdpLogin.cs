@@ -137,9 +137,11 @@ namespace MVPlayerNative.Core
         /// onStatus (optional) receives human-readable progress for the login card.
         /// </summary>
         public static async Task<string> WaitForCookieAsync(
-            string src, int port, int timeoutMs, CancellationToken ct, Action<string> onStatus)
+            string src, int port, int timeoutMs, CancellationToken ct, Action<string> onStatus,
+            string startUrl = null, bool autoSsoNavigation = true)
         {
             PlatformSpec spec = Spec(src);
+            string launchUrl = string.IsNullOrEmpty(startUrl) ? spec.Url : startUrl;
             string edge = FindEdge();
             if (string.IsNullOrEmpty(edge))
             {
@@ -157,7 +159,7 @@ namespace MVPlayerNative.Core
                         "--remote-debugging-port=" + port +
                         " --user-data-dir=\"" + ProfileDir() + "\"" +
                         " --no-first-run --no-default-browser-check" +
-                        " --new-window \"" + spec.Url + "\"";
+                        " --new-window \"" + launchUrl + "\"";
                     psi.UseShellExecute = true;
                     Process.Start(psi);
                     Log.Info("edge cdp: launched dedicated profile, port " + port);
@@ -170,7 +172,7 @@ namespace MVPlayerNative.Core
             }
 
             string[] preferHosts = BuildPreferHosts(spec);
-            bool ssoFlow = !string.IsNullOrEmpty(spec.SsoUrl);
+            bool primaryFlow = !string.IsNullOrEmpty(spec.PrimaryDomain);
             DateTime lastNav = DateTime.MinValue;
             string phase = "";
 
@@ -186,7 +188,7 @@ namespace MVPlayerNative.Core
                 string json = await GetAllCookiesJson(wsUrl, ct);
                 if (string.IsNullOrEmpty(json)) continue;
 
-                if (ssoFlow)
+                if (primaryFlow)
                 {
                     CookieBag bag = ParseCookies(json, spec);
                     if (bag == null) continue;
@@ -204,25 +206,36 @@ namespace MVPlayerNative.Core
                         }
                     }
 
-                    // Douyin account is logged in, but the qishui SSO redirect has not
-                    // planted qishui.com cookies yet. Navigate once (throttled) to let
-                    // the SSO handshake complete; keep polling instead of returning the
-                    // guest/douyin-only session, which the PC API rejects.
+                    // Douyin account is logged in, but qishui.com cookies have not been
+                    // planted yet. The legacy homepage SSO path may navigate once; the
+                    // official passport page already performs its own redirect, so do not
+                    // interrupt it when autoSsoNavigation is false.
                     if (bag.FallbackStrong)
                     {
-                        if (phase != "sso")
+                        if (autoSsoNavigation && !string.IsNullOrEmpty(spec.SsoUrl))
                         {
-                            phase = "sso";
-                            Log.Info("edge cdp: " + src +
-                                     " douyin login detected but no qishui SSO cookie; navigate " +
-                                     spec.SsoUrl + "; domains: " + DomainKeySummary(bag));
-                            ReportStatus(onStatus, "抖音已登录，正在跳转汽水完成授权…");
-                        }
+                            if (phase != "sso")
+                            {
+                                phase = "sso";
+                                Log.Info("edge cdp: " + src +
+                                         " douyin login detected but no qishui SSO cookie; navigate " +
+                                         spec.SsoUrl + "; domains: " + DomainKeySummary(bag));
+                                ReportStatus(onStatus, "抖音已登录，正在跳转汽水完成授权…");
+                            }
 
-                        if ((DateTime.UtcNow - lastNav).TotalSeconds >= 8)
+                            if ((DateTime.UtcNow - lastNav).TotalSeconds >= 8)
+                            {
+                                lastNav = DateTime.UtcNow;
+                                await NavigateAsync(wsUrl, spec.SsoUrl, ct);
+                            }
+                        }
+                        else if (phase != "wait-qishui")
                         {
-                            lastNav = DateTime.UtcNow;
-                            await NavigateAsync(wsUrl, spec.SsoUrl, ct);
+                            phase = "wait-qishui";
+                            Log.Info("edge cdp: " + src +
+                                     " douyin login detected, waiting for official passport redirect; domains: " +
+                                     DomainKeySummary(bag));
+                            ReportStatus(onStatus, "已扫码确认，正在等待汽水授权完成…");
                         }
                     }
                     else

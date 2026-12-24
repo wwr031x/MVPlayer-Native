@@ -132,7 +132,6 @@ namespace MVPlayerNative.UI
                     case HK_NEXT: Next(); break;
                     case HK_PREV: Prev(); break;
                     case HK_STOP:
-                        _userPaused = true;
                         if (Engine != null) Engine.Pause();
                         break;
                 }
@@ -205,7 +204,6 @@ namespace MVPlayerNative.UI
             {
                 try
                 {
-                    _userPaused = true;
                     if (Engine != null) Engine.Pause();
                 }
                 catch { }

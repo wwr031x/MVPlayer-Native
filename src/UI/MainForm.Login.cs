@@ -37,30 +37,12 @@ namespace MVPlayerNative.UI
         private bool _qrScanned;
         // 专用浏览器自动抓 Cookie 的取消源（与扫码轮询分开，避免互相 Cancel）。
         private CancellationTokenSource _browserLoginCts;
-        // 汽水扫码彩蛋：本次点击是否在“开发者忠告”里选了“不弄了”；超时吐槽每次扫码只弹一次。
-        private bool _qsLoginCancelled;
-        private bool _qsTimeoutEggShown;
+        // 2046 短信验证输入框是否正在显示（防止轮询每圈重复弹）
+        private bool _smsDialogOpen;
 
         /// <summary>主按钮：网易云走扫码，其它平台引导粘贴 Cookie。</summary>
         private async void StartLogin(string src)
         {
-            _qsLoginCancelled = false;
-
-            // 汽水扫码彩蛋：首次展开二维码前先给开发者忠告；再次点击是“收起二维码”，不打断。
-            bool togglingQr = QrSrc == src && (_qrModules != null || _qrImage != null);
-            if (src == Src.Qishui && !togglingQr)
-            {
-                bool go;
-                try { go = ShowQishuiDevWarning(); }
-                catch (Exception ex) { Log.Warn("[qs-egg] 忠告弹窗失败：" + ex.Message); go = true; }
-                if (!go)
-                {
-                    _qsLoginCancelled = true;
-                    return;
-                }
-                try { ShowQishuiWaitEgg(); } catch { }
-            }
-
             // 四个平台都能应用内扫码了，统一走二维码流程；只有平台没实现扫码能力时才退浏览器。
             var prov = Agg.Get(src) as IQrLoginProvider;
             bool canQr = prov != null &&
@@ -75,6 +57,12 @@ namespace MVPlayerNative.UI
 
         private void OpenLoginPage(string src)
         {
+            if (src == Src.Qishui)
+            {
+                OpenQishuiBrowserLogin();
+                return;
+            }
+
             string url = LoginUrl(src);
             // 优先用专用 Edge + CDP 自动抓取登录态，用户无需复制 Cookie；
             // 找不到 Edge 时才退回系统浏览器 + 手动粘贴。
@@ -110,8 +98,57 @@ namespace MVPlayerNative.UI
             return "https://music.163.com/";
         }
 
+        /// <summary>
+        /// 汽水没有普通网页登录入口，但 passport 官方扫码页可在真实浏览器里运行。
+        /// 先向插件取本次二维码对应的 sdk-next 页面，再交给专用 Edge/CDP；
+        /// 页面自身完成轮询和跳转，避免纯 HTTP 确认阶段被风控挡住。
+        /// </summary>
+        private async void OpenQishuiBrowserLogin()
+        {
+            CancelQr();
+            QrSrc = Src.Qishui;
+            _qrModules = null;
+            SetQrImage(null);
+            QrStatus = "正在生成汽水官方扫码页…";
+            SafeInvoke(delegate { Invalidate(); });
+
+            string url = null;
+            try
+            {
+                var webProv = Agg.Get(Src.Qishui) as IQrWebLoginUrlProvider;
+                if (webProv != null)
+                    url = await webProv.CreateWebLoginUrlAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("[qs] 生成浏览器扫码页失败：" + ex.Message);
+            }
+
+            if (string.IsNullOrEmpty(url))
+                url = LoginUrl(Src.Qishui);
+
+            if (Core.EdgeCdpLogin.FindEdge() != null)
+            {
+                // 官方 passport 页自己处理 SSO 跳转；不要让旧的 www.qishui.com 导航打断扫码。
+                StartBrowserAutoLogin(Src.Qishui, url, false);
+                return;
+            }
+
+            try
+            {
+                System.Diagnostics.Process.Start(url);
+                QrStatus = "已在浏览器打开官方扫码页，登录后点「粘贴 Cookie」";
+                Toast("请在浏览器里完成抖音扫码，回来后点「粘贴 Cookie」");
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("打开汽水扫码页失败：" + ex.Message);
+                QrStatus = "打不开浏览器，请改用粘贴 Cookie";
+            }
+        }
+
         /// <summary>启动专用 Edge 登录窗，后台经 CDP 抓到关键 Cookie 后自动登录。</summary>
-        private async void StartBrowserAutoLogin(string src)
+        private async void StartBrowserAutoLogin(string src, string startUrl = null, bool autoSsoNavigation = true)
         {
             // 先停掉扫码轮询和上一次浏览器登录（CancelQr 会取消 _browserLoginCts），再建新的。
             CancelQr();
@@ -139,7 +176,7 @@ namespace MVPlayerNative.UI
                             QrStatus = status;
                             Invalidate();
                         });
-                    });
+                    }, startUrl, autoSsoNavigation);
             }
             catch (OperationCanceledException)
             {
@@ -174,7 +211,6 @@ namespace MVPlayerNative.UI
             if (!isAutoRefresh)
             {
                 _qrAutoRefresh = 0;
-                _qsTimeoutEggShown = false;
             }
             _qrScanned = false;
             // 再点一次收起。PNG 码（QQ/汽水）展开时 _qrModules 为 null，旧判断会漏，
@@ -262,9 +298,11 @@ namespace MVPlayerNative.UI
                     return;
                 }
                 QrKey = session;
-                // 汽水的二维码要带设备信息，手机端才认（只在用兜底路径时才追加；
-                // 服务端给的 sdk-next 中间页自己已经带全了参数，乱加反而扫不动）
-                if (src == Src.Qishui && session.IndexOf("uc_sdk", StringComparison.Ordinal) < 0)
+                // 汽水 PC 深链需要 os/computer_name；插件已带参数时不要重复追加。
+                // 服务端 sdk-next 中间页自身参数完整，也不能乱加。
+                if (src == Src.Qishui &&
+                    session.IndexOf("uc_sdk", StringComparison.Ordinal) < 0 &&
+                    session.IndexOf("os=", StringComparison.OrdinalIgnoreCase) < 0)
                     session += "&os=Windows&computer_name=" + Uri.EscapeDataString(Environment.MachineName);
                 _qrModules = Qr.Encode(session);
                 QrStatus = _qrModules == null ? "二维码生成失败" : ("用" + label + " App 扫码");
@@ -302,6 +340,20 @@ namespace MVPlayerNative.UI
                     QrState st = await prov.PollQrAsync(session, ct).ConfigureAwait(false);
                     if (idle < 3) Log.Info("[" + src + "] 轮询结果 " + st);
                     if (ct.IsCancellationRequested) return;
+                    // 扫码确认后服务端要求二次验证（抖音 2046 短信验证码）：弹一次验证码输入框，轮询暂停在 Scanned。
+                    var smsProv = prov as IQrSmsVerifyProvider;
+                    if (smsProv != null && smsProv.SmsVerifyRequired)
+                    {
+                        _qrScanned = true;
+                        if (!_smsDialogOpen)
+                        {
+                            _smsDialogOpen = true;
+                            string smsHint = smsProv.SmsVerifyHint ?? "";
+                            SafeInvoke(delegate { QrStatus = string.IsNullOrEmpty(smsHint) ? "请输入短信验证码" : smsHint; });
+                            SafeInvoke(delegate { ShowSmsVerifyDialog(src, smsProv, cts); });
+                        }
+                        continue;
+                    }
                     if (st == QrState.Waiting)
                     {
                         idle++;
@@ -313,12 +365,6 @@ namespace MVPlayerNative.UI
                                 // 手机已扫但确认阶段持续被 2156/403 挡住（退避也无法恢复）。
                                 // 停止轮询、保留二维码与“粘贴 Cookie”按钮，明确引导兜底，别再无限转圈。
                                 Log.Warn("[" + src + "] 扫码确认后 " + (int)sinceScan + "s 仍无登录态，停止轮询并引导 Cookie");
-                                // 汽水彩蛋：扫了码却长时间拿不到登录数据时吐槽一次。
-                                if (src == Src.Qishui && !_qsTimeoutEggShown)
-                                {
-                                    _qsTimeoutEggShown = true;
-                                    SafeInvoke(delegate { try { ShowQishuiTimeoutEgg(); } catch { } });
-                                }
                                 StopQrPollingKeepCard("确认超时，建议改用 Cookie 登录");
                                 return;
                             }
@@ -401,6 +447,106 @@ namespace MVPlayerNative.UI
             }
         }
 
+        /// <summary>抖音扫码确认后的 2046 二次验证：弹出短信验证码输入框（在 UI 线程调用）。</summary>
+        private void ShowSmsVerifyDialog(string src, IQrSmsVerifyProvider sms, CancellationTokenSource cts)
+        {
+            try
+            {
+                if (cts == null || cts.IsCancellationRequested) { _smsDialogOpen = false; return; }
+                using (var f = new Form())
+                {
+                    f.Text = "抖音二次验证";
+                    f.FormBorderStyle = FormBorderStyle.FixedDialog;
+                    f.StartPosition = FormStartPosition.CenterScreen;
+                    f.ClientSize = new Size(392, 200);
+                    f.MaximizeBox = false;
+                    f.MinimizeBox = false;
+                    f.TopMost = true;
+                    var lab = new Label();
+                    lab.AutoSize = false;
+                    lab.Left = 16; lab.Top = 12; lab.Width = 360; lab.Height = 48;
+                    lab.Text = (string.IsNullOrEmpty(sms.SmsVerifyHint) ? "抖音要求短信验证" : sms.SmsVerifyHint) + "\r\n请输入手机收到的 6 位短信验证码：";
+                    var tb = new TextBox();
+                    tb.Left = 16; tb.Top = 64; tb.Width = 360;
+                    tb.MaxLength = 6;
+                    tb.Font = new Font("Microsoft YaHei UI", 13f);
+                    var btnOk = new Button();
+                    btnOk.Text = "验证"; btnOk.Left = 256; btnOk.Top = 112; btnOk.Width = 120; btnOk.Height = 34;
+                    var btnRe = new Button();
+                    btnRe.Text = "重发验证码"; btnRe.Left = 16; btnRe.Top = 112; btnRe.Width = 110; btnRe.Height = 34;
+                    var btnCancel = new Button();
+                    btnCancel.Text = "取消"; btnCancel.Left = 136; btnCancel.Top = 112; btnCancel.Width = 110; btnCancel.Height = 34;
+                    f.Controls.Add(lab); f.Controls.Add(tb); f.Controls.Add(btnOk); f.Controls.Add(btnRe); f.Controls.Add(btnCancel);
+                    f.AcceptButton = btnOk;
+                    f.CancelButton = btnCancel;
+
+                    bool loggedIn = false;
+                    btnOk.Click += async delegate
+                    {
+                        string code = (tb.Text ?? "").Trim();
+                        if (code.Length < 4) { lab.Text = "请输入手机收到的短信验证码"; return; }
+                        btnOk.Enabled = false; btnRe.Enabled = false; btnCancel.Enabled = false;
+                        lab.Text = "正在验证验证码…";
+                        try
+                        {
+                            QrState rs = await sms.SubmitSmsCodeAsync(code, cts.Token).ConfigureAwait(true);
+                            if (rs == QrState.Success)
+                            {
+                                loggedIn = true;
+                                f.DialogResult = DialogResult.OK;
+                                f.Close();
+                                return;
+                            }
+                            if (rs == QrState.Waiting || rs == QrState.Scanned)
+                            {
+                                // 验证码已通过，等最终确认；后面轮询继续
+                                f.DialogResult = DialogResult.OK;
+                                f.Close();
+                                return;
+                            }
+                            lab.Text = "验证码不对或已过期，请重试";
+                            btnOk.Enabled = true; btnRe.Enabled = true; btnCancel.Enabled = true;
+                        }
+                        catch (Exception ex)
+                        {
+                            lab.Text = "提交失败：" + ex.Message;
+                            btnOk.Enabled = true; btnRe.Enabled = true; btnCancel.Enabled = true;
+                        }
+                    };
+                    btnRe.Click += async delegate
+                    {
+                        btnRe.Enabled = false;
+                        lab.Text = "正在重发验证码…";
+                        try
+                        {
+                            bool ok = await sms.ResendSmsCodeAsync(cts.Token).ConfigureAwait(true);
+                            lab.Text = ok ? ("验证码已重发：" + (sms.SmsVerifyHint ?? "")) : "重发失败，请稍后再试";
+                        }
+                        catch (Exception ex) { lab.Text = "重发失败：" + ex.Message; }
+                        try { if (!f.IsDisposed) btnRe.Enabled = true; } catch { }
+                    };
+                    btnCancel.Click += delegate { f.DialogResult = DialogResult.Cancel; f.Close(); };
+
+                    f.ShowDialog(this);
+                    _smsDialogOpen = false;
+                    if (loggedIn)
+                    {
+                        QrStatus = "登录成功";
+                        AfterLogin(src);
+                    }
+                    else if (f.DialogResult == DialogResult.Cancel && !cts.IsCancellationRequested)
+                    {
+                        StopQrPollingKeepCard("已取消短信验证，点按钮重试");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _smsDialogOpen = false;
+                Log.Warn("[qs] 短信验证弹窗失败：" + ex.Message);
+            }
+        }
+
         /// <summary>停止扫码轮询，但保留二维码卡片与 Cookie 按钮（区别于 CancelQr 的清空）。</summary>
         private void StopQrPollingKeepCard(string status)
         {
@@ -431,6 +577,13 @@ namespace MVPlayerNative.UI
         /// <summary>登录成功后统一收尾：拉账号头像、刷新歌单。</summary>
         public async void AfterLogin(string src)
         {
+            // 调用方可能在线程池上（LoginWithCookie 里 await 用了 ConfigureAwait(false)），
+            // 这里的 CancelQr / Toast / LoadHome 全是 UI 操作，必须先切回 UI 线程。
+            if (InvokeRequired)
+            {
+                SafeInvoke(delegate { AfterLogin(src); });
+                return;
+            }
             try
             {
                 var acc = St.GetAccount(src);

@@ -118,7 +118,7 @@ namespace MVPlayerNative.Platforms
             string url = SearchUrl + "?format=json&new_json=1&p=1&n=" + limit + "&cr=1&catZhida=1&w=" +
                          Uri.EscapeDataString(keyword);
             string text;
-            try { text = await _net.GetAsync(url, QQRef).ConfigureAwait(false); }
+            try { text = await _net.GetAsync(url, QQRef, null, ct).ConfigureAwait(false); }
             catch (Exception ex) { Log.Warn("QQ 搜索失败：" + ex.Message); return list; }
 
             var j = J.Parse(text);
@@ -168,7 +168,7 @@ namespace MVPlayerNative.Platforms
             // 关键：musicu.fcg 必须带上登录 Cookie，否则服务端按游客处理，
             // 只会返回免费档 vkey，VIP 歌拿到的 purl 直接 404。
             if (!string.IsNullOrEmpty(RawCookie)) headers["Cookie"] = RawCookie;
-            return await _net.PostJsonAsync(MusicU, body, QQRef, headers).ConfigureAwait(false);
+            return await _net.PostJsonAsync(MusicU, body, QQRef, headers, ct).ConfigureAwait(false);
         }
 
         public async Task<bool> ResolvePlayUrlAsync(Song song, CancellationToken ct)
@@ -223,7 +223,11 @@ namespace MVPlayerNative.Platforms
 
             string text;
             try { text = await MusicUAsync(sb.ToString(), ct).ConfigureAwait(false); }
-            catch (Exception ex) { Log.Warn("QQ 取地址失败：" + ex.Message); return false; }
+            catch (Exception ex)
+            {
+                if (ct.IsCancellationRequested) return false;
+                Log.Warn("QQ 取地址失败：" + ex.Message); return false;
+            }
 
             var j = J.Parse(text);
             string sip = j.Str("req_0.data.sip.0");
@@ -262,7 +266,7 @@ namespace MVPlayerNative.Platforms
             string url = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=" +
                          Uri.EscapeDataString(song.Id) + "&format=json&nobase64=1&g_tk=5381";
             string text;
-            try { text = await _net.GetAsync(url, QQRef).ConfigureAwait(false); }
+            try { text = await _net.GetAsync(url, QQRef, null, ct).ConfigureAwait(false); }
             catch (Exception ex) { Log.Warn("QQ 歌词失败：" + ex.Message); return null; }
             if (string.IsNullOrEmpty(text)) return null;
             text = text.Trim();

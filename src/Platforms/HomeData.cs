@@ -61,7 +61,12 @@ namespace MVPlayerNative.Platforms
         public static async Task<List<Song>> LoadDailyAsync(IDailySource d, string src)
         {
             if (d == null) return null;
-            try { return await d.GetDailySongsAsync(CancellationToken.None).ConfigureAwait(false); }
+            try
+            {
+                var list = await d.GetDailySongsAsync(CancellationToken.None).ConfigureAwait(false);
+                if (list != null && list.Count > 0) HomeCache.SaveDaily(src, list);
+                return list;
+            }
             catch (Exception ex)
             {
                 Log.Warn(src + " 每日推荐加载失败：" + ex.Message);

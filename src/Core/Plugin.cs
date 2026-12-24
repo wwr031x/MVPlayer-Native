@@ -177,6 +177,16 @@ namespace MVPlayerNative.Core
         public virtual void VizPaint(string id, Graphics g, int w, int h, VizFrame frame) { }
 
         /// <summary>
+        /// 可视化鼠标交互：坐标是当前可视化画布内的局部坐标（左上原点）。
+        /// 返回 true 表示已消费该事件，宿主不会再触发页面点击/滚动等其它逻辑。
+        /// 默认不处理，不影响只做展示的动态壁纸类模式。
+        /// </summary>
+        public virtual bool VizMouseDown(string id, int x, int y) { return false; }
+        public virtual bool VizMouseMove(string id, int x, int y) { return false; }
+        public virtual bool VizMouseUp(string id, int x, int y) { return false; }
+        public virtual bool VizMouseWheel(string id, int x, int y, int delta) { return false; }
+
+        /// <summary>
         /// 叠在界面上层的绘制（不会盖住播放控制条）。用来做角落 HUD、毛玻璃卡片之类。
         /// 默认什么都不画。
         /// </summary>
@@ -381,6 +391,15 @@ namespace MVPlayerNative.Core
             }
 
             int ok = 0;
+            // 平台数据源优先加载：主页/恢复播放依赖它们；可视化和工具插件即使慢，
+            // 也不应把歌单与取流链路挡在后面。
+            Array.Sort(files, delegate(string a, string b)
+            {
+                int pa = System.IO.Path.GetFileName(a).StartsWith("platform-", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+                int pb = System.IO.Path.GetFileName(b).StartsWith("platform-", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+                if (pa != pb) return pa.CompareTo(pb);
+                return string.CompareOrdinal(a, b);
+            });
             // 注意：这里**不要**改成 Parallel.For 并行预加载。
             // 实测冷启动时并行反而更慢（906ms→1500ms）：线程池预热 + 每线程 JIT
             // 的开销远大于 11 个小 DLL 的串行 IO。
@@ -388,6 +407,7 @@ namespace MVPlayerNative.Core
             for (int i = 0; i < files.Length; i++)
             {
                 string path = files[i];
+                int fileStart = Environment.TickCount;
                 try
                 {
                     Assembly asm = Assembly.LoadFrom(path);
@@ -432,6 +452,8 @@ namespace MVPlayerNative.Core
                 // 每个插件加载完泵送一次消息：启动动画的定时器/绘制得以穿插执行，
                 // 避免 11 个 DLL 串行 Assembly.LoadFrom + JIT 期间动画冻结成“卡一下”。
                 try { Application.DoEvents(); } catch { }
+                Log.Info("[plugin] 文件耗时 " + System.IO.Path.GetFileName(path) + " "
+                    + (Environment.TickCount - fileStart) + "ms");
             }
             }
             Log.Info("[plugin] 插件加载完成：成功 " + ok + " 个 / 共 " + _all.Count + " 个");
@@ -472,71 +494,6 @@ namespace MVPlayerNative.Core
             }
             Log.Info("[plugin] " + (on ? "启用" : "停用") + " " + pluginId);
             return true;
-        }
-
-        /// <summary>热插拔：扫描目录里还没加载过的 dll 直接装上（不需要重启）。已加载过的 dll 卸不掉，忽略。</summary>
-        public static int HotLoad(IPluginHost host)
-        {
-            if (host == null) return 0;
-            string dir = RootDir;
-            if (!System.IO.Directory.Exists(dir)) return 0;
-            var have = new System.Collections.Generic.HashSet<string>();
-            for (int i = 0; i < _all.Count; i++)
-                if (_all[i] != null && !string.IsNullOrEmpty(_all[i].AssemblyPath))
-                    have.Add(_all[i].AssemblyPath.ToLowerInvariant());
-
-            int added = 0;
-            string[] files;
-            try { files = System.IO.Directory.GetFiles(dir, "*.dll"); }
-            catch { return 0; }
-            for (int i = 0; i < files.Length; i++)
-            {
-                string path = files[i];
-                if (have.Contains(path.ToLowerInvariant())) continue;
-                try
-                {
-                    string before = Log_Count;
-                    int got = LoadOne(path, host);
-                    if (got > 0) { added += got; Log.Info("[plugin] 热加载 " + System.IO.Path.GetFileName(path) + "：" + got + " 个"); }
-                }
-                catch (Exception ex) { Log.Warn("[plugin] 热加载失败 " + System.IO.Path.GetFileName(path) + "：" + ex.Message); }
-            }
-            if (added > 0) Log.Info("[plugin] 热加载完成，新增 " + added + " 个插件");
-            return added;
-        }
-
-        private static string Log_Count { get { return ""; } }
-
-        /// <summary>加载单个 dll，返回成功实例数。</summary>
-        private static int LoadOne(string path, IPluginHost host)
-        {
-            System.Reflection.Assembly asm;
-            try { asm = System.Reflection.Assembly.LoadFrom(path); }
-            catch { return 0; }
-            Type[] types;
-            try { types = asm.GetTypes(); } catch { return 0; }
-            int ok = 0;
-            for (int t = 0; t < types.Length; t++)
-            {
-                Type ty = types[t];
-                if (ty == null || !ty.IsClass || ty.IsAbstract) continue;
-                if (!typeof(MVPluginBase).IsAssignableFrom(ty)) continue;
-                var e = new PluginEntry();
-                e.AssemblyPath = path;
-                object[] attrs = ty.GetCustomAttributes(typeof(MVPluginAttribute), false);
-                e.Meta = (attrs.Length > 0) ? (MVPluginAttribute)attrs[0] : null;
-                e.Enabled = !(e.Meta != null && _disabled.Contains(e.Meta.Id));
-                try
-                {
-                    e.Instance = (MVPluginBase)Activator.CreateInstance(ty);
-                    e.Instance.Load(host);
-                    e.Ok = true;
-                    ok++;
-                }
-                catch (Exception ex) { e.Error = ex.Message; }
-                _all.Add(e);
-            }
-            return ok;
         }
 
         /// <summary>收集所有插件提供的可视化模式（id / 名称 / 提示 / 所属插件）。</summary>
@@ -638,16 +595,27 @@ namespace MVPlayerNative.Core
             }
         }
 
-        /// <summary>调用所有插件的 Tick。</summary>
-        public static void TickAll(double dt)
+        /// <summary>把可视化画布内的鼠标事件转交给负责该模式的插件，带异常隔离。</summary>
+        public static bool VizMouse(string id, int kind, int x, int y, int delta)
         {
-            for (int i = 0; i < _all.Count; i++)
+            if (string.IsNullOrEmpty(id) || id == "classic") return false;
+            var inst = FindByViz(id);
+            if (inst == null) return false;
+            try
             {
-                var e = _all[i];
-                if (!e.Ok || e.Instance == null || !e.Enabled) continue;
-                try { e.Instance.Tick(dt); }
-                catch (Exception ex) { Log.Warn("[plugin] " + e.Id + " Tick 异常：" + ex.Message); }
+                switch (kind)
+                {
+                    case 0: return inst.VizMouseDown(id, x, y);
+                    case 1: return inst.VizMouseMove(id, x, y);
+                    case 2: return inst.VizMouseUp(id, x, y);
+                    case 3: return inst.VizMouseWheel(id, x, y, delta);
+                }
             }
+            catch (Exception ex)
+            {
+                Log.Warn("[plugin] 可视化 " + id + " 交互异常：" + ex.Message);
+            }
+            return false;
         }
 
         /// <summary>有没有插件实现了叠加层（每帧查一次列表太浪费，缓存起来）。</summary>
@@ -677,52 +645,7 @@ namespace MVPlayerNative.Core
             }
         }
 
-        /// <summary>卸载全部插件。</summary>
-        public static void UnloadAll()
-        {
-            for (int i = 0; i < _all.Count; i++)
-            {
-                try { if (_all[i].Instance != null) _all[i].Instance.Unload(); }
-                catch { }
-            }
-            _all.Clear();
-        }
-
         // ---------------- 插件管理页要用的几个方法 ----------------
-
-        /// <summary>
-        /// 注册一个「内置插件」：代码就在主程序里，但走和外部插件完全一样的通道。
-        /// 这样四个内置平台也是插件（只是不发 dll），架构上不存在「非插件的功能」。
-        /// </summary>
-        public static PluginEntry AddBuiltin(MVPluginBase inst, string asmPath, IPluginHost host)
-        {
-            if (inst == null) return null;
-            var e = new PluginEntry();
-            e.AssemblyPath = asmPath == null ? "(内置)" : asmPath;
-            object[] attrs = inst.GetType().GetCustomAttributes(typeof(MVPluginAttribute), false);
-            if (attrs != null && attrs.Length > 0) e.Meta = (MVPluginAttribute)attrs[0];
-            try
-            {
-                if (e.Meta != null)
-                {
-                    string data = System.IO.Path.Combine(RootDir, "data", e.Meta.Id);
-                    try { if (!System.IO.Directory.Exists(data)) System.IO.Directory.CreateDirectory(data); }
-                    catch { }
-                }
-                string dataDir = e.Meta == null ? RootDir : System.IO.Path.Combine(RootDir, "data", e.Meta.Id);
-                inst.Load(new HostProxy(host, dataDir));
-                e.Instance = inst;
-                e.Ok = true;
-                _all.Add(e);
-                Log.Info("[plugin] 内置插件已注册：" + (e.Meta == null ? inst.GetType().Name : e.Meta.Id));
-            }
-            catch (Exception ex)
-            {
-                e.Error = ex.Message;
-                Log.Warn("[plugin] 内置插件注册失败：" + ex.Message);
-            }
-            return e;
-        }
 
         /// <summary>列出插件目录里所有 dll（不管加载成功没）。</summary>
         public static List<string> ScanFiles()
@@ -790,23 +713,6 @@ namespace MVPlayerNative.Core
             }
         }
 
-        /// <summary>删除一个尚未加载的 dll 文件（管理页列出磁盘文件时用）。</summary>
-        public static bool RemoveFile(string dllPath)
-        {
-            if (string.IsNullOrEmpty(dllPath) || !System.IO.File.Exists(dllPath)) return false;
-            try
-            {
-                System.IO.File.Delete(dllPath);
-                Log.Info("[plugin] 已删除文件 " + dllPath);
-                return true;
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("[plugin] 删除文件失败：" + ex.Message);
-                return false;
-            }
-        }
-
         // ---------------- 命令 / 快捷键 ----------------
 
         /// <summary>收集所有插件命令（插件页展示用）。</summary>
@@ -847,19 +753,6 @@ namespace MVPlayerNative.Core
                 try { list[i].Handler.Execute(list[i].Id); }
                 catch (Exception ex) { Log.Warn("[plugin] 命令 " + list[i].Id + " 执行失败：" + ex.Message); }
                 return true;
-            }
-            return false;
-        }
-
-        /// <summary>执行一个命令（插件页点击用）。</summary>
-        public static bool RunCommand(string id)
-        {
-            var list = CollectCommands();
-            for (int i = 0; i < list.Count; i++)
-            {
-                if (list[i].Id != id) continue;
-                try { list[i].Handler.Execute(id); return true; }
-                catch (Exception ex) { Log.Warn("[plugin] 命令 " + id + " 执行失败：" + ex.Message); return false; }
             }
             return false;
         }

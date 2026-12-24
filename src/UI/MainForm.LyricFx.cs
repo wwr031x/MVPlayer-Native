@@ -1,15 +1,14 @@
-﻿// 歌词排版 + 取词管线。
-// 只保留杂志式左对齐一套排版（对应 PresetIds 的 classic/cover/bars 三种预设）；
-// 另有跨平台映射（QQ/酷狗/汽水 → 网易云）、重试、三档空状态与补绘防覆盖。
+// 歌词排版 + 零等待取词入口（网络取词、跨平台兜底与持久缓存在 Platforms/LyricService.cs）。
+// 只保留杂志式左对齐一套排版（对应 PresetIds 的 classic/cover/bars 三种预设）；另含三档空状态与补绘防覆盖。
 using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Drawing.Text;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using MVPlayerNative.Core;
+using MVPlayerNative.Platforms;
+using MVPlayerNative.Player;
 
 namespace MVPlayerNative.UI
 {
@@ -47,230 +46,137 @@ namespace MVPlayerNative.UI
         private string _lyricEmptyHint = "";
 
         /// <summary>
-        /// 6.2 跨平台映射：QQ / 酷狗 / 汽水没有歌词接口，拿歌名去网易云搜一遍，命中就映射成 ne 的同一首歌。
-        /// 搜两次——先「歌名」，再「歌名 歌手」（歌手取第一个），命中即停。
+        /// 把一份歌词文本同步应用到界面与可视化插件：解析、定位当前行、滚动到位、立即重绘。
+        /// 命中持久缓存/预取歌词时在 StartPlay 的第一个 await 之前调用，用户看到歌词的等待为 0。
         /// </summary>
-        /// <returns>映射到的网易云歌曲；没命中返回 null（调用方回退原平台取词）。</returns>
-        private async Task<Song> MapLyricToNetEase(Song s, CancellationToken ct)
+        private bool ApplyLyricTextNow(Song s, string text, double pos, string origin, int elapsedMs)
         {
-            if (s == null || string.IsNullOrWhiteSpace(s.Name) || Agg == null) return null;
-            string title = s.Name.Trim();
-            string artist = FirstArtistOf(s);
-            string wantT = LrcNorm(title);
-            string wantA = LrcNorm(artist);
-            if (wantT.Length == 0) return null;
-
-            var queries = new List<string>();
-            queries.Add(title);
-            if (wantA.Length > 0 && wantA != wantT) queries.Add(title + " " + artist);
-
-            for (int i = 0; i < queries.Count; i++)
-            {
-                if (ct.IsCancellationRequested) return null;
-                string q = queries[i];
-                List<Song> got = null;
-                try
-                {
-                    got = await Agg.SearchAsync(Src.NetEase, q, 20, ct);
-                }
-                catch (OperationCanceledException) { return null; }
-                catch (Exception ex)
-                {
-                    Log.Warn("[lyric] 跨平台映射搜索失败 q=" + q + "：" + ex.Message);
-                    continue;
-                }
-
-                Song hit = PickMappedSong(got, wantT, wantA);
-                Log.Info("[lyric] 跨平台映射 q=" + q + " n=" + (got == null ? 0 : got.Count) +
-                         " hit=" + (hit == null ? "-" : ((hit.Name ?? "") + " / " + (hit.ArtistText ?? ""))));
-                if (hit != null) return hit;
-            }
-            return null;
-        }
-
-        /// <summary>从网易云搜索结果里挑最像原曲的一首：先「歌名 + 歌手」严格匹配，不过再只按歌名兜底。</summary>
-        private static Song PickMappedSong(List<Song> list, string wantT, string wantA)
-        {
-            if (list == null || list.Count == 0) return null;
-
-            // 严格：歌名双向 includes，歌手（任一侧为空就放行，否则也双向 includes）
-            for (int i = 0; i < list.Count; i++)
-            {
-                var c = list[i];
-                if (c == null) continue;
-                string st = LrcNorm(c.Name);
-                if (st.Length == 0) continue;
-                if (st.IndexOf(wantT, StringComparison.Ordinal) < 0 && wantT.IndexOf(st, StringComparison.Ordinal) < 0) continue;
-                string sa = ArtistNorm(c);
-                if (wantA.Length == 0 || sa.Length == 0 ||
-                    sa.IndexOf(wantA, StringComparison.Ordinal) >= 0 || wantA.IndexOf(sa, StringComparison.Ordinal) >= 0)
-                    return c;
-            }
-
-            // 兜底 1：歌名完全相等（比 includes 稳，免得搜「晴天」把「晴天娃娃」当命中）
-            for (int i = 0; i < list.Count; i++)
-            {
-                var c = list[i];
-                if (c != null && LrcNorm(c.Name) == wantT) return c;
-            }
-            // 兜底 2：歌名双向 includes
-            for (int i = 0; i < list.Count; i++)
-            {
-                var c = list[i];
-                if (c == null) continue;
-                string st = LrcNorm(c.Name);
-                if (st.Length > 0 && (st.IndexOf(wantT, StringComparison.Ordinal) >= 0 || wantT.IndexOf(st, StringComparison.Ordinal) >= 0)) return c;
-            }
-            return null;
-        }
-
-        /// <summary>对齐 Electron 的 norm()：小写 + 去掉空白 / 括号 / 连字符 / 点 / 间隔号。</summary>
-        private static string LrcNorm(string s)
-        {
-            if (string.IsNullOrEmpty(s)) return "";
-            var sb = new StringBuilder(s.Length);
-            for (int i = 0; i < s.Length; i++)
-            {
-                char c = char.ToLowerInvariant(s[i]);
-                if (char.IsWhiteSpace(c)) continue;
-                if ("-_.·・()（）[]【】".IndexOf(c) >= 0) continue;
-                sb.Append(c);
-            }
-            return sb.ToString();
-        }
-
-        private static string FirstArtistOf(Song s)
-        {
-            if (s == null || s.Artists == null) return "";
-            for (int i = 0; i < s.Artists.Count; i++)
-            {
-                string a = s.Artists[i];
-                if (!string.IsNullOrWhiteSpace(a)) return a.Trim();
-            }
-            return "";
-        }
-
-        /// <summary>歌手名归一化；「未知歌手」这种占位不算歌手。</summary>
-        private static string ArtistNorm(Song s)
-        {
-            if (s == null) return "";
-            string t = s.ArtistText ?? "";
-            if (t == "未知歌手") t = "";
-            return LrcNorm(t);
-        }
-
-        /// <summary>
-        /// 一站式取词：跨平台映射 → 3 次重试（0 / 1200 / 2400ms）→ 解析 → 写 LyricLines 或三档空状态。
-        /// 主壳 StartPlay 里把 `LoadLyric(s, ct);` 换成 `LoadLyricSmart(s, ct);` 即可（旧 LoadLyric 可弃用）。
-        /// 注意本工程编译用的是 C# 5，不能写 `_ =` 丢弃 Task，裸调用即可（只会有 CS4014 警告）。
-        /// </summary>
-        private async Task LoadLyricSmart(Song s, CancellationToken ct)
-        {
-            if (s == null) return;
-            int mySeq = ++_lyricSeq;
-            _lyricEmptyHint = "";
-            LyricStatus = "正在加载歌词…";
-
-            // 6.2 映射：非网易云先去找 ne 的同一首歌
-            Song target = s;
-            try
-            {
-                if (s.Source != Src.NetEase)
-                {
-                    var mapped = await MapLyricToNetEase(s, ct);
-                    if (mapped != null)
-                    {
-                        target = mapped;
-                        Log.Info("[lyric] 跨平台映射成功，改用网易云取词：" + s.Source + " " + s.Name + " → " + mapped.Name);
-                    }
-                    else Log.Info("[lyric] 跨平台映射未命中，回退原平台取词：" + s.Source + " " + s.Name);
-                }
-            }
-            catch (Exception ex) { Log.Warn("[lyric] 跨平台映射异常：" + ex.Message); }
-            if (mySeq != _lyricSeq || ct.IsCancellationRequested) return;
-
-            // 映射到的那首歌可能自带歌词缓存，直接用
-            string text = null;
-            if (target != s && !string.IsNullOrEmpty(target.LyricText)) text = target.LyricText;
-
-            int[] delays = new int[] { 0, 1200, 2400 };
-            string lastErr = "";
-            bool sawEmpty = false;
-            for (int attempt = 0; attempt < delays.Length && string.IsNullOrEmpty(text); attempt++)
-            {
-                if (mySeq != _lyricSeq || ct.IsCancellationRequested) return;
-                if (delays[attempt] > 0)
-                {
-                    try { await Task.Delay(delays[attempt], ct); }
-                    catch (OperationCanceledException) { return; }
-                    if (mySeq != _lyricSeq || ct.IsCancellationRequested) return;
-                }
-                try
-                {
-                    var plat = Agg == null ? null : Agg.Get(target.Source);
-                    if (plat == null) { lastErr = "没有对应平台"; break; }
-                    text = await plat.GetLyricAsync(target, ct);
-                    if (string.IsNullOrEmpty(text))
-                    {
-                        sawEmpty = true;
-                        text = null;
-                        Log.Warn("[lyric] 第 " + (attempt + 1) + " 次取词为空（" + target.Source + "）" +
-                                 (attempt + 1 < delays.Length ? "，" + (delays[attempt + 1] / 1000) + "s 后重试" : "，放弃"));
-                    }
-                }
-                catch (OperationCanceledException) { return; }
-                catch (Exception ex)
-                {
-                    lastErr = ex.Message;
-                    text = null;
-                    Log.Warn("[lyric] 第 " + (attempt + 1) + " 次取词失败（" + ex.Message + "）" +
-                             (attempt + 1 < delays.Length ? "，" + (delays[attempt + 1] / 1000) + "s 后重试" : "，放弃"));
-                }
-            }
-
-            // 序号 / 取消 / 换歌：任何一条成立就整份丢弃，绝不把旧歌的歌词写进来
-            if (mySeq != _lyricSeq || ct.IsCancellationRequested) return;
-            if (Now != s) return;
-
-            // 回填到当前播放歌曲，供可视化插件经 Host.NowPlaying.LyricText 读取。
-            // 插件不直接走取词/平台接口；这里只缓存最终用于展示的 LRC 原文，不影响重试与解析。
-            try { s.LyricText = text ?? ""; } catch { }
-
+            if (string.IsNullOrEmpty(text)) return false;
+            try { if (s != null) s.LyricText = text; } catch { }
             double dur = 0;
-            try { if (Engine != null) dur = Engine.DurationSec; } catch { dur = 0; }
-            if (dur <= 0 && s.DurationMs > 0) dur = s.DurationMs / 1000.0;
-
+            // 优先用歌曲元数据时长：切歌瞬间 Engine.DurationSec 可能还是上一首的时长。
+            if (s != null && s.DurationMs > 0) dur = s.DurationMs / 1000.0;
+            else
+            {
+                try { if (Engine != null) dur = Engine.DurationSec; } catch { dur = 0; }
+            }
             bool creditOnly, instrumental;
             var lines = Lrc.Parse(text, dur, out creditOnly, out instrumental);
-
-            if (mySeq != _lyricSeq) return;
-
             LyricLines.Clear();
             LyricIndex = -1;
             LyricScroll = 0;
             LyricTarget = 0;
-
             if (lines.Count > 0)
             {
                 LyricLines.AddRange(lines);
                 LyricLines[LyricLines.Count - 1].Dur = 8;
                 LyricStatus = "";
                 _lyricEmptyHint = "";
+                int idx = Lrc.ActiveIndex(LyricLines, pos < 0 ? 0 : pos);
+                LyricIndex = idx;
+                LyricScroll = idx;
+                LyricTarget = idx;
+                Log.Info("[lyric] 零等待·" + origin + " " + (s == null ? "" : s.Name) + " · " + lines.Count + " 行 · " + elapsedMs + "ms");
+                try { Invalidate(); } catch { }
+                return true;
+            }
+            string hint = (creditOnly || instrumental || Lrc.IsInstrumentalNote(text)) ? "纯音乐，请欣赏" : "暂无歌词";
+            LyricStatus = hint;
+            _lyricEmptyHint = hint;
+            Log.Info("[lyric] 已处理·" + origin + " " + (s == null ? "" : s.Name) + " · " + hint + " · " + elapsedMs + "ms");
+            try { Invalidate(); } catch { }
+            return true;
+        }
+
+        private static async Task WaitTaskOrCancel(Task task, CancellationToken ct)
+        {
+            if (task == null) return;
+            if (task.IsCompleted) { await task; return; }
+            if (!ct.CanBeCanceled) { await task; return; }
+            Task cancel = Task.Delay(Timeout.Infinite, ct);
+            Task done = await Task.WhenAny(task, cancel);
+            if (done != task && ct.IsCancellationRequested) throw new OperationCanceledException(ct);
+            await task;
+        }
+
+        private void FinishNoLyric(Song s, int mySeq, string hint, int totalMs)
+        {
+            try { if (s != null) s.LyricText = ""; } catch { }
+            string h = string.IsNullOrEmpty(hint) ? "暂无歌词" : hint;
+            LyricLines.Clear();
+            LyricIndex = -1;
+            LyricScroll = 0;
+            LyricTarget = 0;
+            LyricStatus = h;
+            Log.Info("[lyric] 无词 " + (s == null ? "" : s.Name) + " · " + h + " · 总耗时 " + totalMs + "ms");
+            ApplyLyricEmpty(s, mySeq, h);
+            RepaintLyricEmptyLater(s, mySeq, h, 120);
+            RepaintLyricEmptyLater(s, mySeq, h, 900);
+        }
+
+        /// <summary>
+        /// 零等待取词入口：预取内存 → 歌曲内存 → LyricStore 持久缓存 → 共享取词中枢。
+        /// 只有「从未取过且后台也没预热到」的全新歌曲才会走到网络等待；正常切歌/重启全部 0ms 命中。
+        /// </summary>
+        private async Task LoadLyricSmart(Song s, CancellationToken ct, PrefetchEntry prefetched = null)
+        {
+            if (s == null) return;
+            int mySeq = ++_lyricSeq;
+            _lyricEmptyHint = "";
+            LyricStatus = "正在加载歌词…";
+            int startedTick = Environment.TickCount;
+
+            if (prefetched != null && prefetched.HasLyric)
+            {
+                if (mySeq != _lyricSeq || ct.IsCancellationRequested || Now != s) return;
+                ApplyLyricTextNow(s, prefetched.Lyric, PositionSec, "预取内存", 0);
+                return;
+            }
+            if (!string.IsNullOrEmpty(s.LyricText))
+            {
+                if (mySeq != _lyricSeq || ct.IsCancellationRequested || Now != s) return;
+                ApplyLyricTextNow(s, s.LyricText, PositionSec, "歌曲内存", 0);
+                return;
+            }
+            string cached;
+            if (LyricStore.TryGet(s.Key, out cached) && !string.IsNullOrEmpty(cached))
+            {
+                if (mySeq != _lyricSeq || ct.IsCancellationRequested || Now != s) return;
+                ApplyLyricTextNow(s, cached, PositionSec, "持久缓存", 0);
                 return;
             }
 
-            // 6.6 空状态第三档的分流在绘制层按「有没有歌名」再做，这里只定提示词
-            string hint;
-            if (creditOnly || instrumental || Lrc.IsInstrumentalNote(text)) hint = "纯音乐，请欣赏";
-            else if (string.IsNullOrEmpty(text)) hint = (sawEmpty || lastErr.Length == 0) ? "暂无歌词" : "歌词加载失败";
-            else hint = "暂无歌词";
+            LyricResult res = null;
+            try
+            {
+                Task<LyricResult> task = LyricHub.FetchAsync(Agg, s);
+                if (task.IsCompleted)
+                {
+                    res = task.IsFaulted || task.IsCanceled ? null : task.Result;
+                }
+                else
+                {
+                    await WaitTaskOrCancel(task, ct);
+                    if (mySeq != _lyricSeq || ct.IsCancellationRequested || Now != s) return;
+                    res = task.IsFaulted || task.IsCanceled ? null : task.Result;
+                }
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception ex) { Log.Warn("[lyric] 取词异常：" + ex.Message); }
 
-            LyricStatus = hint;
-            ApplyLyricEmpty(s, mySeq, hint);
-            // 补绘两次（120ms / 900ms），对齐 Electron：有的平台页会把歌词区晚一步清空
-            RepaintLyricEmptyLater(s, mySeq, hint, 120);
-            RepaintLyricEmptyLater(s, mySeq, hint, 900);
+            if (mySeq != _lyricSeq || ct.IsCancellationRequested || Now != s) return;
+            int totalMs = Environment.TickCount - startedTick;
+            string text = res == null ? "" : (res.Text ?? "");
+            if (text.Length > 0)
+            {
+                string origin = res.FromCache ? "持久缓存"
+                    : (string.IsNullOrEmpty(res.SourcePlatform) ? "共享取词" : "共享取词[" + res.SourcePlatform + "]");
+                ApplyLyricTextNow(s, text, PositionSec, origin, res.FromCache ? 0 : totalMs);
+                return;
+            }
+            FinishNoLyric(s, mySeq, res != null && !string.IsNullOrEmpty(res.Error) ? "歌词加载失败" : "暂无歌词", totalMs);
         }
+
 
         /// <summary>
         /// 空状态补绘。两道闸都要过：序号必须还是当前这一次加载，且当前必须确实没有歌词；

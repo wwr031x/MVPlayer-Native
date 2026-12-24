@@ -39,7 +39,8 @@ namespace MVPlayerNative.Player
         private const int MaxStats = 400;
         private const int MaxRecent = 60;
         private const int RecentCooldown = 12;   // 最近 12 首不优先重复
-        private const double HalfLifeDays = 2.0;  // 偏好时间衰减半衰期
+        private const double HalfLifeDays = 21.0;       // 长期偏好半衰期（2 天太短，几天不听画像就归零）
+        private const double ShortHalfLifeDays = 3.0;    // 近期偏好附加权重
 
         private static readonly object _gate = new object();
         private static readonly Random _rng = new Random();
@@ -162,22 +163,26 @@ namespace MVPlayerNative.Player
         // ------------------------------------------------------------ 推荐
 
         /// <summary>
-        /// 按偏好对候选（收藏 + 队列 + 历史 + 外部补充池，如每日推荐）排序，返回前 count 首。
-        /// 不做可播性过滤（由 UI 层用 LikelyPlayable 决定），也不硬排除当前歌。
+        /// 按口味画像对候选排序，返回前 count 首。
+        /// 候选只来自收藏 / 外部补充池（每日推荐、按喜欢歌手搜到的歌）/ 历史；
+        /// 当前队列只参与口味画像，不再作为候选 —— 否则队列里的歌会把推荐位占满，
+        /// UI 再按「已在队列」过滤后一首新歌都补不进来（无限模式失效的根因）。
+        /// exclude 里的歌（已在队列/当前/最近）直接跳过，不浪费推荐名额。
         /// </summary>
         public static List<Song> Recommend(int count, Song current,
-            List<Song> queue, List<Song> favorites, List<Song> extra = null)
+            List<Song> queue, List<Song> favorites, List<Song> extra = null,
+            HashSet<string> exclude = null)
         {
             EnsureLoaded();
             if (count <= 0) count = 1;
 
             var candidates = new Dictionary<string, Song>();
             var favKeys = new HashSet<string>();
+            var seenSoft = new HashSet<string>();
 
-            AddCandidates(candidates, favorites, favKeys);
-            AddCandidates(candidates, queue, null);
-            // 外部补充池（每日推荐等）：收藏/历史很少时也有足够新歌可无限续
-            AddCandidates(candidates, extra, null);
+            AddCandidates(candidates, favorites, favKeys, exclude, seenSoft);
+            // 外部补充池（每日推荐 / 按偏好歌手发现的歌）：保证有足够新歌可无限续
+            AddCandidates(candidates, extra, null, exclude, seenSoft);
 
             // 历史里的歌只在候选缺失时补入（队列/收藏里的完整 Song 信息更全）
             lock (_gate)
@@ -185,7 +190,11 @@ namespace MVPlayerNative.Player
                 foreach (var st in _stats)
                 {
                     if (string.IsNullOrEmpty(st.Key) || candidates.ContainsKey(st.Key)) continue;
-                    candidates[st.Key] = FromStat(st);
+                    if (exclude != null && exclude.Contains(st.Key)) continue;
+                    Song hs = FromStat(st);
+                    string soft = SongSoftKey(hs);
+                    if (soft.Length > 0 && !seenSoft.Add(soft)) continue;
+                    candidates[st.Key] = hs;
                 }
             }
 
@@ -195,15 +204,43 @@ namespace MVPlayerNative.Player
             var artistW = new Dictionary<string, double>();
             var albumW = new Dictionary<string, double>();
             var textSeeds = new HashSet<string>();
+            var statScore = new Dictionary<string, double>();
 
             if (favorites != null)
             {
                 foreach (var f in favorites)
                 {
                     if (f == null) continue;
-                    AddWeight(artistW, f.Artists, 3.0);
-                    AddAlbum(albumW, f.Album, 2.0);
+                    AddWeight(artistW, f.Artists, 5.0);
+                    AddAlbum(albumW, f.Album, 2.5);
                     AddTextSeed(textSeeds, f);
+                }
+            }
+
+            // 当前队列是用户主动收集/打开的歌单，反映口味；只计入画像，不计入候选。
+            // 同一歌手最多计 8 首，避免一张大歌单里刷屏的歌手把其它偏好全压掉。
+            if (queue != null)
+            {
+                var queueArtistCount = new Dictionary<string, int>();
+                foreach (var q in queue)
+                {
+                    if (q == null) continue;
+                    if (q.Artists != null)
+                    {
+                        int used = 0;
+                        foreach (var a in q.Artists)
+                        {
+                            string k = Norm(a);
+                            if (k.Length == 0) continue;
+                            int c;
+                            queueArtistCount.TryGetValue(k, out c);
+                            if (c >= 8) continue;
+                            queueArtistCount[k] = c + 1;
+                            AddWeightOne(artistW, k, 0.35);
+                            if (++used >= 2) break;
+                        }
+                    }
+                    AddAlbum(albumW, q.Album, 0.12);
                 }
             }
 
@@ -214,16 +251,26 @@ namespace MVPlayerNative.Player
                 {
                     double ageDays = (now - st.LastAt) / 86400.0;
                     if (ageDays < 0) ageDays = 0;
-                    double decay = Math.Pow(0.5, ageDays / HalfLifeDays);
+                    double longDecay = Math.Pow(0.5, ageDays / HalfLifeDays);
+                    double shortDecay = Math.Pow(0.5, ageDays / ShortHalfLifeDays);
 
-                    double completion = st.Plays > 0 ? (double)st.Completed / st.Plays : 0.5;
-                    double raw = decay * (0.6 * st.Plays + 1.3 * st.Completed - 1.6 * st.Skips);
+                    // 完播次数可能大于播放次数（重复播放/重播），必须夹紧比例，
+                    // 否则一首单次播放却完播 9 次的歌会把权重放大到几十倍。
+                    double compRate = st.Plays > 0 ? (double)st.Completed / st.Plays : 0.5;
+                    if (compRate > 1.5) compRate = 1.5;
+                    if (compRate < 0) compRate = 0;
+                    int plays = Math.Min(st.Plays, 15);
+                    int completed = Math.Min(st.Completed, 20);
+                    int skips = Math.Min(st.Skips, 10);
+                    double raw = 0.45 * plays + 0.65 * completed * (0.5 + 0.5 * compRate) - 0.8 * skips;
                     if (raw < 0) raw = 0;
-                    double aw = raw * 0.9;
-                    double lw = raw * 0.6;
+                    double w = raw * (longDecay * 0.7 + shortDecay * 0.45);
 
-                    AddWeightOne(artistW, Norm(st.Artist), aw);
+                    double aw = w * 0.8;
+                    double lw = w * 0.45;
+                    AddWeightOne(artistW, st.Artist, aw);
                     AddAlbum(albumW, st.Album, lw);
+                    if (!statScore.ContainsKey(st.Key)) statScore[st.Key] = Math.Min(12.0, raw);
 
                     // 高偏好（完播过或反复播放）的歌名/专辑作为文本相似种子
                     if (st.Completed > 0 || st.Plays >= 2)
@@ -232,6 +279,10 @@ namespace MVPlayerNative.Player
                     }
                 }
             }
+
+            // 画像权重归一化：最高歌手 12 分、最高专辑 8 分，避免个别老歌把其它信号淹没
+            NormalizeWeights(artistW, 12.0);
+            NormalizeWeights(albumW, 8.0);
 
             // 最近冷却集合
             var recentSet = new HashSet<string>();
@@ -251,7 +302,7 @@ namespace MVPlayerNative.Player
                 Song s = kv.Value;
                 double score = 0;
 
-                if (favKeys.Contains(s.Key)) score += 6.0;
+                if (favKeys.Contains(s.Key)) score += 7.0;
 
                 double bestArtist = 0;
                 if (s.Artists != null)
@@ -270,15 +321,18 @@ namespace MVPlayerNative.Player
                     double w;
                     if (albumW.TryGetValue(Norm(s.Album), out w)) bestAlbum = w;
                 }
-                score += bestAlbum;
+                score += bestAlbum * 0.8;
 
-                score += TextSimilarity(s, textSeeds) * 2.0;
+                score += TextSimilarity(s, textSeeds) * 1.8;
 
-                // 最近播过的降权，避免连着重复；候选太少时减半，保证有歌可推
+                double sb;
+                if (statScore.TryGetValue(s.Key, out sb)) score += Math.Min(8.0, sb * 0.9);
+
+                // 最近播过的降权，避免连着重复；候选太少时减轻，保证有歌可推
                 if (recentSet.Contains(s.Key))
-                    score -= smallPool ? 4.0 : 9.0;
+                    score -= smallPool ? 3.5 : 10.0;
 
-                // 多样性：候选充足时，和上一首同歌手轻微降权
+                // 多样性：和上一首同歌手轻微降权
                 if (!string.IsNullOrEmpty(curArtist) && candidates.Count > 8 && s.Artists != null)
                 {
                     foreach (var a in s.Artists)
@@ -287,8 +341,8 @@ namespace MVPlayerNative.Player
                     }
                 }
 
-                // 随机探索，避免每次排序完全一致
-                score += _rng.NextDouble() * 1.2;
+                // 少量随机探索，避免每次排序完全一致
+                score += _rng.NextDouble() * 0.8;
 
                 scored.Add(new KeyValuePair<Song, double>(s, score));
             }
@@ -298,23 +352,182 @@ namespace MVPlayerNative.Player
                 return y.Value.CompareTo(x.Value);
             });
 
+            // 两轮选歌：第一轮同一歌手最多 2 首 + 同专辑最多 3 首，保证口味匹配又不至于整批同一个人；
+            // 候选不够时第二轮放开限制补齐。
             var result = new List<Song>();
-            for (int i = 0; i < scored.Count && result.Count < count; i++)
-                result.Add(scored[i].Key);
+            var picked = new HashSet<string>();
+            var artistCount = new Dictionary<string, int>();
+            var albumCount = new Dictionary<string, int>();
+            for (int pass = 0; pass < 2 && result.Count < count; pass++)
+            {
+                for (int i = 0; i < scored.Count && result.Count < count; i++)
+                {
+                    Song s = scored[i].Key;
+                    if (s == null || string.IsNullOrEmpty(s.Key) || !picked.Add(s.Key)) continue;
+                    string aKey = s.Artists != null && s.Artists.Count > 0 ? Norm(s.Artists[0]) : "";
+                    string alKey = Norm(s.Album);
+                    if (pass == 0)
+                    {
+                        int ac = 0, alc = 0;
+                        if (aKey.Length > 0) artistCount.TryGetValue(aKey, out ac);
+                        if (alKey.Length > 0) albumCount.TryGetValue(alKey, out alc);
+                        if (aKey.Length > 0 && ac >= 2) { picked.Remove(s.Key); continue; }
+                        if (alKey.Length > 0 && alc >= 3) { picked.Remove(s.Key); continue; }
+                    }
+                    result.Add(s);
+                    if (aKey.Length > 0)
+                    {
+                        int ac;
+                        artistCount.TryGetValue(aKey, out ac);
+                        artistCount[aKey] = ac + 1;
+                    }
+                    if (alKey.Length > 0)
+                    {
+                        int alc;
+                        albumCount.TryGetValue(alKey, out alc);
+                        albumCount[alKey] = alc + 1;
+                    }
+                }
+            }
             return result;
         }
 
         // ------------------------------------------------------------ 内部：候选/画像
 
-        private static void AddCandidates(Dictionary<string, Song> dict, List<Song> list, HashSet<string> favKeys)
+        /// <summary>按当前口味给出最值得检索的歌手名（收藏 + 队列 + 播放历史），供无限模式扩充候选池。</summary>
+        public static List<string> TopArtists(List<Song> favorites, List<Song> queue, int count)
+        {
+            EnsureLoaded();
+            if (count <= 0) count = 1;
+            var weights = new Dictionary<string, double>();
+            var display = new Dictionary<string, string>();
+
+            if (favorites != null)
+            {
+                foreach (var f in favorites)
+                {
+                    if (f == null || f.Artists == null) continue;
+                    foreach (var a in f.Artists)
+                    {
+                        string k = Norm(a);
+                        if (k.Length == 0) continue;
+                        if (!display.ContainsKey(k)) display[k] = a.Trim();
+                        AddWeightOne(weights, k, 5.0);
+                    }
+                }
+            }
+            if (queue != null)
+            {
+                var qCount = new Dictionary<string, int>();
+                foreach (var q in queue)
+                {
+                    if (q == null || q.Artists == null) continue;
+                    int used = 0;
+                    foreach (var a in q.Artists)
+                    {
+                        string k = Norm(a);
+                        if (k.Length == 0) continue;
+                        int c;
+                        qCount.TryGetValue(k, out c);
+                        if (c >= 8) continue;
+                        qCount[k] = c + 1;
+                        if (!display.ContainsKey(k)) display[k] = a.Trim();
+                        AddWeightOne(weights, k, 0.35);
+                        if (++used >= 2) break;
+                    }
+                }
+            }
+            lock (_gate)
+            {
+                long now = NowUnix();
+                foreach (var st in _stats)
+                {
+                    string k = Norm(st.Artist);
+                    if (k.Length == 0) continue;
+                    double ageDays = (now - st.LastAt) / 86400.0;
+                    if (ageDays < 0) ageDays = 0;
+                    double longDecay = Math.Pow(0.5, ageDays / HalfLifeDays);
+                    double shortDecay = Math.Pow(0.5, ageDays / ShortHalfLifeDays);
+                    double compRate = st.Plays > 0 ? (double)st.Completed / st.Plays : 0.5;
+                    if (compRate > 1.5) compRate = 1.5;
+                    if (compRate < 0) compRate = 0;
+                    int plays = Math.Min(st.Plays, 15);
+                    int completed = Math.Min(st.Completed, 20);
+                    int skips = Math.Min(st.Skips, 10);
+                    double raw = 0.45 * plays + 0.65 * completed * (0.5 + 0.5 * compRate) - 0.8 * skips;
+                    if (raw < 0) raw = 0;
+                    double w = raw * (longDecay * 0.7 + shortDecay * 0.45);
+                    if (w <= 0) continue;
+                    if (!display.ContainsKey(k)) display[k] = st.Artist.Trim();
+                    AddWeightOne(weights, k, w * 0.8);
+                }
+            }
+
+            var list = new List<KeyValuePair<string, double>>();
+            foreach (var kv in weights)
+                if (kv.Value > 0 && display.ContainsKey(kv.Key)) list.Add(kv);
+            list.Sort(delegate(KeyValuePair<string, double> x, KeyValuePair<string, double> y)
+            {
+                return y.Value.CompareTo(x.Value);
+            });
+            var result = new List<string>();
+            for (int i = 0; i < list.Count && result.Count < count; i++)
+                result.Add(display[list[i].Key]);
+            return result;
+        }
+
+        private static void NormalizeWeights(Dictionary<string, double> dict, double maxValue)
+        {
+            if (dict == null || dict.Count == 0) return;
+            double max = 0;
+            foreach (var kv in dict) if (kv.Value > max) max = kv.Value;
+            if (max <= maxValue || max <= 0) return;
+            double scale = maxValue / max;
+            var keys = new List<string>(dict.Keys);
+            foreach (var k in keys) dict[k] *= scale;
+        }
+
+        private static void AddCandidates(Dictionary<string, Song> dict, List<Song> list,
+            HashSet<string> favKeys, HashSet<string> exclude, HashSet<string> seenSoft)
         {
             if (list == null) return;
             foreach (var s in list)
             {
                 if (s == null || string.IsNullOrEmpty(s.Key)) continue;
-                if (!dict.ContainsKey(s.Key)) dict[s.Key] = s;
+                // 收藏签名在排除前记录：即使收藏已在队列里，也仍然是画像的正反馈
                 if (favKeys != null) favKeys.Add(s.Key);
+                if (exclude != null && exclude.Contains(s.Key)) continue;
+                if (dict.ContainsKey(s.Key)) continue;
+                string soft = SongSoftKey(s);
+                if (soft.Length > 0 && seenSoft != null && !seenSoft.Add(soft)) continue;
+                dict[s.Key] = s;
             }
+        }
+
+        /// <summary>跨平台同曲去重用的软键：规范化歌名 + 首位歌手。</summary>
+        public static string SongSoftKey(Song s)
+        {
+            if (s == null) return "";
+            string name = Norm(s.Name);
+            if (name.Length == 0) return "";
+            string artist = (s.Artists != null && s.Artists.Count > 0) ? Norm(s.Artists[0]) : "";
+            return name + "|" + artist;
+        }
+
+        /// <summary>候选歌曲的歌手里是否包含（或匹配）指定歌手名。</summary>
+        public static bool MatchesArtist(Song s, string artistName)
+        {
+            if (s == null || s.Artists == null) return false;
+            string want = Norm(artistName);
+            if (want.Length == 0) return false;
+            foreach (var a in s.Artists)
+            {
+                string got = Norm(a);
+                if (got.Length < 2) continue;
+                if (got.IndexOf(want, StringComparison.Ordinal) >= 0) return true;
+                if (want.IndexOf(got, StringComparison.Ordinal) >= 0) return true;
+            }
+            return false;
         }
 
         private static PlayStat FindOrCreateLocked(Song s)

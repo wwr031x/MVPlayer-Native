@@ -185,13 +185,7 @@ namespace MVPlayerNative.Player
         /// <summary>拉取 PCM 数据：buf 待填，frames 帧数（帧 = 一个采样点 × 全部声道）。</summary>
         public Action<byte[], int> NeedData;
 
-        /// <summary>播放到末尾时触发（由宿主在 NeedData 里检测到 EOF 后调用）。</summary>
-        public Action Ended;
-
-        /// <summary>解码器已经到末尾（由 NeedData 实现方置位）。</summary>
-        public void MarkEof() { _eof = true; }
-
-        /// <summary>EOF 后已经通知过宿主（避免重复触发 Ended）。</summary>
+        /// <summary>EOF 后已经通知过宿主。</summary>
         public void PlayedToEnd() { _eof = true; }
 
         /// <summary>seek 之后重新允许喂数据。</summary>

@@ -124,7 +124,7 @@ namespace MVPlayerNative.UI
             if (strength <= 0.01f) return;
             int w = Math.Max(4, area.Width / 4);
             int h = Math.Max(4, area.Height / 4);
-            long key = ((long)w << 20) | (long)h;
+            long key = ((long)w << 20) | (uint)h;
             Bitmap small;
             if (!_blurBuf.TryGetValue(key, out small) || small == null)
             {
@@ -328,12 +328,6 @@ namespace MVPlayerNative.UI
             n *= 1274126177;
             n ^= n >> 16;
             return ((n & 0xFFFF) / 65535f) * 2f - 1f;
-        }
-
-        /// <summary>简单确定性噪声（画面抖动、粒子漂移用）。返回值 0..1。</summary>
-        public static float Noise01(int seed)
-        {
-            return (Noise(seed) + 1f) * 0.5f;
         }
 
         /// <summary>浮点种子的噪声重载，方便用 i*7.31f 这种写法。</summary>

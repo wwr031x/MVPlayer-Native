@@ -36,7 +36,7 @@ public sealed class HelloPlugin : MVPluginBase
 
 | 接口 | 能力 | 关键成员 |
 |---|---|---|
-| `MVPluginBase.VizPaint` | **可视化模式** | `VizIds` / `VizNames` / `VizHints` / `VizPaint(id, g, w, h, frame)` |
+| `MVPluginBase.VizPaint` | **可视化模式** | `VizIds` / `VizNames` / `VizHints` / `VizPaint(id, g, w, h, frame)`；需要拖动/滚轮交互可重写 `VizMouseDown/Move/Up/Wheel(id, x, y[, delta])`，坐标是画布局部坐标 |
 | `IViewPlugin` | **自定义页面/UI** | `ViewIds` / `ViewNames` / `PaintView(id, g, area, frame)` / `OnViewClick(id, x, y, button)` |
 | `ISourcePlugin` | **新音乐平台/数据源** | `SourceId` / `SourceName` / `SourceColor` / `Search(kw, limit)` / `ResolveStreamUrl(song)` |
 | `IAuthPlugin` | **登录/鉴权** | `AuthId` / `IsLoggedIn` / `LoginUrl()` / `OnLoginResult(payload)` / `Logout()` |

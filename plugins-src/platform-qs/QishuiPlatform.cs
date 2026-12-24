@@ -9,18 +9,22 @@ using MVPlayerNative.Core;
 
 namespace MVPlayerNative.Platforms
 {
-    public sealed class QishuiPlatform : IPlatform, IDailySource, IQrLoginProvider, IQrPngProvider, MVPlayerNative.Platforms.ICookieVerifier
+    public sealed class QishuiPlatform : IPlatform, IDailySource, IQrLoginProvider, IQrPngProvider, IQrWebLoginUrlProvider, IQrSmsVerifyProvider, MVPlayerNative.Platforms.ICookieVerifier
     {
         private const string OpenBase = "https://open.douyin.com/api/luna/v1/platform";
         private const string TokenUrl = "https://open.qishui.com/api/luna/v1/platform/client/token/get/";
         private const string PcBase = "https://api.qishui.com/luna/pc";
+        private const string SeoUrl = "https://api.qishui.com/luna/h5/seo_track";
+        private const string SeoBetaUrl = "https://beta-luna.douyin.com/luna/h5/seo_track";
         private const string DzRef = "https://www.douyin.com/";
+        private const string QsRef = "https://www.qishui.com/";
 
         private static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         private static readonly Random Rnd = new Random();
 
         private readonly NetSession _open;
         private readonly NetSession _pc;
+        private readonly NetSession _seo;
         private readonly Settings _st;
         private readonly string _deviceId;
         private string _token;
@@ -29,9 +33,11 @@ namespace MVPlayerNative.Platforms
 
         public QishuiPlatform(Settings st)
         {
+            try { System.Net.ServicePointManager.SecurityProtocol |= (System.Net.SecurityProtocolType)3072; } catch { }
             _st = st;
             _open = new NetSession("qishui-open", DzRef, "LunaOpenSDK/1.0.10");
-            _pc = new NetSession("qishui-pc", "https://www.qishui.com/", "LunaPC/3.0.0(290101097)");
+            _pc = new NetSession("qishui-pc", QsRef, "LunaPC/3.0.0(290101097)");
+            _seo = new NetSession("qishui-seo", QsRef, NetSession.DesktopUa);
             _deviceId = LoadDeviceId();
         }
 
@@ -250,7 +256,10 @@ namespace MVPlayerNative.Platforms
             s.AlbumId = track.Str("related_info.album_link.id");
             s.PicUrl = CoverOf(track.At("display_info"));
             s.DurationMs = (int)baseInfo.Long("duration_ms");
-            s.Fee = track.Str("commerce_info.playable_condition") == "1 == 1" ? 0 : 1;
+            s.Fee = 0;
+            if (!track.At("commerce_info.playable_condition").IsNull &&
+                track.Str("commerce_info.playable_condition") != "1 == 1") s.Fee = 1;
+            if (track.Bool("label_info.only_vip_playable")) s.Fee = 1;
             s.MediaMid = "";
             return s;
         }
@@ -293,12 +302,197 @@ namespace MVPlayerNative.Platforms
         {
             if (song == null || string.IsNullOrEmpty(song.Id)) return false;
             if (!string.IsNullOrEmpty(song.StreamUrl)) return true;
+            EnsureCookie();
 
+            DateTime started = DateTime.UtcNow;
+
+            // 1) Web seo_track（当前可用主通道）：免费曲返回完整未加密 AAC，仅会员曲返回试听片段。
+            // 原车机 /media/mget/ 现在只回 track_entity、不再带 player_info，所以必须优先走这里。
+            try
+            {
+                J seo = await FetchSeoTrackAsync(song.Id, ct).ConfigureAwait(false);
+                if (seo != null && !seo.IsNull)
+                {
+                    var tp = seo.At("track_player");
+                    if (!tp.IsNull)
+                    {
+                        var vm = ParseVideoModel(tp.At("video_model"));
+                        double vidDur;
+                        string url = BestVideoUrl(vm, out vidDur);
+                        if (string.IsNullOrEmpty(url))
+                            url = await TryVodFromPlayerAsync(tp, ct).ConfigureAwait(false);
+                        if (!string.IsNullOrEmpty(url))
+                        {
+                            var track = seo.At("seo_track.track");
+                            bool preview = IsPreviewTrack(track, vidDur);
+                            ApplyPlayUrl(song, url, QsRef, preview ? "试听" : "standard", preview);
+                            Log.Info("汽水取地址成功（seo_track" + (preview ? " 试听" : " 完整") +
+                                     "）：" + song.Name);
+                            return true;
+                        }
+                        Log.Warn("汽水 seo_track 未返回可用明文音源：" + song.Name);
+                    }
+                    else Log.Warn("汽水 seo_track 响应缺 track_player（status=" + seo.Str("status_info.status_code") + "）");
+                }
+            }
+            catch (Exception ex) { Log.Warn("汽水 seo_track 取地址失败：" + ex.Message); }
+
+            if (ct.IsCancellationRequested) return false;
+            if ((DateTime.UtcNow - started).TotalMilliseconds > 3800)
+            {
+                Log.Warn("汽水 seo_track 超时，跳过车机兜底：" + song.Name);
+                return false;
+            }
+
+            // 2) 旧车机 open mget 兜底（兼容仍下发 player_info 的账号/曲目）。
+            return await ResolvePlayUrlByMgetAsync(song, ct).ConfigureAwait(false);
+        }
+
+        private async Task<J> FetchSeoTrackAsync(string trackId, CancellationToken ct)
+        {
+            string id = Uri.EscapeDataString(trackId);
+            string[] urls =
+            {
+                SeoUrl + "?track_id=" + id + "&device_platform=web&aid=386088",
+                SeoBetaUrl + "?track_id=" + id + "&device_platform=web"
+            };
+            Exception last = null;
+            for (int i = 0; i < urls.Length; i++)
+            {
+                if (ct.IsCancellationRequested) break;
+                using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    // 主通道通常 300–900ms；首个来源总预算 4s，主备两跳都要留出余量
+                    cts.CancelAfter(i == 0 ? 1800 : 1400);
+                    try
+                    {
+                        string text = await _seo.GetAsync(urls[i], QsRef, null, cts.Token).ConfigureAwait(false);
+                        if (string.IsNullOrEmpty(text)) continue;
+                        J j = J.Parse(text);
+                        if (!j.At("track_player").IsNull || !j.At("seo_track.track").IsNull) return j;
+                        Log.Warn("汽水 seo_track 返回异常（" + (i == 0 ? "api" : "beta") + "）：" + Trunc(text, 200));
+                    }
+                    catch (Exception ex)
+                    {
+                        last = ex;
+                        if (ct.IsCancellationRequested) break;
+                    }
+                }
+            }
+            if (last != null && !ct.IsCancellationRequested)
+                Log.Warn("汽水 seo_track 请求失败：" + last.Message);
+            return null;
+        }
+
+        private static J ParseVideoModel(J vm)
+        {
+            if (vm == null || vm.IsNull) return null;
+            if (vm.Raw is string)
+            {
+                string raw = ((string)vm.Raw).Trim();
+                if (raw.Length == 0) return null;
+                try { return J.Parse(raw); } catch { return null; }
+            }
+            return vm;
+        }
+
+        private static bool IsEncryptedVideo(J v)
+        {
+            var enc = v.At("encrypt_info");
+            if (!enc.IsNull)
+            {
+                if (enc.Bool("encrypt")) return true;
+                if (!string.IsNullOrEmpty(enc.Str("spade_a"))) return true;
+            }
+            if (!string.IsNullOrEmpty(v.Str("PlayAuth"))) return true;
+            if (v.Long("Encrypt") != 0) return true;
+            return false;
+        }
+
+        private static string BestVideoUrl(J vm, out double durationSec)
+        {
+            durationSec = 0;
+            if (vm == null || vm.IsNull) return "";
+            durationSec = vm.Dbl("video_duration");
+            string best = "";
+            double bestScore = -1;
+            foreach (var v in vm.At("video_list").Items)
+            {
+                if (IsEncryptedVideo(v)) continue;
+                string u = v.Str("main_url");
+                if (string.IsNullOrEmpty(u)) u = v.Str("backup_url");
+                if (string.IsNullOrEmpty(u)) continue;
+                var meta = v.At("video_meta");
+                string q = meta.Str("quality");
+                int rank = q == "highest" ? 3 : (q == "higher" ? 2 : (q == "medium" ? 1 : 0));
+                double score = rank * 1000000000.0 + meta.Dbl("bitrate");
+                if (score > bestScore) { bestScore = score; best = u; }
+            }
+            return best;
+        }
+
+        private static bool IsPreviewTrack(J track, double vidDurSec)
+        {
+            if (track == null || track.IsNull) return false;
+            var pv = track.At("preview");
+            if (!pv.IsNull && pv.Long("duration") > 0) return true;
+            long trackMs = track.Long("duration");
+            if (trackMs > 5000 && vidDurSec > 0 && vidDurSec < (trackMs / 1000.0) * 0.85 - 0.5) return true;
+            return false;
+        }
+
+        private static void ApplyPlayUrl(Song song, string url, string referer, string quality, bool preview)
+        {
+            song.StreamUrl = url;
+            song.Referer = referer;
+            song.Cookie = "";
+            song.Quality = quality;
+            if (preview) song.Fee = 1;
+        }
+
+        private async Task<string> TryVodFromPlayerAsync(J tp, CancellationToken ct)
+        {
+            string vod = tp.Str("url_player_info");
+            if (string.IsNullOrEmpty(vod)) return "";
+            return await UrlFromVodAsync(vod, ct).ConfigureAwait(false);
+        }
+
+        private async Task<string> UrlFromVodAsync(string vodUrl, CancellationToken ct)
+        {
+            string text;
+            try
+            {
+                using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    cts.CancelAfter(1800);
+                    text = await _seo.GetAsync(vodUrl, QsRef, null, cts.Token).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex) { Log.Warn("汽水 VOD 失败：" + ex.Message); return ""; }
+            if (string.IsNullOrEmpty(text)) return "";
+            try
+            {
+                var j = J.Parse(text);
+                var list = j.At("Result.Data.PlayInfoList");
+                if (list.IsNull) list = j.At("data.PlayInfoList");
+                if (list.IsNull) list = j.At("PlayInfoList");
+                foreach (var it in list.Items)
+                {
+                    string u = it.Str("MainPlayUrl");
+                    if (!string.IsNullOrEmpty(u)) return u;
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        private async Task<bool> ResolvePlayUrlByMgetAsync(Song song, CancellationToken ct)
+        {
             string body = "{\"media_list\":[{\"id\":" + Q(song.Id) + ",\"type\":\"track\"}]," +
                           "\"card_context\":{},\"common_params\":{}}";
             J data;
             try { data = await CallAsync("/media/mget/", body, ct, true).ConfigureAwait(false); }
-            catch (Exception ex) { Log.Warn("汽水取地址失败：" + ex.Message); return false; }
+            catch (Exception ex) { Log.Warn("汽水取地址失败（mget 兜底）：" + ex.Message); return false; }
 
             J track = null;
             foreach (var m in data.At("media_list").Items)
@@ -313,7 +507,7 @@ namespace MVPlayerNative.Platforms
             if (track == null) { Log.Warn("汽水没有返回播放信息（" + logged + "，media_list 无 track）响应前 300：" + Trunc(_lastResp, 300)); return false; }
 
             var pi = track.At("player_info");
-            if (pi.IsNull) { Log.Warn("汽水没有返回播放信息（" + logged + "，track 无 player_info）响应前 300：" + Trunc(_lastResp, 300)); return false; }
+            if (pi.IsNull) { Log.Warn("汽水没有返回播放信息（" + logged + "，seo 与 mget 均无 player_info）响应前 300：" + Trunc(_lastResp, 300)); return false; }
 
             string[] variants = { "full", "preview" };
             foreach (var v in variants)
@@ -321,77 +515,23 @@ namespace MVPlayerNative.Platforms
                 var vmi = pi.At(v + ".video_model_info");
                 if (vmi.IsNull) continue;
 
-                string url = UrlFromVideoModel(vmi);
+                double dummy;
+                string url = BestVideoUrl(ParseVideoModel(vmi.At("video_model")), out dummy);
+                if (string.IsNullOrEmpty(url))
+                {
+                    string vod = vmi.Str("url_player_info");
+                    if (!string.IsNullOrEmpty(vod)) url = await UrlFromVodAsync(vod, ct).ConfigureAwait(false);
+                }
                 if (!string.IsNullOrEmpty(url))
                 {
-                    song.StreamUrl = url;
-                    song.Referer = DzRef;
+                    bool preview = v == "preview";
+                    ApplyPlayUrl(song, url, DzRef, preview ? "试听" : "standard", preview);
                     song.Cookie = RawCookie;
-                    song.Quality = v == "preview" ? "试听" : "standard";
                     return true;
-                }
-
-                string vod = vmi.Str("url_player_info");
-                if (!string.IsNullOrEmpty(vod))
-                {
-                    url = await UrlFromVodAsync(vod, ct).ConfigureAwait(false);
-                    if (!string.IsNullOrEmpty(url))
-                    {
-                        song.StreamUrl = url;
-                        song.Referer = DzRef;
-                        song.Cookie = RawCookie;
-                        song.Quality = "standard";
-                        return true;
-                    }
                 }
             }
             Log.Warn("汽水只返回了受保护音源（需要客户端解密，本项目不做）");
             return false;
-        }
-
-        private static string UrlFromVideoModel(J vmi)
-        {
-            var vm = vmi.At("video_model");
-            J root = vm;
-            if (vm.Raw is string)
-            {
-                var parsed = J.Parse((string)vm.Raw);
-                root = parsed;
-            }
-            if (root.IsNull) return "";
-            foreach (var v in root.At("video_list").Items)
-            {
-                var enc = v.At("encrypt_info");
-                bool encrypted = false;
-                if (!enc.IsNull)
-                {
-                    encrypted = enc.Bool("encrypt") || !enc.At("spade_a").IsNull ||
-                                enc.At("spade_a").IsNull == false;
-                }
-                if (v.At("PlayAuth").IsNull == false) encrypted = true;
-                if (v.Long("Encrypt") != 0) encrypted = true;
-                if (encrypted) continue;
-                string u = v.Str("main_url");
-                if (!string.IsNullOrEmpty(u)) return u;
-            }
-            return "";
-        }
-
-        private async Task<string> UrlFromVodAsync(string vodUrl, CancellationToken ct)
-        {
-            string text;
-            try { text = await _open.GetAsync(vodUrl).ConfigureAwait(false); }
-            catch (Exception ex) { Log.Warn("汽水 VOD 失败：" + ex.Message); return ""; }
-            var j = J.Parse(text);
-            var list = j.At("Result.Data.PlayInfoList");
-            if (list.IsNull) list = j.At("data.PlayInfoList");
-            if (list.IsNull) list = j.At("PlayInfoList");
-            foreach (var it in list.Items)
-            {
-                string u = it.Str("MainPlayUrl");
-                if (!string.IsNullOrEmpty(u)) return u;
-            }
-            return "";
         }
 
         // ------------------------------------------------------------ 歌词（内嵌在曲目里）
@@ -401,6 +541,25 @@ namespace MVPlayerNative.Platforms
         public async Task<string> GetLyricAsync(Song song, CancellationToken ct)
         {
             if (song == null || string.IsNullOrEmpty(song.Id)) return null;
+            // 先走 seo_track（当前稳定通道，歌词和播放信息同一份响应）
+            try
+            {
+                J seo = await FetchSeoTrackAsync(song.Id, ct).ConfigureAwait(false);
+                if (seo != null && !seo.IsNull)
+                {
+                    string krc = seo.Str("lyric.content");
+                    if (!string.IsNullOrEmpty(krc))
+                    {
+                        string type = seo.Str("lyric.type").ToLowerInvariant();
+                        if (type == "lrc" || type == "text") return krc;
+                        string lrc = KrcToLrc(krc);
+                        if (!string.IsNullOrEmpty(lrc)) return lrc;
+                    }
+                }
+            }
+            catch (Exception ex) { Log.Warn("汽水 seo_track 歌词失败：" + ex.Message); }
+            if (ct.IsCancellationRequested) return null;
+            // 兜底：旧车机 mget 的 display_info.lyric_info
             try
             {
                 string body = "{\"media_list\":[{\"id\":" + Q(song.Id) + ",\"type\":\"track\"}]," +
@@ -457,59 +616,6 @@ namespace MVPlayerNative.Platforms
         // 实测：/passport/web/get_qrcode/ 与 /check_qrconnect/ 都不校验 a_bogus，
         // 之前 4031「当前版本过低」是缺 passport_jssdk_* 这组参数，不是缺签名。
 
-        private static readonly string[] HexChars =
-            { "0","1","2","3","4","5","6","7","8","9","a","b","c","d","e","f" };
-
-        private static string Hex(int n)
-        {
-            var sb = new StringBuilder(n);
-            for (int i = 0; i < n; i++) sb.Append(HexChars[Rnd.Next(16)]);
-            return sb.ToString();
-        }
-
-        private static string Digits(int n)
-        {
-            var sb = new StringBuilder(n);
-            sb.Append((char)('1' + Rnd.Next(0, 8)));
-            for (int i = 1; i < n; i++) sb.Append((char)('0' + Rnd.Next(0, 10)));
-            return sb.ToString();
-        }
-
-        // 设备指纹必须固定：之前 PassportCommon() 每次调用都重新随机 device_id / install_id / msToken，
-        // 服务端看到的是"每次请求都换设备"，直接判定异常 -> error_code=7 访问太频繁，
-        // 导致扫码那一刻拿不到状态、永远登不上。这里改成整个进程生命周期内固定。
-        private static string _qsDeviceId;
-        private static string _qsInstallId;
-        private static string _qsMsToken;
-
-        private static string FixedDeviceId()
-        {
-            if (string.IsNullOrEmpty(_qsDeviceId)) _qsDeviceId = Digits(16);
-            return _qsDeviceId;
-        }
-
-        private static string FixedInstallId()
-        {
-            if (string.IsNullOrEmpty(_qsInstallId)) _qsInstallId = Digits(15);
-            return _qsInstallId;
-        }
-
-        private static string FixedMsToken()
-        {
-            if (string.IsNullOrEmpty(_qsMsToken)) _qsMsToken = MsToken();
-            return _qsMsToken;
-        }
-
-        private static string MsToken()
-        {
-            // 118 字符：randomBytes(88).base64url + "==" ；这里用等效长度随机串
-            const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-            var sb = new StringBuilder(116);
-            for (int i = 0; i < 116; i++) sb.Append(alphabet[Rnd.Next(alphabet.Length)]);
-            sb.Append("==");
-            return sb.ToString();
-        }
-
         private string PassportCommon()
         {
             var sb = new StringBuilder();
@@ -535,22 +641,725 @@ namespace MVPlayerNative.Platforms
         /// <summary>取扫码 token；失败返回 null。</summary>
         // ---------------- IQrLoginProvider ----------------
 
-        // 服务端给的扫码中间页。抖音 App 扫自己拼的 light/invoke 路径时是白页/无反应，
-        // 扫 sdk-next（uc_sdk=scan-auth）才会直接弹「确认登录」——这是"扫码没反应"的根因。
+        // 服务端给的扫码中间页。它是“身份验证”页，适合在真实浏览器里打开并由官方 JS 轮询；
+        // 应用内本地二维码则使用 Electron 版实测的 PC 深链，避免把身份验证码当成登录码。
         private string _qrIndexUrl;
-        private byte[] _qrPng;
         private string _lastToken;
+
+        // ---------------- 签名页登录（bdms.js 现场签名；见 QishuiSignedPage.cs） ----------------
+        private QishuiSignedPage _qsSigned;
+        private string _qsIsFrontier = "false";
+        private long _qsExpireAt;
+        private long _qsCooldownUntil;
+        private int _qsSignedErrStreak;
+        private int _qsSignedBusyStreak;
+        private int _qsSignedPollN;
+        private bool _qsSignedScanned;
+        private bool _qsRedirected;
+        private string _qsSignedLast = "";
+
+        // ---- 2046 二次验证（扫码确认后的短信验证码 / MFA） ----
+        private bool _mfaPending;          // 已收到 2046，等用户输入短信验证码
+        private bool _mfaVerified;         // validate_code 通过，之后的 check 要带 verify 参数
+        private bool _mfaStuck;            // 2046 参数解析不了/上行走不通，别再重复处理
+        private string _mfaEncryptUid = "";
+        private string _mfaMobile = "";
+        private string _mfaWay = "";
+        private string _mfaHint = "";
+        private string _mfaDesc = "";
+        private bool _mfaCodeSent;
+        private readonly Dictionary<string, string> _mfaVerify = new Dictionary<string, string>();
+
+        private static long NowUnix() { return (long)(DateTime.UtcNow - Epoch).TotalSeconds; }
+
+        private static bool IsScanStatus(string status)
+        {
+            return status == "scan" || status == "scanned" || status == "scaned" || status == "1" || status == "2";
+        }
+
+        private static bool IsConfirmedStatus(string status)
+        {
+            return status == "confirmed" || status == "confirm" || status == "ok" || status == "success"
+                || status == "logged_in" || status == "loggedin" || status == "3";
+        }
+
+        private static byte[] DecodeDataUrl(string dataUrl)
+        {
+            if (string.IsNullOrEmpty(dataUrl)) return null;
+            int comma = dataUrl.IndexOf(',');
+            if (comma < 0) return null;
+            try
+            {
+                string b64 = dataUrl.Substring(comma + 1).Trim();
+                return Convert.FromBase64String(b64);
+            }
+            catch { return null; }
+        }
+
+        private static string SafeHost(string url)
+        {
+            try { return new Uri(url).Host; } catch { return "?"; }
+        }
+
+        private void CloseSigned()
+        {
+            QishuiSignedPage p = _qsSigned;
+            _qsSigned = null;
+            if (p != null) { try { p.Dispose(); } catch { } }
+            _qsExpireAt = 0;
+            _qsCooldownUntil = 0;
+            _qsSignedErrStreak = 0;
+            _qsSignedBusyStreak = 0;
+            _qsSignedPollN = 0;
+            _qsSignedScanned = false;
+            _qsRedirected = false;
+            _qsSignedLast = "";
+            _qsIsFrontier = "false";
+            ResetMfa();
+        }
+
+        private static Dictionary<string, string> SignedQrQuery()
+        {
+            var query = new Dictionary<string, string>();
+            query["next"] = "https://api.qishui.com";
+            query["need_logo"] = "false";
+            query["need_short_url"] = "false";
+            query["is_new_login"] = "1";
+            return query;
+        }
+
+        /// <summary>
+        /// 新路：真实浏览器页面（bdms.js）签发二维码。二维码内容 = 服务端下发的
+        /// qrcode_index_url 原样（libresoda 真机实测：改写成 light/invoke/scan_login 深链
+        /// 只能上报“已扫码”，确认永远落不了地），所以直接返回服务端给的二维码 PNG。
+        /// 失败返回 null，调用方退回旧通道。
+        /// </summary>
+        private async Task<byte[]> CreateSignedQrPngAsync(CancellationToken ct)
+        {
+            QishuiSignedPage page = new QishuiSignedPage();
+            try
+            {
+                bool opened = await page.OpenAsync(ct).ConfigureAwait(false);
+                if (!opened)
+                {
+                    Log.Warn("[qs] 签名页启动失败，退回旧通道");
+                    try { page.Dispose(); } catch { }
+                    return null;
+                }
+                QishuiSignedPage.Response r = await page.RequestAsync("/passport/web/get_qrcode/", SignedQrQuery(), null, ct).ConfigureAwait(false);
+                if (r == null || r.HttpStatus != 200)
+                {
+                    Log.Warn("[qs] 签名页 get_qrcode 无响应 http=" + (r == null ? 0 : r.HttpStatus) + " err=" + (r == null ? "null" : r.Error));
+                    try { page.Dispose(); } catch { }
+                    return null;
+                }
+                J j = J.Parse(r.Text);
+                J d = j.At("data");
+                if (d.IsNull) d = j;
+                int code = (int)d.Long("error_code");
+                string token = d.Str("token");
+                byte[] png = DecodeDataUrl(d.Str("qrcode"));
+                bool signed = r.Url != null && r.Url.IndexOf("a_bogus=", StringComparison.Ordinal) >= 0;
+                if (code != 0 || string.IsNullOrEmpty(token))
+                {
+                    Log.Warn("[qs] 签名页 get_qrcode 失败 http=" + r.HttpStatus + " signed=" + (signed ? "有" : "无") +
+                             " error_code=" + code + " desc=" + d.Str("description") + " msg=" + j.Str("message"));
+                    try { page.Dispose(); } catch { }
+                    return null;
+                }
+                if (png == null)
+                {
+                    Log.Warn("[qs] 签名页二维码响应里没有可解码的 qrcode 图片");
+                    try { page.Dispose(); } catch { }
+                    return null;
+                }
+                _qsSigned = page;
+                _lastToken = token;
+                _qsIsFrontier = d.Bool("is_frontier") ? "true" : "false";
+                string idxUrl = d.Str("qrcode_index_url");
+                _qrIndexUrl = string.IsNullOrEmpty(idxUrl) ? null : idxUrl.Replace("\\u0026", "&").Replace("\\u0026amp;", "&");
+                long exp = d.Long("expire_time");
+                _qsExpireAt = exp > 1000000000 ? exp : NowUnix() + 180;
+                Log.Info("[qs] 签名页二维码已生成 token=" + token + " a_bogus=" + (signed ? "有" : "无") +
+                         " is_frontier=" + _qsIsFrontier + " png=" + png.Length + "B expire_in=" + (_qsExpireAt - NowUnix()) + "s");
+                return png;
+            }
+            catch (OperationCanceledException)
+            {
+                try { page.Dispose(); } catch { }
+                return null;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("[qs] 签名页取码异常：" + ex.Message);
+                try { page.Dispose(); } catch { }
+                return null;
+            }
+        }
+
+        async Task<byte[]> IQrPngProvider.CreateQrPngAsync(CancellationToken ct)
+        {
+            CloseSigned();
+            // 之前 MVPlayer 被强杀时可能残留 headless Edge（带 mvqs- 临时 profile），先清掉省内存
+            try { QishuiSignedPage.KillOrphanBrowsers(); } catch { }
+            if (QishuiSignedPage.IsSupported())
+            {
+                byte[] png = await CreateSignedQrPngAsync(ct).ConfigureAwait(false);
+                if (png != null) return png;
+            }
+            else
+            {
+                Log.Warn("[qs] 未找到 Edge/Chrome，签名页不可用，退回旧通道");
+            }
+            return await CreateLegacyQrPngAsync(ct).ConfigureAwait(false);
+        }
+
+        /// <summary>旧通道（未签名纯 HTTP）取二维码，仅作签名页不可用时的兜底。</summary>
+        private async Task<byte[]> CreateLegacyQrPngAsync(CancellationToken ct)
+        {
+            try
+            {
+                string url = "https://api.qishui.com/passport/web/get_qrcode/?" + PassportCommon() +
+                             "&next=" + Uri.EscapeDataString("https://api.qishui.com") +
+                             "&need_logo=false&need_short_url=false";
+                var resp = await _open.GetAsync(url).ConfigureAwait(false);
+                var j = J.Parse(resp);
+                var d = j.At("data");
+                int code = (int)d.Long("error_code");
+                if (code != 0)
+                {
+                    Log.Warn("汽水取二维码失败 error_code=" + code + " " + d.Str("description"));
+                    return null;
+                }
+                string token = d.Str("token");
+                byte[] png = DecodeDataUrl(d.Str("qrcode"));
+                if (string.IsNullOrEmpty(token) || png == null)
+                {
+                    Log.Warn("汽水旧通道二维码缺 token 或图片");
+                    return null;
+                }
+                _lastToken = token;
+                _qsIsFrontier = d.Bool("is_frontier") ? "true" : "false";
+                string idxUrl = d.Str("qrcode_index_url");
+                _qrIndexUrl = string.IsNullOrEmpty(idxUrl) ? null : idxUrl.Replace("\\u0026", "&").Replace("\\u0026amp;", "&");
+                long exp = d.Long("expire_time");
+                _qsExpireAt = exp > 1000000000 ? exp : NowUnix() + 180;
+                Log.Info("汽水二维码已生成（旧通道） token=" + token +
+                         " index=" + (string.IsNullOrEmpty(_qrIndexUrl) ? "(无)" : "有") +
+                         " png=" + png.Length + "B");
+                return png;
+            }
+            catch (Exception ex) { Log.Warn("汽水取二维码异常：" + ex.Message); return null; }
+        }
+
+        private async Task<QrState> ApplySignedCookieAsync(string cookie, CancellationToken ct)
+        {
+            var acc = _st.GetAccount(MVPlayerNative.Core.Src.Qishui);
+            acc.Cookie = cookie;
+            acc.Logged = HasLogin(cookie);
+            _loadedCookie = null;
+            if (!acc.Logged) return QrState.Waiting;
+            _st.Save();
+            Log.Info("汽水签名页扫码登录成功，cookie 字段数=" + cookie.Split(';').Length);
+            try { await FetchAccountAsync(ct).ConfigureAwait(false); } catch { }
+            CloseSigned();
+            return QrState.Success;
+        }
+
+        private async Task<QrState> PollSignedAsync(CancellationToken ct)
+        {
+            QishuiSignedPage page = _qsSigned;
+            if (page == null) return QrState.Waiting;
+            if (string.IsNullOrEmpty(_lastToken)) return QrState.Waiting;
+
+            if (_qsExpireAt > 0 && NowUnix() > _qsExpireAt + 2)
+            {
+                Log.Info("[qs] 签名页二维码过期（本地时钟），关闭签名页");
+                CloseSigned();
+                return QrState.Expired;
+            }
+
+            // 确认后已跳 redirect_url：不再发 check（页面已离开 api.qishui.com），只看 cookie。
+            if (_qsRedirected)
+            {
+                string h0 = await page.BuildCookieHeaderAsync(ct).ConfigureAwait(false);
+                if (HasLogin(h0)) return await ApplySignedCookieAsync(h0, ct).ConfigureAwait(false);
+                return QrState.Waiting;
+            }
+
+            // 2046 二次验证阶段：等用户输入短信验证码，期间不再重复 check_qrconnect（避免刷到限流 7）
+            if (_mfaPending) return QrState.Scanned;
+            if (_mfaStuck) return QrState.Waiting;
+
+            if (DateTime.UtcNow.Ticks < _qsCooldownUntil) return QrState.Waiting;
+
+            var form = new Dictionary<string, string>();
+            form["token"] = _lastToken;
+            form["need_logo"] = "false";
+            form["need_short_url"] = "false";
+            form["is_frontier"] = string.IsNullOrEmpty(_qsIsFrontier) ? "false" : _qsIsFrontier;
+            form["is_new_login"] = "1";
+            form["next"] = "https://api.qishui.com";
+            if (_mfaVerified)
+            {
+                foreach (var kv in _mfaVerify) form[kv.Key] = kv.Value;
+                if (!form.ContainsKey("std_verify_way")) form["std_verify_way"] = "";
+            }
+
+            QishuiSignedPage.Response r = await page.RequestAsync("/passport/web/check_qrconnect/", null, form, ct).ConfigureAwait(false);
+            _qsSignedPollN++;
+
+            if (r == null || r.HttpStatus != 200)
+            {
+                _qsSignedErrStreak++;
+                if (_qsSignedErrStreak <= 3 || _qsSignedErrStreak % 5 == 0)
+                    Log.Warn("[qs] 签名页 check 无响应 http=" + (r == null ? 0 : r.HttpStatus) + " err=" + (r == null ? "null" : r.Error) + " 第 " + _qsSignedErrStreak + " 次");
+                if (_qsSignedErrStreak >= 12)
+                {
+                    Log.Warn("[qs] 签名页 check 连续无响应，判定签名页已失效");
+                    CloseSigned();
+                    return QrState.Failed;
+                }
+                return QrState.Waiting;
+            }
+            _qsSignedErrStreak = 0;
+
+            J j = J.Parse(r.Text);
+            J d = j.At("data");
+            if (d.IsNull) d = j;
+            int code = (int)d.Long("error_code");
+            string status = d.Str("status").ToLowerInvariant();
+            bool signed = r.Url != null && r.Url.IndexOf("a_bogus=", StringComparison.Ordinal) >= 0;
+
+            if (code == 7 || code == 1049 || code == 2156)
+            {
+                // 7=访问太频繁；1049=风控临时拒绝；2156=系统繁忙。都是临时限流：
+                // 冷却 5 秒继续轮询（libresoda 真机实测：冷却必须约 5 秒，太久会把扫码→确认窗口整个跳过），绝不判失败。
+                _qsSignedBusyStreak++;
+                _qsCooldownUntil = DateTime.UtcNow.AddMilliseconds(5000).Ticks;
+                if (_qsSignedBusyStreak <= 3 || _qsSignedBusyStreak % 5 == 0)
+                    Log.Warn("[qs] 签名页 check 风控码 " + code + " status=" + status + " 第 " + _qsSignedBusyStreak +
+                             " 次（冷却 5s 继续轮询）signed=" + (signed ? "有" : "无") + " desc=" + d.Str("description"));
+                if (IsScanStatus(status)) _qsSignedScanned = true;
+                if (_qsSignedScanned)
+                {
+                    string got0 = await page.BuildCookieHeaderAsync(ct).ConfigureAwait(false);
+                    if (HasLogin(got0)) return await ApplySignedCookieAsync(got0, ct).ConfigureAwait(false);
+                }
+                return QrState.Waiting;
+            }
+            _qsSignedBusyStreak = 0;
+
+            if (status != _qsSignedLast || code != 0)
+            {
+                _qsSignedLast = status;
+                Log.Info("[qs] 签名页 check status=" + status + " code=" + code + " signed=" + (signed ? "有" : "无") + " 第 " + _qsSignedPollN + " 次");
+            }
+
+            string accountFlow = d.Str("account_flow").ToLowerInvariant();
+            if (code == 2046 || accountFlow == "verify")
+            {
+                // 扫码确认后抖音要求二次验证（短信验证码）。解析 verify 参数 -> 自动发短信 -> 宿主弹框收验证码。
+                _qsSignedScanned = true;
+                if (_mfaPending) return QrState.Scanned;
+                if (_mfaStuck) return QrState.Waiting;
+                if (_mfaVerified)
+                {
+                    Log.Warn("[qs] 二次验证通过后 check 仍返回 2046，停止本次验证");
+                    _mfaStuck = true;
+                    return QrState.Waiting;
+                }
+                await BeginMfaAsync(r.Text, ct).ConfigureAwait(false);
+                return _mfaPending ? QrState.Scanned : QrState.Waiting;
+            }
+            if (code != 0)
+            {
+                Log.Warn("[qs] 签名页 check 非零 code=" + code + " status=" + status + " desc=" + d.Str("description") + " msg=" + j.Str("message"));
+            }
+
+            if (status == "expired" || status == "timeout" || status == "cancelled" || status == "canceled" || code == 2)
+            {
+                Log.Info("[qs] 签名页二维码已过期（服务端）");
+                CloseSigned();
+                return QrState.Expired;
+            }
+            if (IsScanStatus(status))
+            {
+                _qsSignedScanned = true;
+                return QrState.Scanned;
+            }
+            if (IsConfirmedStatus(status) || !string.IsNullOrEmpty(d.Str("session_cookie")))
+            {
+                // 确认后登录态不在响应体里，而在签名页浏览器的 cookie jar 里：
+                // 先读 jar；没有就跟着 redirect_url 一跳把会话 cookie 引出来。
+                string got = await page.BuildCookieHeaderAsync(ct).ConfigureAwait(false);
+                string sc = d.Str("session_cookie");
+                if (!string.IsNullOrEmpty(sc) && sc.IndexOf("sessionid", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    if (string.IsNullOrEmpty(got)) got = sc;
+                    else if (got.IndexOf("sessionid", StringComparison.OrdinalIgnoreCase) < 0) got = got + "; " + sc;
+                }
+                if (HasLogin(got)) return await ApplySignedCookieAsync(got, ct).ConfigureAwait(false);
+
+                string redirect = d.Str("redirect_url");
+                if (string.IsNullOrEmpty(redirect)) redirect = d.Str("redirect_uri");
+                if (!string.IsNullOrEmpty(redirect) &&
+                    (redirect.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || redirect.StartsWith("http://", StringComparison.OrdinalIgnoreCase)))
+                {
+                    Log.Info("[qs] 扫码已确认，跟随 redirect_url 收 cookie（host=" + SafeHost(redirect) + "）");
+                    _qsRedirected = true;
+                    await page.NavigateAsync(redirect, 2500, ct).ConfigureAwait(false);
+                    string got2 = await page.BuildCookieHeaderAsync(ct).ConfigureAwait(false);
+                    if (HasLogin(got2)) return await ApplySignedCookieAsync(got2, ct).ConfigureAwait(false);
+                }
+                // 还没拿到 sessionid：等下一轮再收
+                return QrState.Waiting;
+            }
+            return QrState.Waiting;
+        }
+
+        // ---------------- 2046 二次验证（短信验证码 / MFA） ----------------
+        // 参考 SolitudeKing/music-lib soda/login.go：check_qrconnect 返回 2046 / account_flow=verify 时，
+        // 响应里带 encrypt_uid 及 std_verify_* 参数：用它们调 /passport/web/send_code/ 发短信，
+        // /passport/web/validate_code/ 提交 6 位验证码（hex 编码），然后带 verify 参数再 check_qrconnect。
+
+        private static readonly string[] MfaVerifyKeys =
+        {
+            "passport_mfa_retry_tag", "std_verify_flow_id", "std_verify_scene", "std_verify_template",
+            "std_verify_token", "std_verify_type", "std_verify_way"
+        };
+
+        private void ResetMfa()
+        {
+            _mfaPending = false;
+            _mfaVerified = false;
+            _mfaStuck = false;
+            _mfaEncryptUid = "";
+            _mfaMobile = "";
+            _mfaWay = "";
+            _mfaHint = "";
+            _mfaDesc = "";
+            _mfaCodeSent = false;
+            _mfaVerify.Clear();
+        }
+
+        private static string MaskMobile(string m)
+        {
+            if (string.IsNullOrEmpty(m)) return "";
+            string t = m.Trim();
+            if (t.Length >= 7) return t.Substring(0, 3) + "****" + t.Substring(t.Length - 4);
+            return t;
+        }
+
+        private static string ClipText(string s, int max)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            s = s.Replace("\r", " ").Replace("\n", " ");
+            return s.Length <= max ? s : s.Substring(0, max) + "…";
+        }
+
+        private void ScanMfaQueryString(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            string s = text;
+            // 整个 verify_params 可能是 URL 编码过的（%3D / %26），先整体解一次再拆
+            if (s.IndexOf("%3D", StringComparison.OrdinalIgnoreCase) >= 0 || s.IndexOf("%26", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                try { s = Uri.UnescapeDataString(s); } catch { }
+            }
+            int q = s.IndexOf('?');
+            if (q >= 0) s = s.Substring(q + 1);
+            int hash = s.IndexOf('#');
+            if (hash >= 0) s = s.Substring(0, hash);
+            string[] parts = s.Split('&');
+            for (int i = 0; i < parts.Length; i++)
+            {
+                int eq = parts[i].IndexOf('=');
+                if (eq <= 0) continue;
+                string k = parts[i].Substring(0, eq).Trim();
+                string v = parts[i].Substring(eq + 1).Trim();
+                if (v.Length == 0) continue;
+                try { v = Uri.UnescapeDataString(v); } catch { }
+                if (k == "encrypt_uid" && _mfaEncryptUid.Length == 0) _mfaEncryptUid = v;
+                if (k == "mobile" && _mfaMobile.Length == 0) _mfaMobile = v;
+                for (int j = 0; j < MfaVerifyKeys.Length; j++)
+                {
+                    if (k == MfaVerifyKeys[j] && !_mfaVerify.ContainsKey(k)) _mfaVerify[k] = v;
+                }
+            }
+        }
+
+        private void ScanMfaNode(object node, List<string> ways)
+        {
+            if (node == null) return;
+            var dict = node as Dictionary<string, object>;
+            if (dict != null)
+            {
+                foreach (var kv in dict)
+                {
+                    string key = kv.Key ?? "";
+                    string lk = key.ToLowerInvariant();
+                    object v = kv.Value;
+                    if (v == null) continue;
+                    if (v is Dictionary<string, object> || v is object[])
+                    {
+                        var varray = v as object[];
+                        if (varray != null && (lk == "verify_way" || lk == "verify_ways" || lk == "available_verify_ways" || lk == "verify_way_list"))
+                        {
+                            for (int ai = 0; ai < varray.Length; ai++)
+                            {
+                                object ao = varray[ai];
+                                if (ao != null && !(ao is Dictionary<string, object>) && !(ao is object[]))
+                                {
+                                    string astr = Convert.ToString(ao, System.Globalization.CultureInfo.InvariantCulture);
+                                    if (!string.IsNullOrEmpty(astr)) ways.Add(astr);
+                                }
+                            }
+                            continue;
+                        }
+                        ScanMfaNode(v, ways);
+                        continue;
+                    }
+                    string sv = Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture) ?? "";
+                    if (sv.Length == 0) continue;
+                    if (lk == "encrypt_uid") { if (_mfaEncryptUid.Length == 0) _mfaEncryptUid = sv; continue; }
+                    if (lk == "mobile" || lk == "channel_mobile" || lk == "sms_content" || lk == "description")
+                    {
+                        if (lk == "mobile" && _mfaMobile.Length == 0) _mfaMobile = sv;
+                        if (lk == "description" && _mfaDesc.Length == 0) _mfaDesc = sv;
+                        if ((lk == "channel_mobile" || lk == "sms_content") && !_mfaVerify.ContainsKey(lk)) _mfaVerify[lk] = sv;
+                        continue;
+                    }
+                    if (lk == "verify_way" || lk == "verify_ways" || lk == "available_verify_ways" || lk == "verify_way_list")
+                    {
+                        ways.Add(sv);
+                        continue;
+                    }
+                    bool matched = false;
+                    for (int i = 0; i < MfaVerifyKeys.Length; i++)
+                    {
+                        if (lk == MfaVerifyKeys[i])
+                        {
+                            if (!_mfaVerify.ContainsKey(MfaVerifyKeys[i])) _mfaVerify[MfaVerifyKeys[i]] = sv;
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if (matched) continue;
+                    if (sv.IndexOf("std_verify_", StringComparison.Ordinal) >= 0 ||
+                        sv.IndexOf("passport_mfa_retry_tag", StringComparison.Ordinal) >= 0 ||
+                        sv.IndexOf("encrypt_uid", StringComparison.Ordinal) >= 0)
+                    {
+                        ScanMfaQueryString(sv);
+                    }
+                    if (sv[0] == '{' && (sv.IndexOf("verify", StringComparison.OrdinalIgnoreCase) >= 0 || sv.IndexOf("encrypt_uid", StringComparison.Ordinal) >= 0))
+                    {
+                        try
+                        {
+                            J nj = J.Parse(sv);
+                            if (!nj.IsNull) ScanMfaNode(nj.Raw, ways);
+                        }
+                        catch { }
+                    }
+                }
+                return;
+            }
+            var arr = node as object[];
+            if (arr != null)
+            {
+                for (int i = 0; i < arr.Length; i++) ScanMfaNode(arr[i], ways);
+            }
+        }
+
+        private async Task BeginMfaAsync(string body, CancellationToken ct)
+        {
+            ResetMfa();
+            _qsSignedScanned = true;
+            string raw = body ?? "";
+            var ways = new List<string>();
+            try
+            {
+                J root = J.Parse(raw);
+                ScanMfaNode(root.Raw, ways);
+            }
+            catch { }
+            string wayJoined = string.Join(",", ways.ToArray());
+            if (wayJoined.IndexOf("mobile_sms", StringComparison.OrdinalIgnoreCase) >= 0) _mfaWay = "mobile_sms_verify";
+            else if (wayJoined.IndexOf("up_sms", StringComparison.OrdinalIgnoreCase) >= 0) _mfaWay = "mobile_up_sms_verify";
+            else if (ways.Count > 0) _mfaWay = ways[0];
+
+            Log.Info("[qs] check 2046 二次验证 way=" + wayJoined + " mobile=" + MaskMobile(_mfaMobile) +
+                     " uid=" + ClipText(_mfaEncryptUid, 12) +
+                     " params=" + string.Join(",", new List<string>(_mfaVerify.Keys).ToArray()) +
+                     " desc=" + _mfaDesc + " body=" + ClipText(raw, 1200));
+
+            if (_mfaEncryptUid.Length == 0)
+            {
+                Log.Warn("[qs] 2046 响应里没解析到 encrypt_uid，无法走短信验证");
+                _mfaStuck = true;
+                return;
+            }
+            if (_mfaWay == "mobile_up_sms_verify" && wayJoined.IndexOf("mobile_sms", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                // 上行短信验证：要让用户用手机发一条短信，不是输验证码；先记录现状。
+                _mfaHint = string.IsNullOrEmpty(_mfaDesc) ? "抖音要求上行短信验证，暂不支持" : ("抖音要求：" + _mfaDesc);
+                _mfaStuck = true;
+                return;
+            }
+            _mfaPending = true;
+            _mfaHint = "已扫码，抖音要求短信验证";
+            bool sent = await SendMfaSmsAsync(ct).ConfigureAwait(false);
+            _mfaHint = sent
+                ? ("验证码已发送至 " + (string.IsNullOrEmpty(_mfaMobile) ? "手机" : MaskMobile(_mfaMobile)) + "，请输入短信验证码")
+                : "发送短信验证码失败，可点「重发验证码」";
+        }
+
+        // 按 music-lib 的字段顺序拼表单（服务端对顺序敏感时保持一致）
+        private Dictionary<string, string> BuildMfaForm(string mode, string codeHex)
+        {
+            var form = new Dictionary<string, string>();
+            form["mix_mode"] = "1";
+            form["type"] = "3737";
+            form["encrypt_uid"] = _mfaEncryptUid;
+            form["verify_ticket"] = "";
+            form["copywriting_key"] = "qr_connect";
+            form["ies_safety_diversion_tag"] = "mfa";
+            form["new_verify_flow"] = "";
+            string[] order = { "std_verify_flow_id", "std_verify_scene", "std_verify_template", "std_verify_token", "std_verify_type" };
+            for (int i = 0; i < order.Length; i++)
+            {
+                string v;
+                if (_mfaVerify.TryGetValue(order[i], out v) && v != null) form[order[i]] = v;
+            }
+            form["std_verify_way"] = "mobile_sms_verify";
+            if (mode == "send") form["is6Digits"] = "1";
+            else form["code"] = codeHex ?? "";
+            form["aid"] = "386088";
+            form["new_authn_sdk_version"] = "1.0.0.404-web";
+            string tag;
+            if (_mfaVerify.TryGetValue("passport_mfa_retry_tag", out tag) && !string.IsNullOrEmpty(tag)) form["passport_mfa_retry_tag"] = tag;
+            return form;
+        }
+
+        private async Task<bool> SendMfaSmsAsync(CancellationToken ct)
+        {
+            QishuiSignedPage page = _qsSigned;
+            if (page == null || _mfaEncryptUid.Length == 0) return false;
+            var form = BuildMfaForm("send", null);
+            QishuiSignedPage.Response r = await page.RequestAsync("/passport/web/send_code/", null, form, ct).ConfigureAwait(false);
+            if (r == null || r.HttpStatus != 200)
+            {
+                Log.Warn("[qs] send_code 无响应 http=" + (r == null ? 0 : r.HttpStatus) + " err=" + (r == null ? "null" : r.Error));
+                return false;
+            }
+            bool ok = false;
+            string msg = "";
+            long ec = -1;
+            try
+            {
+                J j = J.Parse(r.Text);
+                msg = j.Str("message");
+                string mob = j.Str("data.mobile");
+                if (mob.Length > 0) _mfaMobile = mob;
+                ec = j.Long("data.error_code");
+                ok = msg.Equals("success", StringComparison.OrdinalIgnoreCase) || ec == 0 || string.IsNullOrEmpty(msg);
+            }
+            catch { }
+            _mfaCodeSent = ok;
+            Log.Info("[qs] send_code ok=" + ok + " message=" + msg + " error_code=" + ec + " mobile=" + MaskMobile(_mfaMobile) + " body=" + ClipText(r.Text, 400));
+            return ok;
+        }
+
+        private async Task<QrState> SubmitMfaCodeAsync(string code, CancellationToken ct)
+        {
+            QishuiSignedPage page = _qsSigned;
+            if (!_mfaPending || page == null || _mfaEncryptUid.Length == 0) return QrState.Failed;
+            code = (code ?? "").Trim();
+            if (code.Length < 4) return QrState.Failed;
+
+            var hex = new StringBuilder();
+            for (int i = 0; i < code.Length; i++) hex.Append(((int)code[i]).ToString("x2"));
+            var form = BuildMfaForm("validate", hex.ToString());
+
+            QishuiSignedPage.Response r = await page.RequestAsync("/passport/web/validate_code/", null, form, ct).ConfigureAwait(false);
+            if (r == null || r.HttpStatus != 200)
+            {
+                Log.Warn("[qs] validate_code 无响应 http=" + (r == null ? 0 : r.HttpStatus) + " err=" + (r == null ? "null" : r.Error));
+                return QrState.Failed;
+            }
+            bool ok = false;
+            string msg = "";
+            string ticket = "";
+            try
+            {
+                J j = J.Parse(r.Text);
+                msg = j.Str("message");
+                ticket = j.Str("data.ticket");
+                long ec = j.Long("data.error_code");
+                ok = ticket.Length > 0 || msg.Equals("success", StringComparison.OrdinalIgnoreCase) || ec == 0 || string.IsNullOrEmpty(msg);
+            }
+            catch { }
+            Log.Info("[qs] validate_code ok=" + ok + " message=" + msg + " ticket=" + (ticket.Length > 0 ? "有" : "无") + " body=" + ClipText(r.Text, 400));
+            if (!ok) return QrState.Failed;
+
+            // 验证通过：带着 verify 参数再 check_qrconnect，拿最终会话 cookie。
+            _mfaPending = false;
+            _mfaVerified = true;
+            return await PollSignedAsync(ct).ConfigureAwait(false);
+        }
+
+        bool IQrSmsVerifyProvider.SmsVerifyRequired
+        {
+            get { return _mfaPending && _mfaEncryptUid.Length > 0 && _qsSigned != null; }
+        }
+
+        string IQrSmsVerifyProvider.SmsVerifyHint
+        {
+            get { return _mfaHint ?? ""; }
+        }
+
+        Task<QrState> IQrSmsVerifyProvider.SubmitSmsCodeAsync(string code, CancellationToken ct)
+        {
+            return SubmitMfaCodeAsync(code, ct);
+        }
+
+        Task<bool> IQrSmsVerifyProvider.ResendSmsCodeAsync(CancellationToken ct)
+        {
+            return SendMfaSmsAsync(ct);
+        }
 
         async Task<string> IQrLoginProvider.CreateQrAsync(CancellationToken ct)
         {
             string token = await CreateQrKeyAsync(ct).ConfigureAwait(false);
             if (string.IsNullOrEmpty(token)) return null;
-            if (!string.IsNullOrEmpty(_qrIndexUrl)) return _qrIndexUrl;
-            return "https://bff-pc.qishui.com/light/invoke/scan_login?token=" + token;
+            return BuildScanLoginUrl(token);
+        }
+
+        /// <summary>供专用 Edge/CDP 打开的官方扫码页；页面自身会完成扫码轮询和 Cookie 种植。</summary>
+        async Task<string> IQrWebLoginUrlProvider.CreateWebLoginUrlAsync(CancellationToken ct)
+        {
+            string token = await CreateQrKeyAsync(ct).ConfigureAwait(false);
+            if (string.IsNullOrEmpty(token)) return null;
+            return string.IsNullOrEmpty(_qrIndexUrl) ? null : _qrIndexUrl;
+        }
+
+        private static string BuildScanLoginUrl(string token)
+        {
+            string computer = Environment.MachineName ?? "PC";
+            if (computer.Length > 24) computer = computer.Substring(0, 24);
+            return "https://bff-pc.qishui.com/light/invoke/scan_login?token=" +
+                   Uri.EscapeDataString(token) +
+                   "&os=Windows&computer_name=" + Uri.EscapeDataString(computer);
         }
 
         async Task<QrState> IQrLoginProvider.PollQrAsync(string session, CancellationToken ct)
         {
+            if (_qsSigned != null)
+            {
+                try { return await PollSignedAsync(ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { return QrState.Waiting; }
+                catch (Exception ex) { Log.Warn("[qs] 签名页轮询异常：" + ex.Message); return QrState.Waiting; }
+            }
             string token = session ?? "";
             int idx = token.IndexOf("token=", StringComparison.Ordinal);
             if (idx >= 0)
@@ -605,7 +1414,15 @@ namespace MVPlayerNative.Platforms
         // 2600ms：实测 1500ms 连续轮询会被服务端限流（error_code=7 访问太频繁），
         // 一被限流用户手机上的"确认"就抢不到，扫码等于白扫。
         // 未扫码时 4s 一次（少打扰抖音、降低撞限流的概率），扫码确认后 1.5s 一次（尽快拿到登录态）。
-        int IQrLoginProvider.PollIntervalMs { get { return _qrLastStatus == "scan" ? 1500 : 4000; } }
+        int IQrLoginProvider.PollIntervalMs
+        {
+            get
+            {
+                // 签名页：扫码前 3s 一次；已扫码 2.5s 一次（>=2.5s 才不会被 passport 判成高频）。
+                if (_qsSigned != null) return _qsSignedScanned ? 2500 : 3000;
+                return _qrLastStatus == "scan" ? 1500 : 4000;
+            }
+        }
 
         public async Task<string> CreateQrKeyAsync(CancellationToken ct)
         {
@@ -626,72 +1443,23 @@ namespace MVPlayerNative.Platforms
                 string token = d.Str("token");
                 if (string.IsNullOrEmpty(token)) return null;
                 _lastToken = token;
-                // 记下服务端给的扫码中间页（sdk-next + uc_sdk=scan-auth），二维码就用它
+                // 记下官方扫码页（sdk-next + uc_sdk=scan-auth）。应用内二维码改用 PC 深链；
+                // 这个长 URL 只给专用 Edge/CDP 浏览器扫码流程使用。
                 string idxUrl = d.Str("qrcode_index_url");
                 _qrIndexUrl = string.IsNullOrEmpty(idxUrl)
                     ? null
                     : idxUrl.Replace("\\u0026", "&").Replace("\\u0026amp;", "&");
+                string qrPng = d.Str("qrcode");
                 Log.Info("汽水二维码已生成 token=" + token +
-                         " index=" + (string.IsNullOrEmpty(_qrIndexUrl) ? "(无，用兜底路径)" : "有"));
-                // 服务端顺手给了画好的二维码 PNG（data:image/png;base64,...），直接存下来给宿主贴，
-                // 比本地重编码可靠得多：sdk-next 那个链接 230 字节，本地 QR 编码器（只到 version 10）放不下。
-                _qrPng = DecodeDataUrl(d.Str("qrcode"));
+                         " index=" + (string.IsNullOrEmpty(_qrIndexUrl) ? "(无)" : "有") +
+                         " png=" + (string.IsNullOrEmpty(qrPng) ? "无" : qrPng.Length.ToString() + " chars"));
                 return token;
             }
             catch (Exception ex) { Log.Warn("汽水取二维码异常：" + ex.Message); return null; }
         }
 
-        /// <summary>
-        /// 服务端画好的二维码直接拿来用（宿主有 IQrPngProvider 分支会优先贴它）。
-        /// 注意：这里给的是**原始 PNG**，宿主不再自己编码，所以 sdk-next 链接多长都无所谓。
-        /// </summary>
-        Task<byte[]> MVPlayerNative.Platforms.IQrPngProvider.CreateQrPngAsync(CancellationToken ct)
-        {
-            return Task.Run(delegate
-            {
-                try
-                {
-                    // 关键：每次都重新取码，token 与 PNG 必须一起换。
-                    // 旧实现只在 _qrPng 为空时才请求，过期自动刷新会直接返回上一张旧图，
-                    // 而 _lastToken 仍是已失效的 token，轮询第一次就 Expired，
-                    // 宿主再刷新……形成“每 2.6 秒换一张死码”的无限循环，用户永远扫不到有效码。
-                    string token = CreateQrKeyAsync(ct).GetAwaiter().GetResult();
-                    if (string.IsNullOrEmpty(token)) return null;
-                    return _qrPng;
-                }
-                catch (Exception ex) { Log.Warn("汽水二维码图片获取失败：" + ex.Message); return null; }
-            }, ct);
-        }
-
-        /// <summary>把 data:image/png;base64,xxx 解成 PNG 原始字节。</summary>
-        private static byte[] DecodeDataUrl(string s)
-        {
-            if (string.IsNullOrEmpty(s)) return null;
-            try
-            {
-                int c = s.IndexOf("base64,", StringComparison.Ordinal);
-                string b64 = c >= 0 ? s.Substring(c + 7) : s;
-                b64 = b64.Replace("\\/", "/").Replace("\r", "").Replace("\n", "").Trim();
-                return Convert.FromBase64String(b64);
-            }
-            catch { return null; }
-        }
-
         /// <summary>查询扫码状态：返回 "new"/"scan"/"ok"/"expired"/"error:码"。</summary>
-        private int _qrDiag;
         private string _qrLastStatus = "";
-
-        /// <summary>把表单拼成一行打日志用（排查 2156 时需要对整个请求逐字节对比）。</summary>
-        private static string QsFormStr(IDictionary<string, string> form)
-        {
-            var sb = new StringBuilder();
-            foreach (var kv in form)
-            {
-                if (sb.Length > 0) sb.Append('&');
-                sb.Append(kv.Key).Append('=').Append(kv.Value);
-            }
-            return sb.ToString();
-        }
 
         // 上一次看到的 cookie 登录态，用于日志去重（每 4s 一次轮询不能刷屏）
         private string _lastJar = "";
@@ -863,7 +1631,14 @@ namespace MVPlayerNative.Platforms
                 var j = await _pc.GetAsync(PcBase + "/me?aid=386088").ConfigureAwait(false);
                 var jj = J.Parse(j);
                 int code = (int)jj.Long("error_code");
-                if (code == 1000016 || code == 1000008) { acc.Logged = false; return acc; }
+                if (code == 1000016 || code == 1000008)
+                {
+                    acc.Logged = false;
+                    acc.Note = "汽水登录已过期，请重新扫码或粘贴 Cookie";
+                    _st.Save();
+                    Log.Warn("汽水登录态已过期：error_code=" + code);
+                    return acc;
+                }
                 var mi = jj.At("my_info");
                 if (mi.IsNull) mi = jj.At("data.my_info");
                 if (!mi.IsNull)
@@ -871,6 +1646,8 @@ namespace MVPlayerNative.Platforms
                     acc.Name = mi.Str("nickname");
                     acc.Avatar = mi.Str("avatar_url");
                     acc.Uid = mi.Str("uid");
+                    if (string.IsNullOrEmpty(acc.Uid)) acc.Uid = mi.Str("user_id");
+                    if (string.IsNullOrEmpty(acc.Uid)) acc.Uid = mi.Str("sec_uid");
                     acc.Logged = true;
                     _st.Save();
                 }
@@ -889,6 +1666,8 @@ namespace MVPlayerNative.Platforms
             {
                 _pc.LoadCookies(raw, "qishui.com");
                 _pc.LoadCookies(raw, "douyin.com");
+                _seo.LoadCookies(raw, "qishui.com");
+                _seo.LoadCookies(raw, "douyin.com");
                 _loadedCookie = raw;
             }
             catch (Exception ex) { Log.Warn("汽水 cookie 加载失败：" + ex.Message); }
@@ -961,8 +1740,9 @@ namespace MVPlayerNative.Platforms
             if (cached != null && cached.Count > 0) return cached;
             EnsureCookie();
 
-            // Luna 主站：公开歌单免登录、无签名，一次能拿 355 首（实测 2.1 MB）。
-            // 车机通道的 /playlist/detail/ 只对登录用户放行，返回 28001035，所以优先走主站。
+            // Luna 主站：公开歌单免登录，按 cursor 偏移分页（每页最多 100）。
+            // 实测 count_tracks 才是真实曲目数，count_visible 会包含已下架/隐藏项。
+            var seen = new HashSet<string>(StringComparer.Ordinal);
             long cursor = 0;
             for (int page = 0; page < 12; page++)
             {
@@ -977,22 +1757,28 @@ namespace MVPlayerNative.Platforms
                 {
                     string title = j.Str("playlist.title");
                     if (!string.IsNullOrEmpty(title)) pl.Name = title;
-                    int vis = (int)j.Long("playlist.stats.count_visible");
-                    if (vis > 0) pl.TrackCount = vis;
+                    int tracks = (int)j.Long("playlist.count_tracks");
+                    if (tracks <= 0) tracks = (int)j.Long("playlist.stats.count_visible");
+                    if (tracks > 0) pl.TrackCount = tracks;
                 }
 
-                int got = 0;
+                int rawCount = 0;
+                int added = 0;
                 foreach (var it in j.At("media_resources").Items)
                 {
+                    rawCount++;
                     var s = ToSongLuna(it.At("entity.track_wrapper.track"));
-                    if (s != null) { list.Add(s); got++; }
+                    if (s == null) continue;
+                    if (!seen.Add(s.Id)) continue;
+                    list.Add(s);
+                    added++;
                 }
-                // 库里可能重复（同一个 media 多版本），按 id 去一次重
                 long next = j.Long("next_cursor");
-                if (next <= cursor || got == 0) break;
+                if (rawCount == 0 || added == 0 || next <= cursor) break;
+                if (pl.TrackCount > 0 && list.Count >= pl.TrackCount) break;
                 cursor = next;
             }
-            Log.Info("汽水歌单曲目 " + list.Count + " 首：" + pl.Name);
+            Log.Info("汽水歌单曲目 " + list.Count + " 首（去重后）：" + pl.Name);
             if (list.Count > 0) HomeCache.SaveTracks(MVPlayerNative.Core.Src.Qishui, pl.Id, list);
             return list;
         }
@@ -1016,6 +1802,7 @@ namespace MVPlayerNative.Platforms
             s.Album = t.Str("album.name");
             s.DurationMs = (int)t.Long("duration");
             s.PicUrl = LunaCover(t.At("album.url_cover"));
+            s.Fee = t.Bool("label_info.only_vip_playable") ? 1 : 0;
             return s;
         }
 
@@ -1045,6 +1832,8 @@ namespace MVPlayerNative.Platforms
             {
                 _pc.LoadCookies(cookie, "qishui.com");
                 _pc.LoadCookies(cookie, "douyin.com");
+                _seo.LoadCookies(cookie, "qishui.com");
+                _seo.LoadCookies(cookie, "douyin.com");
                 _loadedCookie = cookie;
             }
             catch (Exception ex) { Log.Warn("汽水 cookie 加载失败：" + ex.Message); }

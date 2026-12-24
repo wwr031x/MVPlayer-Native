@@ -85,7 +85,6 @@ namespace MVPlayerNative.Player
         private const int AUDCLNT_SHAREMODE_SHARED = 0;
         private const int FLAG_EVENTCALLBACK = 0x00040000;
         private const int AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM = unchecked((int)0x80000000);
-        private const int AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY = 0x08000000;
         private const long HNS_PER_SEC = 10000000L;
 
         [DllImport("kernel32.dll")]

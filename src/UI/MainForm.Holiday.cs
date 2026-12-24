@@ -158,18 +158,6 @@ namespace MVPlayerNative.UI
             catch { }
         }
 
-        // 设置页开关（UI 入口已隐藏，方法保留供将来恢复；当前无调用方）
-        private void HolidayToggleEnabled()
-        {
-            St.HolidayEggEnabled = !St.HolidayEggEnabled;
-            St.SaveThrottled();
-            if (St.HolidayEggEnabled) _holidayBlessingDismissed = false;
-            ApplyHoliday();
-            Toast(St.HolidayEggEnabled
-                ? "圣诞彩蛋已开启（12 月 25 日当天自动出现）"
-                : "圣诞彩蛋已关闭");
-        }
-
         // 关于页连点 5 次：切换隐藏预览（发布晚于圣诞也能手动复现）
         private void HolidayAboutTap()
         {

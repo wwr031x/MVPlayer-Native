@@ -45,4 +45,30 @@ namespace MVPlayerNative.Platforms
         /// <summary>返回二维码 PNG 的原始字节；拿不到就返回 null。</summary>
         Task<byte[]> CreateQrPngAsync(CancellationToken ct);
     }
+
+    /// <summary>
+    /// 可选能力：平台的扫码确认页本身是一个可在真实浏览器中运行的官方页面。
+    /// 宿主用专用 Edge + CDP 打开该页面，让官方 JS 完成轮询/设备风控，再读取 Cookie。
+    /// </summary>
+    public interface IQrWebLoginUrlProvider
+    {
+        /// <summary>生成一次新的扫码会话，并返回可在浏览器打开的官方扫码页 URL。</summary>
+        Task<string> CreateWebLoginUrlAsync(CancellationToken ct);
+    }
+
+    /// <summary>
+    /// 可选能力：扫码确认后服务端要求“二次验证”（抖音 2046 短信验证码）的平台实现此接口。
+    /// 宿主轮询时若 SmsVerifyRequired=true 就弹出验证码输入框，把用户输入的验证码交给 SubmitSmsCodeAsync。
+    /// </summary>
+    public interface IQrSmsVerifyProvider
+    {
+        /// <summary>当前是否正在等用户输入短信验证码。</summary>
+        bool SmsVerifyRequired { get; }
+        /// <summary>给用户看的一句话提示（如“验证码已发送至 138****1234”）。</summary>
+        string SmsVerifyHint { get; }
+        /// <summary>提交验证码：Success=已登录；Waiting/Scanned=已通过、等最终确认（继续轮询）；其它=不对/失败可重试。</summary>
+        Task<QrState> SubmitSmsCodeAsync(string code, CancellationToken ct);
+        /// <summary>重新发送验证码。</summary>
+        Task<bool> ResendSmsCodeAsync(CancellationToken ct);
+    }
 }

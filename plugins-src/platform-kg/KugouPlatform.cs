@@ -165,8 +165,8 @@ namespace MVPlayerNative.Platforms
             string url = "https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=" + hash +
                          "&key=" + key + "&userid=" + UserId() + "&token=" + Uri.EscapeDataString(Token());
             string text;
-            try { text = await _net.GetAsync(url, MRef).ConfigureAwait(false); }
-            catch (Exception ex) { Log.Warn("酷狗取地址失败：" + ex.Message); return false; }
+            try { text = await _net.GetAsync(url, MRef, null, ct).ConfigureAwait(false); }
+            catch (Exception ex) { if (!ct.IsCancellationRequested) Log.Warn("酷狗取地址失败：" + ex.Message); return false; }
 
             var j = J.Parse(text);
             string stream = j.Str("url");
@@ -216,8 +216,8 @@ namespace MVPlayerNative.Platforms
             for (int ci = 0; ci < cands.Count && id == null; ci++)
             {
                 string text;
-                try { text = await _net.GetAsync(cands[ci], KgRef).ConfigureAwait(false); }
-                catch (Exception ex) { Log.Warn("酷狗歌词搜索失败：" + ex.Message); continue; }
+                try { text = await _net.GetAsync(cands[ci], KgRef, null, ct).ConfigureAwait(false); }
+                catch (Exception ex) { if (!ct.IsCancellationRequested) Log.Warn("酷狗歌词搜索失败：" + ex.Message); continue; }
                 var j = J.Parse(text);
                 long st = j.Long("status");
                 if (st != 0 && st != 200) continue;
@@ -231,8 +231,8 @@ namespace MVPlayerNative.Platforms
             string dl = "https://lyrics.kugou.com/download?ver=1&client=pc&id=" + id +
                         "&accesskey=" + Uri.EscapeDataString(access) + "&fmt=lrc&charset=utf8";
             string res;
-            try { res = await _net.GetAsync(dl, KgRef).ConfigureAwait(false); }
-            catch (Exception ex) { Log.Warn("酷狗歌词下载失败：" + ex.Message); return null; }
+            try { res = await _net.GetAsync(dl, KgRef, null, ct).ConfigureAwait(false); }
+            catch (Exception ex) { if (!ct.IsCancellationRequested) Log.Warn("酷狗歌词下载失败：" + ex.Message); return null; }
 
             var jj = J.Parse(res);
             string b64 = jj.Str("content");
@@ -269,8 +269,8 @@ namespace MVPlayerNative.Platforms
             for (int i = 0; i < urls.Length && list.Count == 0; i++)
             {
                 string text;
-                try { text = await _net.GetAsync(urls[i], KgMobileRef).ConfigureAwait(false); }
-                catch (Exception ex) { Log.Warn("酷狗歌单 " + (i + 1) + "/2 失败：" + ex.Message); continue; }
+                try { text = await _net.GetAsync(urls[i], KgMobileRef, null, ct).ConfigureAwait(false); }
+                catch (Exception ex) { if (!ct.IsCancellationRequested) Log.Warn("酷狗歌单 " + (i + 1) + "/2 失败：" + ex.Message); continue; }
                 try { list = ParseKgPlaylists(text); }
                 catch (Exception ex) { Log.Warn("酷狗歌单解析失败：" + ex.Message); }
             }
