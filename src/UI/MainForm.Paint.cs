@@ -2118,6 +2118,13 @@ namespace MVPlayerNative.UI
         private LinearGradientBrush _lyBrush;
         private string _lyBrushKey = "";
 
+        private static Color MixColor(Color a, Color b, float t)
+        {
+            t = t < 0f ? 0f : (t > 1f ? 1f : t);
+            return Color.FromArgb((int)(a.R + (b.R - a.R) * t),
+                (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
+        }
+
         private void PaintLyricsPlain(Graphics g, RectangleF area)
         {
             if (LyricLines.Count == 0)
@@ -2139,6 +2146,9 @@ namespace MVPlayerNative.UI
 
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.SetClip(area);
+            // 歌词颜色跟随「设置 → 歌词颜色」：本色用于未唱/邻句/译文，高亮色用于已唱部分。
+            Color lyricCol = St != null ? St.LyricColor : Theme.LyricA;
+            Color lyricHi = St != null ? St.LyricHiColor : Theme.LyricB;
             for (int i = first; i <= last; i++)
             {
                 float dy = (i - (float)LyricScroll);
@@ -2156,9 +2166,9 @@ namespace MVPlayerNative.UI
 
                 if (cur)
                 {
-                    // Mineradio 式巨型渐变歌词：白 → #A8F6FF → #7ECDFF 垂直裁剪 + 两层青蓝辉光
+                    // Mineradio 式巨型渐变歌词：白 → 歌词高亮色 → 歌词本色 垂直裁剪 + 两层同色辉光
                     var sz = g.MeasureString(text, f);
-                    Pen2.DrawGlow(g, Theme.LyricGlow, area.X + 8 + sz.Width / 2f, y + sz.Height * 0.44f,
+                    Pen2.DrawGlow(g, lyricCol, area.X + 8 + sz.Width / 2f, y + sz.Height * 0.44f,
                         sz.Width * 0.62f, 0.16f);
 
                     string lpKey = text + "|" + f.Size.ToString("0.0");
@@ -2176,12 +2186,12 @@ namespace MVPlayerNative.UI
                     // using 会在块结束时把它 Dispose 掉，下一帧再用就抛 ArgumentException（参数无效）。
                     var path = _lyPath;
                     {
-                        using (var pen = new Pen(Color.FromArgb(64, Theme.LyricGlow), Math.Max(3.2f, 4.4f * sc)))
+                        using (var pen = new Pen(Color.FromArgb(64, lyricCol), Math.Max(3.2f, 4.4f * sc)))
                         {
                             pen.LineJoin = LineJoin.Round;
                             g.DrawPath(pen, path);
                         }
-                        using (var pen = new Pen(Color.FromArgb(112, Theme.LyricA), Math.Max(1.4f, 2.0f * sc)))
+                        using (var pen = new Pen(Color.FromArgb(112, lyricHi), Math.Max(1.4f, 2.0f * sc)))
                         {
                             pen.LineJoin = LineJoin.Round;
                             g.DrawPath(pen, path);
@@ -2192,18 +2202,18 @@ namespace MVPlayerNative.UI
                         // 长行（60 字）时这笔开销不小。
                         int bwq = ((int)bounds.Width / 16) * 16;
                         if (bwq < 16) bwq = 16;
-                        string brKey = bwq + "|" + Theme.LyricA.ToArgb() + "|" + Theme.LyricB.ToArgb();
+                        string brKey = bwq + "|" + lyricHi.ToArgb() + "|" + lyricCol.ToArgb();
                         if (_lyBrush == null || _lyBrushKey != brKey)
                         {
                             if (_lyBrush != null) _lyBrush.Dispose();
                             var bb = new RectangleF(0, 0, bwq + 16, Math.Max(8f, bounds.Height));
-                            var nb = new LinearGradientBrush(bb, Color.White, Theme.LyricB, 90f);
+                            var nb = new LinearGradientBrush(bb, Color.White, lyricCol, 90f);
                             var blend = new ColorBlend(3);
                             blend.Colors = new Color[]
                             {
                                 Color.FromArgb(255, 255, 255, 255),
-                                Theme.LyricA,
-                                Theme.LyricB
+                                lyricHi,
+                                lyricCol
                             };
                             blend.Positions = new float[] { 0f, 0.54f, 1f };
                             nb.InterpolationColors = blend;
@@ -2216,14 +2226,14 @@ namespace MVPlayerNative.UI
                 }
                 else
                 {
-                    var col = Color.FromArgb((int)(235 * alpha), 232, 236, 246);
+                    var col = Color.FromArgb((int)(235 * alpha), MixColor(lyricCol, Color.White, 0.45f));
                     Pen2.Text(g, text, f, col, area.X + 8, y);
                 }
 
                 if (line.Trans.Length > 0)
                 {
                     var tf = Pen2.Ui(12.5f * sc);
-                    var tcol = Color.FromArgb((int)(150 * alpha), 200, 210, 225);
+                    var tcol = Color.FromArgb((int)(150 * alpha), MixColor(lyricCol, Color.White, 0.58f));
                     // 翻译的纵坐标要按主歌词的实际行高推，不能写死 27/21：
                     // 当前行是 30px 大写字母、行高约 40px，固定 +27 会让翻译压在歌词上。
                     float mainH = (cur ? 40f : 22f) * sc;

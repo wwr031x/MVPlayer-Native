@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -152,7 +152,7 @@ namespace MVPlayerNative.Plugins.MuseViz
             return wgt;
         }
 
-        /// <summary>画前后句的预览行：随滚动中心平滑上下移动，越远越淡。</summary>
+        /// <summary>画前后句的预览行：随滚动中心平滑移动，文字过长时先缩字号、再折行，绝不截断。</summary>
         private void DrawScrollNeighbor(Graphics g, int w, int index, float centerY,
             float fontSize, float maxWidth, int baseAlpha, Color col, bool shadow)
         {
@@ -161,20 +161,41 @@ namespace MVPlayerNative.Plugins.MuseViz
             if (Math.Abs(d) > 1.7f) return;
             string text = LyricAt(index);
             if (text.Length == 0) return;
-            Font ft = F(fontSize);
-            text = FitPreview(g, text, ft, maxWidth);
             float weight = LyricScrollWeight(index);
             int alpha = (int)(baseAlpha * weight);
             if (alpha < 4) return;
-            float x = (w - TW(g, text, ft)) * 0.5f;
-            float y = centerY - ft.Height * 0.5f;
-            if (shadow)
+
+            float size = fontSize;
+            float minSize = Math.Max(9f, fontSize * 0.50f);
+            Font ft = F(size);
+            while (size > minSize + 0.05f && TW(g, text, ft) > maxWidth)
             {
-                using (var sb = new SolidBrush(Color.FromArgb((int)(alpha * 0.72f), 0, 0, 0)))
-                    g.DrawString(text, ft, sb, x + 1.5f, y + 2.2f, SF);
+                size = Math.Max(minSize, size - 1f);
+                ft = F(size);
             }
+            List<WrapLine> lines;
+            if (TW(g, text, ft) > maxWidth)
+                lines = WrapText(g, text, ft, maxWidth, 4);
+            else
+            {
+                lines = new List<WrapLine>(1);
+                lines.Add(new WrapLine { Text = text, Start = 0 });
+            }
+            float lineH = ft.Height * 1.10f;
+            float totalH = lines.Count * lineH;
+            float y0 = centerY - totalH * 0.5f;
+            using (var sb = new SolidBrush(Color.FromArgb((int)(alpha * 0.72f), 0, 0, 0)))
             using (var br = new SolidBrush(Color.FromArgb(alpha, col)))
-                g.DrawString(text, ft, br, x, y, SF);
+            {
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    string lt = lines[i].Text;
+                    float x = (w - TW(g, lt, ft)) * 0.5f;
+                    float y = y0 + i * lineH + (lineH - ft.Height) * 0.5f;
+                    if (shadow) g.DrawString(lt, ft, sb, x + 1.5f, y + 2.2f, SF);
+                    g.DrawString(lt, ft, br, x, y, SF);
+                }
+            }
         }
 
         private void EnsureLyricText(string raw, Song song)
@@ -226,117 +247,137 @@ namespace MVPlayerNative.Plugins.MuseViz
 
         private void BuildWrap(Graphics g, int w, int h, string text, int maxLines, float preferred, float maxWidthScale)
         {
+            // 可读性优先于固定字号：从首选字号一路缩到 34%，目标是完整放进 maxLines 行。
+            // 若缩到最小仍多于 maxLines 行，也保留全部文字（只让步布局，不再用“…”截断）。
             string key = text + "|" + w + "x" + h + "|" + maxLines + "|" + preferred.ToString("0.#") + "|" + maxWidthScale.ToString("0.##");
             if (key == _wrapKey) return;
             _wrapKey = key;
             _wrapped = new List<WrapLine>();
             float maxW = w * maxWidthScale;
-            float[] sizes = { preferred, preferred * 0.90f, preferred * 0.80f, preferred * 0.70f, preferred * 0.60f };
-            for (int s = 0; s < sizes.Length; s++)
+            float[] ratios = { 1f, 0.92f, 0.85f, 0.78f, 0.71f, 0.64f, 0.57f, 0.50f, 0.44f, 0.38f, 0.34f };
+            float pickedSize = Math.Max(11f, preferred * ratios[ratios.Length - 1]);
+            List<WrapLine> picked = null;
+            for (int s = 0; s < ratios.Length; s++)
             {
-                float size = Math.Max(18f, sizes[s]);
+                float size = Math.Max(11f, preferred * ratios[s]);
                 Font ft = F(size, FontStyle.Bold);
                 List<WrapLine> lines = WrapText(g, text, ft, maxW, maxLines);
-                if (lines.Count <= maxLines)
-                {
-                    _wrapped = lines;
-                    _wrapFontSize = size;
-                    _wrapWidth = 0;
-                    for (int i = 0; i < lines.Count; i++)
-                        _wrapWidth = Math.Max(_wrapWidth, TW(g, lines[i].Text, ft));
-                    break;
-                }
+                picked = lines;
+                pickedSize = size;
+                if (lines.Count <= maxLines) break;
             }
-            if (_wrapped.Count == 0)
-            {
-                _wrapFontSize = Math.Max(18f, sizes[sizes.Length - 1]);
-                _wrapped = WrapText(g, text, F(_wrapFontSize, FontStyle.Bold), maxW, maxLines);
-            }
-            _wrapLineHeight = _wrapFontSize * 1.32f;
+            _wrapped = picked ?? new List<WrapLine>();
+            _wrapFontSize = pickedSize;
+            _wrapWidth = 0;
+            Font pft = F(_wrapFontSize, FontStyle.Bold);
+            for (int i = 0; i < _wrapped.Count; i++)
+                _wrapWidth = Math.Max(_wrapWidth, TW(g, _wrapped[i].Text, pft));
+            _wrapLineHeight = _wrapFontSize * 1.28f;
         }
 
+        /// <summary>按宽度折行并返回全部行；绝不截断/省略，行数由调用方选择字号来适配。</summary>
         private List<WrapLine> WrapText(Graphics g, string text, Font ft, float maxW, int maxLines)
         {
             var result = new List<WrapLine>();
             if (string.IsNullOrEmpty(text)) return result;
+            int n = text.Length;
             int i = 0;
-            while (i < text.Length)
+            while (i < n)
             {
+                while (i < n && text[i] == ' ') i++;
+                if (i >= n) break;
                 int j = i + 1;
                 int lastFit = i;
                 int lastWordFit = -1;
-                while (j <= text.Length)
+                while (j <= n)
                 {
                     string candidate = text.Substring(i, j - i);
                     if (TW(g, candidate, ft) > maxW && j - i > 1) break;
                     lastFit = j;
                     char ch = text[j - 1];
-                    if (ch == ' ' || ch == '-' || ch == '/' || ch == '，' || ch == '。' || ch == '、')
+                    if (ch == ' ' || ch == '-' || ch == '/' || ch == '，' || ch == '。' || ch == '、' || ch == ',' || ch == '.')
                         lastWordFit = j;
                     j++;
                 }
-                if (lastFit >= text.Length)
+                int end;
+                if (lastFit >= n) end = n;
+                else
                 {
-                    result.Add(new WrapLine { Text = text.Substring(i).Trim(), Start = i });
-                    break;
+                    end = lastWordFit > i ? lastWordFit : lastFit;
+                    if (end <= i) end = i + 1;
                 }
-                if (result.Count == maxLines - 1)
-                {
-                    string last = text.Substring(i);
-                    while (last.Length > 1 && TW(g, last + "…", ft) > maxW)
-                        last = last.Substring(0, last.Length - 1);
-                    result.Add(new WrapLine { Text = last + "…", Start = i });
-                    break;
-                }
-                int end = lastWordFit > i ? lastWordFit : lastFit;
-                int count = Math.Max(1, end - i);
-                result.Add(new WrapLine { Text = text.Substring(i, count).Trim(), Start = i });
-                i += count;
-                while (i < text.Length && text[i] == ' ') i++;
+                string lineText = text.Substring(i, end - i).Trim();
+                if (lineText.Length > 0)
+                    result.Add(new WrapLine { Text = lineText, Start = i });
+                i = end;
+                while (i < n && text[i] == ' ') i++;
             }
             return result;
         }
 
-        private void DrawTranslation(Graphics g, int w, int index, float y, float size, bool center, float alphaScale = 1f)
+        private void DrawTranslation(Graphics g, int w, int index, float y, float size, bool center, float alphaScale, Color col)
         {
             string text = LyricTranslation(index);
             if (text.Length == 0) return;
-            int alpha = (int)(142 * Clamp01(alphaScale));
+            int alpha = (int)(150 * Clamp01(alphaScale));
             if (alpha < 4) return;
-            Font ft = F(size);
-            text = FitPreview(g, text, ft, w * 0.72f);
-            float x = center ? (w - TW(g, text, ft)) * 0.5f : w * 0.12f;
-            g.DrawString(text, ft, BrushOf(Color.FromArgb(alpha, 184, 195, 218)), x, y, SF);
+            float maxW = w * 0.76f;
+            float fs = size;
+            float minFs = Math.Max(9.5f, size * 0.62f);
+            Font ft = F(fs);
+            while (fs > minFs + 0.05f && TW(g, text, ft) > maxW)
+            {
+                fs = Math.Max(minFs, fs - 0.75f);
+                ft = F(fs);
+            }
+            List<string> lines = new List<string>(1);
+            if (TW(g, text, ft) > maxW)
+            {
+                List<WrapLine> wrapped = WrapText(g, text, ft, maxW, 3);
+                for (int i = 0; i < wrapped.Count; i++) lines.Add(wrapped[i].Text);
+            }
+            else lines.Add(text);
+            using (var br = new SolidBrush(Color.FromArgb(alpha, col)))
+            {
+                float lineH = ft.Height * 1.12f;
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    string lt = lines[i];
+                    float x = center ? (w - TW(g, lt, ft)) * 0.5f : w * 0.12f;
+                    g.DrawString(lt, ft, br, x, y + i * lineH, SF);
+                }
+            }
         }
 
         // 稳定逐字流光：整行一次排版，以裁切高亮推进，保持词距、字号与基线不变。
         private void DrawFlowCharacters(Graphics g, WrapLine line, Font ft, float x, float y,
-            int rawLength, float globalProgress, Color tint, float enter, float time)
+            int rawLength, float globalProgress, Color baseCol, Color hiCol, float enter, float time)
         {
             if (enter <= 0f || line.Text.Length == 0) return;
             float progress = Clamp01((globalProgress * Math.Max(1, rawLength) - line.Start) /
                 line.Text.Length);
-            DrawKaraokeLine(g, x, y, line.Text, ft, progress, tint, (int)(246 * Clamp01(enter)));
+            DrawKaraokeLine(g, x, y, line.Text, ft, progress, baseCol, hiCol, (int)(246 * Clamp01(enter)));
         }
 
         private void DrawKaraokeLine(Graphics g, float x, float y, string text, Font ft,
-            float progress, Color tint, int alpha, float unsungAlpha = 0.32f)
+            float progress, Color baseCol, Color hiCol, int alpha, float unsungAlpha = 0.42f)
         {
             if (string.IsNullOrEmpty(text)) return;
             if (unsungAlpha < 0f) unsungAlpha = 0f;
             if (unsungAlpha > 1f) unsungAlpha = 1f;
-            g.DrawString(text, ft, BrushOf(Color.FromArgb((int)(alpha * unsungAlpha), 205, 213, 232)), x, y, SF);
+            g.DrawString(text, ft, BrushOf(Color.FromArgb((int)(alpha * unsungAlpha), baseCol)), x, y, SF);
             float fullW = TW(g, text, ft);
             float doneW = fullW * Clamp01(progress);
             if (doneW <= 0.1f) return;
             var old = g.Clip;
             g.SetClip(new RectangleF(x - 1f, y - 3f, doneW + 2f, ft.Height * 1.55f), CombineMode.Intersect);
-            string brushKey = text + "|" + ft.Size + "|" + x.ToString("0.##") + "|" + y.ToString("0.##") + "|" + tint.ToArgb() + "|" + alpha;
+            string brushKey = text + "|" + ft.Size + "|" + x.ToString("0.##") + "|" + y.ToString("0.##")
+                + "|" + baseCol.ToArgb() + "|" + hiCol.ToArgb() + "|" + alpha;
             if (brushKey != _karaokeBrushKey || _karaokeBrush == null)
             {
                 if (_karaokeBrush != null) { try { _karaokeBrush.Dispose(); } catch { } }
                 _karaokeBrush = new LinearGradientBrush(new RectangleF(x, y, Math.Max(1f, fullW), ft.Height * 1.2f),
-                    WithAlpha(Mix(tint, Color.White, 0.55f), alpha), WithAlpha(Mix(tint, Color.White, 0.20f), alpha), 0f);
+                    WithAlpha(Mix(hiCol, Color.White, 0.45f), alpha), WithAlpha(hiCol, alpha), 0f);
                 _karaokeBrushKey = brushKey;
             }
             g.DrawString(text, ft, _karaokeBrush, x, y, SF);

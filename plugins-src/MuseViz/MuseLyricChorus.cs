@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -23,6 +23,7 @@ namespace MVPlayerNative.Plugins.MuseViz
         private string _chorusWrapKey = "";
         private List<WrapLine> _chorusWrapLines;
         private float[] _chorusLineWidths;
+        private float _chorusWrapFontSize = 60f;
         private Bitmap _chorusBackdrop;
         private int _chorusBackdropW = -1, _chorusBackdropH = -1, _chorusBackdropKey = -1, _chorusBackdropBucket = -1;
 
@@ -160,7 +161,7 @@ namespace MVPlayerNative.Plugins.MuseViz
                 bool occupiesCenter = Math.Abs(sx - w * 0.50f) < w * 0.31f &&
                     Math.Abs(sy - h * 0.445f) < h * 0.235f;
                 if (!occupiesCenter)
-                    DrawChorusWorldPreview(g, w, h, text, sx, sy, scale, accent);
+                    DrawChorusWorldPreview(g, w, h, text, sx, sy, scale, Mix(f.LyricColor, Color.White, 0.40f));
             }
             DrawChorusWorldActive(g, w, h, f, activeText, w * 0.50f, h * 0.445f, 1f, accent);
         }
@@ -168,15 +169,28 @@ namespace MVPlayerNative.Plugins.MuseViz
         private void DrawChorusWorldActive(Graphics g, int w, int h, VizFrame f,
             string text, float sx, float sy, float scale, Color accent)
         {
-            float baseSize = Math.Min(60f, h * 0.106f);
-            Font baseFont = F(baseSize, FontStyle.Bold);
-            string wrapKey = text + "|" + w + "|" + baseSize.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+            float preferred = Math.Min(60f, h * 0.106f);
+            float maxW = w * 0.78f;
+            string wrapKey = text + "|" + w + "x" + h + "|" + preferred.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
             if (_chorusWrapLines == null || wrapKey != _chorusWrapKey)
             {
-                _chorusWrapLines = WrapText(g, text, baseFont, w * 0.76f, 2);
+                // 当前句最多 3 行：先缩字号直到完整放下，绝不截断；缩到 46% 仍超行数则保留全部文字。
+                float size = preferred;
+                float minSize = Math.Max(15f, preferred * 0.46f);
+                List<WrapLine> fitLines = null;
+                Font fitFont = null;
+                while (true)
+                {
+                    fitFont = F(size, FontStyle.Bold);
+                    fitLines = WrapText(g, text, fitFont, maxW, 3);
+                    if (fitLines.Count <= 3 || size <= minSize + 0.05f) break;
+                    size = Math.Max(minSize, size - 2f);
+                }
+                _chorusWrapFontSize = size;
+                _chorusWrapLines = fitLines;
                 _chorusLineWidths = new float[_chorusWrapLines.Count];
                 for (int i = 0; i < _chorusWrapLines.Count; i++)
-                    _chorusLineWidths[i] = TW(g, _chorusWrapLines[i].Text, baseFont);
+                    _chorusLineWidths[i] = TW(g, _chorusWrapLines[i].Text, fitFont);
                 _chorusWrapKey = wrapKey;
             }
             var lines = _chorusWrapLines;
@@ -184,9 +198,9 @@ namespace MVPlayerNative.Plugins.MuseViz
             float roll = 0.58f + 0.42f * Ease((f.Time - _lyricChangeAt) * 4.2f);
             if (roll > 1f) roll = 1f;
             sy += (1f - roll) * h * 0.022f;
-            float scaledSize = Math.Max(10f, baseSize * scale);
+            float scaledSize = Math.Max(9f, _chorusWrapFontSize * scale);
             Font drawFont = F(scaledSize, FontStyle.Bold);
-            float lineHeight = baseSize * 1.24f * scale;
+            float lineHeight = _chorusWrapFontSize * 1.26f * scale;
             float totalH = Math.Max(1, lines.Count) * lineHeight;
             float startY = sy - totalH * 0.5f;
 
@@ -199,37 +213,47 @@ namespace MVPlayerNative.Plugins.MuseViz
                 float x = sx - lineWidth * 0.5f;
                 float y = startY + i * lineHeight;
                 DrawFlowCharacters(g, line, drawFont, x, y, text.Length,
-                    _lyricProgress, accent, roll, f.Time);
+                    _lyricProgress, f.LyricColor, f.LyricHiColor, roll, f.Time);
             }
 
-            string translation = LyricTranslation(_displayIndex);
-            if (translation.Length > 0)
+            if (LyricTranslation(_displayIndex).Length > 0)
             {
-                Font baseTranslation = F(18f);
-                string value = FitPreview(g, translation, baseTranslation, w * 0.62f);
-                Font drawTranslation = F(Math.Max(9f, 18f * scale));
-                float tw = TW(g, value, baseTranslation) * scale;
-                int trAlpha = (int)(132 * roll);
-                g.DrawString(value, drawTranslation,
-                    BrushOf(Color.FromArgb(trAlpha, Mix(accent, Color.White, 0.58f))),
-                    sx - tw * 0.5f, startY + totalH + 8f * scale, SF);
+                Color trCol = Mix(f.LyricColor, Color.White, 0.50f);
+                DrawTranslation(g, w, _displayIndex, startY + totalH + 8f * scale,
+                    Math.Max(10.5f, 18f * scale), true, roll, trCol);
             }
         }
 
         private void DrawChorusWorldPreview(Graphics g, int w, int h, string text,
-            float sx, float sy, float scale, Color accent)
+            float sx, float sy, float scale, Color col)
         {
             float baseSize = Math.Min(36f, h * 0.063f);
-            Font baseFont = F(baseSize, FontStyle.Bold);
-            string value = FitPreview(g, text, baseFont, w * 0.58f);
-            float width = TW(g, value, baseFont) * scale;
-            Font drawFont = F(Math.Max(9f, baseSize * scale), FontStyle.Bold);
+            float fs = Math.Max(8f, baseSize * scale);
+            float maxW = w * 0.62f;
+            float minFs = Math.Max(7f, fs * 0.50f);
+            Font drawFont = F(fs, FontStyle.Bold);
+            while (fs > minFs + 0.05f && TW(g, text, drawFont) > maxW)
+            {
+                fs = Math.Max(minFs, fs - 0.75f);
+                drawFont = F(fs, FontStyle.Bold);
+            }
+            List<WrapLine> lines = new List<WrapLine>();
+            if (TW(g, text, drawFont) > maxW) lines = WrapText(g, text, drawFont, maxW, 3);
+            else lines.Add(new WrapLine { Text = text, Start = 0 });
             int alpha = Math.Min(152, (int)(58 + scale * 102));
             alpha = ((alpha + 2) / 4) * 4;
             if (alpha > 152) alpha = 152;
-            g.DrawString(value, drawFont,
-                BrushOf(Color.FromArgb(alpha, Mix(accent, Color.White, 0.55f))),
-                sx - width * 0.5f, sy - drawFont.Height * 0.5f, SF);
+            float lineH = drawFont.Height * 1.08f;
+            float y0 = sy - lines.Count * lineH * 0.5f;
+            using (var br = new SolidBrush(Color.FromArgb(alpha, col)))
+            {
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    string lt = lines[i].Text;
+                    float width = TW(g, lt, drawFont);
+                    g.DrawString(lt, drawFont, br, sx - width * 0.5f, y0 + i * lineH, SF);
+                }
+            }
         }
 
         private void PaintChorusField(Graphics g, int w, int h, VizFrame f, Color accent)

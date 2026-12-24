@@ -1,4 +1,4 @@
-// 播放引擎：WPF MediaPlayer 封装（WinForms 里用 WPF 播放器是唯一不需要第三方解码器的可靠方案）。
+﻿// 播放引擎：WPF MediaPlayer 封装（WinForms 里用 WPF 播放器是唯一不需要第三方解码器的可靠方案）。
 // 负责：开流 / 暂停 / seek / 音量 / 结束与失败事件 / 失败重试 / 位置轮询。
 using System;
 using System.Collections.Generic;
@@ -46,11 +46,13 @@ namespace MVPlayerNative.Player
         private bool _useWasapi;
         // ---- waveOut 后端（winmm，PCM 直推）----
         private bool _useWaveOut;
+        private bool _waveFallback;
         private int _preferredWaveDev = -1;   // -1=系统默认；否则 waveOut 设备索引
         private WaveOutPlayer _wp;
         private volatile bool _wpStop = true;
         private volatile bool _wpPaused;
         private bool _wpEnded;
+        private bool _wpDrained;
         private long _wpDurMs;
         private long _wpPosBase;
         private long _wpPlayed;
@@ -58,10 +60,21 @@ namespace MVPlayerNative.Player
         private int _wpChunks;
         private int _wpUnderRun;
         private int _wpUnderRunLastTick;
-        private System.IO.FileStream _waveDump;
-        private int _waveDumpCount;
         private readonly object _wpGate = new object();
         private MfDecoder _mfDec;
+
+        // ---- PCM 预取环形缓冲（网络抖动与解码延迟隔离）----
+        // 解码线程提前把未来 ~5 秒的 16bit PCM 解出来放进环形缓冲，waveOut 音频线程只从内存里取；
+        // 这样即使 CDN 偶发卡顿 1~2 秒，播放也不会因为拿不到下一块数据而出现“咔哒/爆音/电流声”。
+        private const int PcmRingBytes = 1024 * 1024;
+        private const int PcmChunkBytes = 8192;
+        private byte[] _pcmRing = new byte[PcmRingBytes];
+        private int _pcmReadPos, _pcmWritePos, _pcmCount;
+        private int _pcmGen;
+        private volatile bool _pcmEof;
+        private string _pcmError = "";
+        private Thread _pcmThread;
+        private readonly object _pcmLock = new object();
         private WasapiOut _wo;
         private volatile bool _wStop;
         private long _wPosBaseMs;       // seek 后的基准位置
@@ -107,7 +120,8 @@ namespace MVPlayerNative.Player
                 _rtVol = _volume;
                 if (_wo != null) _wo.Gain = (float)_volume;
                 if (_wp != null) _wp.Volume = (int)Math.Round(_volume * 100);
-                try { _mp.Volume = _volume; } catch { }
+                // 只更新已经创建过的 MediaPlayer：音量变化绝不能反向触发 COM/WMP 初始化。
+                if (_mpCore != null) { try { _mpCore.Volume = _volume; } catch { } }
             }
         }
 
@@ -116,7 +130,7 @@ namespace MVPlayerNative.Player
         {
             _rtVol = Math.Max(0, Math.Min(1, v));
             if (_wo != null) _wo.Gain = (float)_rtVol;
-            try { _mp.Volume = Math.Max(0, Math.Min(1, v)); } catch { }
+            if (_mpCore != null) { try { _mpCore.Volume = Math.Max(0, Math.Min(1, v)); } catch { } }
         }
 
         public TimeSpan Position
@@ -175,6 +189,14 @@ namespace MVPlayerNative.Player
             get { return _useWaveOut; }
         }
 
+        /// <summary>选择输出后端：0=内置 MediaPlayer，1=WASAPI（实验），2=waveOut 自渲染（支持均衡器）。</summary>
+        public void SetBackend(int backend)
+        {
+            _useWasapi = backend == 1;
+            _useWaveOut = backend == 2;
+            _waveFallback = false;
+        }
+
         /// <summary>当前实际输出设备名（waveOut 已打开时为驱动名，否则按偏好解析）。</summary>
         public string CurrentOutputDeviceName
         {
@@ -211,11 +233,12 @@ namespace MVPlayerNative.Player
                 wasPlaying = (_state == PlayState.Playing);
             }
 
-            // 具体设备只能由 waveOut 按索引打开；内置/WASAPI 走系统默认端点。
-            if (id >= 0 && !_useWaveOut)
+            // 具体设备只能由 waveOut 按索引打开；内置/WASAPI 走系统默认端点。回退态下切设备也重新启用 waveOut。
+            if ((id >= 0 || _waveFallback) && !_useWaveOut)
             {
                 _useWasapi = false;
                 _useWaveOut = true;
+                _waveFallback = false;
             }
 
             if (!_useWaveOut)
@@ -246,6 +269,18 @@ namespace MVPlayerNative.Player
         public void Open(string url, bool autoPlay = true)
         {
             if (string.IsNullOrEmpty(url)) return;
+            // 上一首 waveOut 打开失败只是该流临时回退 MediaPlayer；新的 Open 重新尝试 waveOut，
+            // 避免一次偶发失败后整个进程永久丢失均衡器后端。
+            if (_waveFallback)
+            {
+                _waveFallback = false;
+                _useWaveOut = true;
+            }
+            OpenCore(url, autoPlay);
+        }
+
+        private void OpenCore(string url, bool autoPlay)
+        {
             if (_useWaveOut) { WaveOpen(url, autoPlay); return; }
             if (_useWasapi) { WasapiOpen(url, autoPlay); return; }
             var seq = Interlocked.Increment(ref _openSeq);
@@ -406,28 +441,24 @@ namespace MVPlayerNative.Player
         private void WaveOpen(string url, bool autoPlay)
         {
             WaveStop();
+            MfDecoder dec = null;
+            WaveOutPlayer wp = null;
             try
             {
-                var dec = new MfDecoder();
+                dec = new MfDecoder();
                 dec.Open(url, 0, 0);
                 if (!dec.PcmOk)
-                {
-                    Log.Warn("[waveout] 解码器无法输出未压缩 PCM，回退 MediaPlayer");
-                    try { dec.Dispose(); } catch { }
-                    _useWaveOut = false;
                     throw new InvalidOperationException("解码器无法输出未压缩 PCM");
-                }
-                var wp = new WaveOutPlayer();
+
                 int rate = dec.SampleRate > 0 ? dec.SampleRate : 44100;
                 int ch = dec.Channels > 0 ? dec.Channels : 2;
-                if (!wp.Open(rate, ch))
-                {
-                    Log.Warn("[waveout] 打开失败，回退 MediaPlayer：" + wp.LastError);
-                    try { dec.Dispose(); } catch { }
-                    _useWaveOut = false;
-                    Open(url, autoPlay);
-                    return;
-                }
+                wp = new WaveOutPlayer();
+                wp.NeedData = new Action<byte[], int>(WaveOutNeedData);
+                wp.Drained = new Action(OnWaveDrained);
+                wp.PreferredDeviceId = _preferredWaveDev;
+
+                // 先发布流状态并启动预取，再让 waveOut 线程开始拉数据：
+                // 保证设备拿到的第一块就是真实 PCM（不是“解码器还没就绪”补的静音）。
                 lock (_wpGate)
                 {
                     _mfDec = dec;
@@ -438,68 +469,217 @@ namespace MVPlayerNative.Player
                     _wpTick0 = Environment.TickCount;
                     _wpStop = false;
                     _wpEnded = false;
-                    _wpPaused = false;
+                    _wpDrained = false;
+                    _wpPaused = !autoPlay;
                 }
-                wp.NeedData = new Action<byte[], int>(WaveOutNeedData);
                 _outRate = rate;
                 _outCh = ch;
                 _eq.Configure(_outRate, _outCh, _eqOn, _eqGains);
                 _eq.Reset();   // 新流清空滤波器历史，避免上一首尾态带入新歌产生瞬态
+                StartPcmPrefetch(dec);
+
+                if (!wp.Open(rate, ch, !autoPlay))
+                    throw new InvalidOperationException("waveOutOpen 失败：" + wp.LastError);
+
                 wp.Volume = (int)Math.Round(_volume * 100);
-                _state = PlayState.Playing;
+                _state = autoPlay ? PlayState.Playing : PlayState.Paused;
                 _currentUrl = url;
-                if (!autoPlay) { _wpPaused = true; wp.Pause(); }
-                if (_wpDurMs <= 0)
-                {
-                    try
-                    {
-                        _mp.Open(new Uri(url));
-                        _mp.Play();
-                        _mp.Pause();
-                        if (_mp.NaturalDuration.HasTimeSpan) _wpDurMs = (long)_mp.NaturalDuration.TimeSpan.TotalMilliseconds;
-                        CloseMp();
-                    }
-                    catch { }
-                }
+                if (_wpDurMs <= 0) Log.Warn("[waveout] 解码器未给出时长，进度将按已播时间显示");
                 Log.Info("[waveout] 已切到 waveOut 后端：" + rate + "Hz/" + ch + "ch dur=" + _wpDurMs + "ms");
                 Safe(Opened, null);
             }
             catch (Exception ex)
             {
                 Log.Warn("[waveout] 打开失败，回退 MediaPlayer：" + ex.Message);
-                WaveStop();
+                _wpStop = true;
+                StopPcmPrefetch();
+                lock (_wpGate)
+                {
+                    if (ReferenceEquals(_wp, wp)) { _wp = null; _mfDec = null; }
+                }
+                if (wp != null) { try { wp.Close(); } catch { } }
+                if (dec != null) { try { dec.Dispose(); } catch { } }
                 _useWaveOut = false;
-                Open(url, autoPlay);
+                _waveFallback = true;
+                _state = PlayState.Idle;
+                OpenCore(url, autoPlay);
             }
         }
 
+        // ---------- PCM 预取线程 ----------
+
+        private void StartPcmPrefetch(MfDecoder dec)
+        {
+            int gen;
+            lock (_pcmLock)
+            {
+                _pcmGen++;
+                gen = _pcmGen;
+                _pcmReadPos = 0;
+                _pcmWritePos = 0;
+                _pcmCount = 0;
+                _pcmEof = false;
+                _pcmError = "";
+                Monitor.PulseAll(_pcmLock);
+            }
+            var th = new Thread(delegate() { PcmPrefetchLoop(dec, gen); });
+            th.IsBackground = true;
+            th.Name = "MVPlayer-PcmPrefetch";
+            lock (_pcmLock)
+            {
+                if (gen == _pcmGen) _pcmThread = th;
+            }
+            th.Start();
+            // 预取启动不再逐曲打印日志，避免高频刷盘。
+        }
+
+        private void StopPcmPrefetch()
+        {
+            Thread th;
+            lock (_pcmLock)
+            {
+                _pcmGen++;
+                _pcmReadPos = 0;
+                _pcmWritePos = 0;
+                _pcmCount = 0;
+                _pcmEof = true;
+                th = _pcmThread;
+                _pcmThread = null;
+                Monitor.PulseAll(_pcmLock);
+            }
+            if (th != null && th != Thread.CurrentThread)
+            {
+                try { th.Join(350); } catch { }
+            }
+        }
+
+        private void PcmPrefetchLoop(MfDecoder dec, int gen)
+        {
+            int ba = dec.BlockAlign > 0 ? dec.BlockAlign : 4;
+            int chunk = (PcmChunkBytes / ba) * ba;
+            if (chunk < ba) chunk = ba;
+            byte[] tmp = new byte[chunk];
+            while (true)
+            {
+                lock (_pcmLock)
+                {
+                    if (gen != _pcmGen) return;
+                    // 缓冲满就等消费；被 seek/切歌唤醒后立刻按代数退出。
+                    while (gen == _pcmGen && PcmRingBytes - _pcmCount < chunk)
+                        Monitor.Wait(_pcmLock, 100);
+                    if (gen != _pcmGen) return;
+                }
+
+                int n;
+                try { n = dec.Read(tmp, 0, chunk); }
+                catch (Exception ex)
+                {
+                    MVPlayerNative.Core.Log.Warn("[pcm] 预取读取异常 gen=" + gen + "：" + ex.Message);
+                    lock (_pcmLock)
+                    {
+                        if (gen == _pcmGen)
+                        {
+                            _pcmError = ex.Message;
+                            _pcmEof = true;
+                            Monitor.PulseAll(_pcmLock);
+                        }
+                    }
+                    return;
+                }
+                if (ba > 1) n -= n % ba;
+
+                lock (_pcmLock)
+                {
+                    if (gen != _pcmGen) return;   // seek 后旧线程读出来的数据直接丢弃
+                    if (n <= 0)
+                    {
+                        _pcmEof = true;
+                        Monitor.PulseAll(_pcmLock);
+                        // 到达流末尾由 waveOut 排空逻辑接管，无需额外日志。
+                        return;
+                    }
+                    int first = Math.Min(n, PcmRingBytes - _pcmWritePos);
+                    Buffer.BlockCopy(tmp, 0, _pcmRing, _pcmWritePos, first);
+                    if (n > first) Buffer.BlockCopy(tmp, first, _pcmRing, 0, n - first);
+                    _pcmWritePos = (_pcmWritePos + n) % PcmRingBytes;
+                    _pcmCount += n;
+                    Monitor.PulseAll(_pcmLock);
+                }
+            }
+        }
+
+        private int PcmRingTake(byte[] dst, int offset, int count)
+        {
+            int first = Math.Min(count, PcmRingBytes - _pcmReadPos);
+            Buffer.BlockCopy(_pcmRing, _pcmReadPos, dst, offset, first);
+            if (count > first) Buffer.BlockCopy(_pcmRing, 0, dst, offset + first, count - first);
+            _pcmReadPos = (_pcmReadPos + count) % PcmRingBytes;
+            _pcmCount -= count;
+            return count;
+        }
+
+        private void OnWaveDrained()
+        {
+            lock (_wpGate)
+            {
+                if (_wpStop || _wpDrained) return;
+                _wpDrained = true;
+            }
+            _state = PlayState.Idle;
+            MVPlayerNative.Core.Log.Info("[waveout] 设备缓冲播完，触发 Ended");
+            Safe(Ended, null);
+        }
+
+        /// <summary>waveOut 音频线程取数据：只读内存环形缓冲，不再直接碰网络解码。</summary>
         private void WaveOutNeedData(byte[] buf, int frames)
         {
             var dec = _mfDec;
-            if (dec == null || _wpStop || _wpPaused)
+            if (dec == null || _wpStop)
             {
                 Array.Clear(buf, 0, buf.Length);
                 return;
             }
-            int ba = dec.BlockAlign > 0 ? dec.BlockAlign : 4;
-            int want = frames * ba;
-            if (want > buf.Length) want = buf.Length;
+            int ech = dec.Channels > 0 ? dec.Channels : 2;
+            int eba = dec.BlockAlign > 0 ? dec.BlockAlign : ech * 2;
+            int want = frames * eba;
+            if (want > buf.Length) want = (buf.Length / eba) * eba;
             int got = 0;
-            while (got < want)
+            bool eof = false;
+            string err = "";
+
+            lock (_pcmLock)
             {
-                int n;
-                try { n = dec.Read(buf, got, want - got); }
-                catch { n = 0; }
-                if (n <= 0) break;
-                got += n;
-                if (dec.Eof) break;
+                int gen = _pcmGen;
+                while (got < want)
+                {
+                    if (_wpStop || _wpPaused || gen != _pcmGen) break;
+                    int need = want - got;
+                    if (_pcmCount >= need)
+                    {
+                        got += PcmRingTake(buf, got, need);
+                        Monitor.PulseAll(_pcmLock);
+                        continue;
+                    }
+                    if (_pcmEof)
+                    {
+                        if (_pcmCount > 0)
+                        {
+                            got += PcmRingTake(buf, got, Math.Min(_pcmCount, need));
+                            Monitor.PulseAll(_pcmLock);
+                        }
+                        eof = true;
+                        err = _pcmError ?? "";
+                        break;
+                    }
+                    // 等待预取线程补数据；此时设备上通常还有 2~3 个缓冲在播，不会断音。
+                    Monitor.Wait(_pcmLock, 30);
+                }
             }
-            // 不足部分必须清零，否则残留上一块数据 => 明显的爆音
+
             if (got < want)
             {
                 Array.Clear(buf, got, want - got);
-                // 诊断：播放中途解码/网络供给不足（非 EOF）会补静音，连续出现即卡顿/爆音来源
-                if (!dec.Eof)
+                if (!eof && !_wpStop && !_wpPaused)
                 {
                     _wpUnderRun++;
                     int nowTick = Environment.TickCount;
@@ -507,69 +687,41 @@ namespace MVPlayerNative.Player
                     {
                         _wpUnderRunLastTick = nowTick;
                         MVPlayerNative.Core.Log.Warn("[waveout] 供给不足补静音 got=" + got + "/" + want
-                            + " ba=" + ba + " 累计=" + _wpUnderRun + " chunk=" + _wpChunks
-                            + " rtVol=" + _rtVol.ToString("F2"));
+                            + " ba=" + eba + " 累计=" + _wpUnderRun);
                     }
                 }
             }
-
-            // 十段均衡：在交给声卡之前做（PCM 是 16bit 交错，按块对齐算帧数）
-            if (_eq.Active && got > 0)
+            if (got > 0)
             {
-                int ech = dec.Channels > 0 ? dec.Channels : 2;
-                int eba = dec.BlockAlign > 0 ? dec.BlockAlign : ech * 2;
+                // 十段均衡：只处理真实有数据的部分，输出全部落在 got 字节内。
                 _eq.Process(buf, got / eba, ech);
-            }
-
-            // 调试：把真实交给声卡的 PCM 前 20 块存盘，事后判断是不是音乐波形
-            if (_waveDumpCount < 20)
-            {
-                _waveDumpCount++;
-                try
+                // 软件音量（用实时增益 _rtVol，而不是 _volume ——
+                // 切歌淡出会把 _volume 置 0，用它就会永久静音）
+                double g = _rtVol;
+                if (g < 0.999)
                 {
-                    if (_waveDump == null)
+                    if (g < 0) g = 0; else if (g > 1.2) g = 1.2;
+                    for (int i = 0; i + 1 < got; i += 2)
                     {
-                        string dp = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mvplayer-wavedump.raw");
-                        _waveDump = new System.IO.FileStream(dp, System.IO.FileMode.Create, System.IO.FileAccess.Write);
+                        short sv = (short)(buf[i] | (buf[i + 1] << 8));
+                        int iv = (int)(sv * g);
+                        if (iv > 32767) iv = 32767; else if (iv < -32768) iv = -32768;
+                        buf[i] = (byte)(iv & 0xFF);
+                        buf[i + 1] = (byte)((iv >> 8) & 0xFF);
                     }
-                    _waveDump.Write(buf, 0, want);
                 }
-                catch { }
             }
-
             _wpChunks++;
-            if (_wpChunks == 1)
+            if (eof)
             {
-                int peak = 0;
-                int lim = want < 4000 ? want : 4000;
-                for (int q = 0; q + 1 < lim; q += 2)
+                if (!string.IsNullOrEmpty(err)) Log.Warn("[waveout] 预取解码中断：" + err);
+                WaveOutPlayer wpRef = _wp;
+                if (!_wpEnded && wpRef != null)
                 {
-                    short sv0 = (short)(buf[q] | (buf[q + 1] << 8));
-                    int a0 = sv0 < 0 ? -sv0 : sv0;
-                    if (a0 > peak) peak = a0;
+                    _wpEnded = true;
+                    // 到达 EOF，直接通知 waveOut 排空缓冲。
+                    wpRef.PlayedToEnd();
                 }
-                MVPlayerNative.Core.Log.Info("[waveout] chunk=" + _wpChunks + " got=" + got + " want=" + want
-                    + " peak=" + peak + " rtVol=" + _rtVol.ToString("F2"));
-            }
-
-            // 软件音量（用实时增益 _rtVol，而不是 _volume ——
-            // 切歌淡出会把 _volume 置 0，用它就会永久静音）
-            double g = _rtVol;
-            if (g < 0.999)
-            {
-                for (int i = 0; i + 1 < want; i += 2)
-                {
-                    short sv = (short)(buf[i] | (buf[i + 1] << 8));
-                    int iv = (int)(sv * g);
-                    if (iv > 32767) iv = 32767; else if (iv < -32768) iv = -32768;
-                    buf[i] = (byte)(iv & 0xFF);
-                    buf[i + 1] = (byte)((iv >> 8) & 0xFF);
-                }
-            }
-            if (dec.Eof && !_wpEnded)
-            {
-                _wpEnded = true;
-                _wp.PlayedToEnd();
             }
         }
 
@@ -593,11 +745,14 @@ namespace MVPlayerNative.Player
             if (ms < 0) ms = 0;
 
             // 先停喂并清空 waveOut 已排队的旧缓冲（内部与 write 串行），
-            // 再定位解码器，最后按原播放状态恢复，避免 seek 瞬间旧 PCM 与新位置拼接产生“砰”。
+            // 再停预取、定位解码器，最后按原播放状态恢复，避免 seek 瞬间旧 PCM 与新位置拼接产生“砰”。
             bool wasPlaying = _state == PlayState.Playing;
+            // seek 只保留失败日志。
             try { if (_wp != null) _wp.PauseAndFlush(); } catch { }
-            try { dec.SeekMs(ms); } catch { }
+            StopPcmPrefetch();
+            try { dec.SeekMs(ms); } catch (Exception ex) { Log.Warn("[waveout] seek 失败：" + ex.Message); }
             try { _eq.Reset(); } catch { }
+            // seek 完成无需日志。
 
             lock (_wpGate)
             {
@@ -605,10 +760,14 @@ namespace MVPlayerNative.Player
                 _wpPlayed = 0;
                 _wpTick0 = Environment.TickCount;
                 _wpEnded = false;
+                _wpDrained = false;
             }
-            if (_wp != null) _wp.ResumeEof();
+            WaveOutPlayer wpRef = _wp;
+            if (wpRef != null) wpRef.ResumeEof();
+            StartPcmPrefetch(dec);
 
             if (wasPlaying) WavePlay();
+            else { _wpPaused = true; }
         }
 
         private void WavePlay()
@@ -640,6 +799,7 @@ namespace MVPlayerNative.Player
         {
             _wpStop = true;
             _wpPaused = false;
+            StopPcmPrefetch();
             WaveOutPlayer wp = null;
             MfDecoder dec = null;
             lock (_wpGate)
@@ -837,6 +997,7 @@ namespace MVPlayerNative.Player
 
         public void Dispose()
         {
+            try { WaveStop(); } catch { }
             try { WasapiStop(); } catch { }
             try { CloseMp(); } catch { }
         }

@@ -40,6 +40,11 @@ namespace MVPlayerNative.Core
         /// <summary>主题主色，取自封面或用户设置。</summary>
         public Color Tint;
 
+        /// <summary>歌词本色（设置里的「歌词颜色」）；未唱/普通句与渐变起点使用。</summary>
+        public Color LyricColor = Color.FromArgb(0x7f, 0xd8, 0xff);
+        /// <summary>歌词高亮色：由歌词本色向白色提亮，已唱部分使用。</summary>
+        public Color LyricHiColor = Color.FromArgb(168, 246, 255);
+
         /// <summary>画布宽高（像素）。</summary>
         public int Width;
         public int Height;
@@ -185,6 +190,8 @@ namespace MVPlayerNative.Core
         public virtual bool VizMouseMove(string id, int x, int y) { return false; }
         public virtual bool VizMouseUp(string id, int x, int y) { return false; }
         public virtual bool VizMouseWheel(string id, int x, int y, int delta) { return false; }
+        /// <summary>双击可视化画布：用于视角/缩放回正等复位操作；返回 true 表示已消费。</summary>
+        public virtual bool VizMouseDoubleClick(string id, int x, int y) { return false; }
 
         /// <summary>
         /// 叠在界面上层的绘制（不会盖住播放控制条）。用来做角落 HUD、毛玻璃卡片之类。
@@ -609,6 +616,7 @@ namespace MVPlayerNative.Core
                     case 1: return inst.VizMouseMove(id, x, y);
                     case 2: return inst.VizMouseUp(id, x, y);
                     case 3: return inst.VizMouseWheel(id, x, y, delta);
+                    case 4: return inst.VizMouseDoubleClick(id, x, y);
                 }
             }
             catch (Exception ex)

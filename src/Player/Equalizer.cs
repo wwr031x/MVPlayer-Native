@@ -1,6 +1,6 @@
 // Equalizer —— 十段图示均衡，直接处理 16bit 交错 PCM。
-// 挂在 AudioEngine 的解码回调末尾：只有 WASAPI / waveOut 这两个后端能插进来，
-// 内置 MediaPlayer 后端没有 PCM 出口，设成内置时均衡不生效（调音台面板里有提示）。
+// 挂在 AudioEngine 的解码回调末尾：只有自渲染 PCM 通路（waveOut）能插进来，
+// 内置 MediaPlayer 后端没有 PCM 出口，设成内置时均衡不生效。
 using System;
 
 namespace MVPlayerNative.Player
@@ -10,7 +10,7 @@ namespace MVPlayerNative.Player
         public const int Bands = 10;
         private static readonly float[] Freqs = { 31f, 62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f };
 
-        // 一阶状态的双二阶（RBJ peaking），直接形 I
+        // 二阶 IIR 双二阶（RBJ peaking）
         private struct Biquad
         {
             public float B0, B1, B2, A1, A2;
@@ -21,10 +21,12 @@ namespace MVPlayerNative.Player
         private int _rate = 48000;
         private int _channels = 2;
         private bool _on;
+        private float _preamp = 1f;
         private readonly float[] _gains = new float[Bands];
         private readonly object _gate = new object();
 
         public bool Active { get { return _on; } }
+        public float Preamp { get { return _preamp; } }
 
         /// <summary>按当前设置更新系数；rate/channels 或某个增益变了才重算。</summary>
         public void Configure(int rate, int channels, bool enabled, float[] gainsDb)
@@ -33,38 +35,51 @@ namespace MVPlayerNative.Player
             if (channels <= 0) channels = 2;
             lock (_gate)
             {
-                bool need = _ch == null || rate != _rate || channels != _channels;
+                bool layoutChanged = _ch == null || rate != _rate || channels != _channels || _ch.Length != channels;
+                bool coeffChanged = layoutChanged;
                 if (gainsDb != null)
                 {
                     for (int i = 0; i < Bands; i++)
                     {
                         float v = i < gainsDb.Length ? gainsDb[i] : 0f;
-                        if (Math.Abs(v - _gains[i]) > 0.01f) need = true;
+                        if (float.IsNaN(v) || float.IsInfinity(v)) v = 0f;
+                        if (v > 12f) v = 12f; else if (v < -12f) v = -12f;
+                        if (Math.Abs(v - _gains[i]) > 0.01f) coeffChanged = true;
                         _gains[i] = v;
                     }
                 }
                 _on = enabled;
-                if (!need) return;
+                if (!coeffChanged) return;
 
                 _rate = rate;
                 _channels = channels;
-                if (_ch == null || _ch.Length != channels)
+                if (layoutChanged)
                 {
                     _ch = new Biquad[channels][];
                     for (int c = 0; c < channels; c++) _ch[c] = new Biquad[Bands];
                 }
+                // 重算系数时保留每段滤波器的历史状态（X/Y），避免拖动均衡滑块时
+                // 状态被清零造成“咔哒”瞬态；只有切歌/seek 才调用 Reset() 清状态。
                 for (int c = 0; c < channels; c++)
                     for (int b = 0; b < Bands; b++)
                     {
-                        _ch[c][b] = default(Biquad);
-                        Peaking(ref _ch[c][b], rate, Freqs[b], _gains[b]);
+                        Biquad q = _ch[c][b];
+                        Peaking(ref q, rate, Freqs[b], _gains[b]);
+                        _ch[c][b] = q;
                     }
+
+                // 为防止多段正增益叠加后削波，按最大提升量给整体留一点余量（只补 30%，
+                // 保持单个频段推子有明显提升感）；大动态峰值交给末尾软限幅处理。
+                float maxBoost = 0f;
+                for (int i = 0; i < Bands; i++) if (_gains[i] > maxBoost) maxBoost = _gains[i];
+                _preamp = (float)Math.Pow(10.0, -(maxBoost * 0.30f) / 20.0);
             }
         }
 
         /// <summary>
         /// 清空所有 biquad 的历史状态。seek / 切歌 / 输出格式变化后必须调用：
         /// 否则新位置或新歌开头会带着上一段样本的滤波记忆，产生“砰”的瞬态爆音。
+        /// 注意只清 X/Y 历史，不能把 B0..A2 系数一起清掉（清掉就等于整条均衡变全零静音）。
         /// </summary>
         public void Reset()
         {
@@ -73,7 +88,12 @@ namespace MVPlayerNative.Player
                 if (_ch == null) return;
                 for (int c = 0; c < _ch.Length; c++)
                     for (int b = 0; b < _ch[c].Length; b++)
-                        _ch[c][b] = default(Biquad);
+                    {
+                        _ch[c][b].X1 = 0f;
+                        _ch[c][b].X2 = 0f;
+                        _ch[c][b].Y1 = 0f;
+                        _ch[c][b].Y2 = 0f;
+                    }
             }
         }
 
@@ -81,32 +101,40 @@ namespace MVPlayerNative.Player
         public void Process(byte[] pcm, int frames, int channels)
         {
             if (!_on || pcm == null || frames <= 0) return;
-            Biquad[][] table;
-            lock (_gate) table = _ch;
-            if (table == null || table.Length < channels) return;
-
-            int n = frames * channels;
-            for (int i = 0; i < n; i++)
+            lock (_gate)
             {
-                int si = i * 2;
-                if (si + 1 >= pcm.Length) return;
-                int c = i % channels;
-                Biquad[] band = table[c];
-                float x = (short)(pcm[si] | (pcm[si + 1] << 8));
-                for (int b = 0; b < Bands; b++)
+                Biquad[][] table = _ch;
+                if (table == null || table.Length < channels) return;
+
+                int n = frames * channels;
+                float pre = _preamp;
+                if (pre <= 0f || float.IsNaN(pre)) pre = 1f;
+                for (int i = 0; i < n; i++)
                 {
-                    Biquad q = band[b];
-                    float y = q.B0 * x + q.B1 * q.X1 + q.B2 * q.X2 - q.A1 * q.Y1 - q.A2 * q.Y2;
-                    q.X2 = q.X1; q.X1 = x;
-                    q.Y2 = q.Y1; q.Y1 = y;
-                    band[b] = q;
-                    x = y;
+                    int si = i * 2;
+                    if (si + 1 >= pcm.Length) return;
+                    int c = i % channels;
+                    Biquad[] band = table[c];
+                    float x = (short)(pcm[si] | (pcm[si + 1] << 8));
+                    x *= pre;
+                    for (int b = 0; b < Bands; b++)
+                    {
+                        Biquad q = band[b];
+                        float y = q.B0 * x + q.B1 * q.X1 + q.B2 * q.X2 - q.A1 * q.Y1 - q.A2 * q.Y2;
+                        q.X2 = q.X1; q.X1 = x;
+                        q.Y2 = q.Y1; q.Y1 = y;
+                        band[b] = q;
+                        x = y;
+                    }
+                    // 软限幅：接近满刻度时平滑压缩，既保留冲击力又避免硬削顶的破音。
+                    if (x > 30000f || x < -30000f)
+                        x = 32767f * (float)Math.Tanh(x / 32767f);
+                    int v = (int)Math.Round(x);
+                    if (v > 32767) v = 32767;
+                    else if (v < -32768) v = -32768;
+                    pcm[si] = (byte)(v & 0xff);
+                    pcm[si + 1] = (byte)((v >> 8) & 0xff);
                 }
-                int v = (int)x;
-                if (v > 32767) v = 32767;
-                else if (v < -32768) v = -32768;
-                pcm[si] = (byte)(v & 0xff);
-                pcm[si + 1] = (byte)((v >> 8) & 0xff);
             }
         }
 

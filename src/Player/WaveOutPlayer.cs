@@ -166,6 +166,7 @@ namespace MVPlayerNative.Player
         private volatile bool _run;
         private volatile bool _paused;
         private volatile bool _eof;
+        private volatile bool _drainedSignaled;
         private int _vol = 100;
         private int _writes;
         private int _lastSlot = NBUF - 1;
@@ -185,11 +186,13 @@ namespace MVPlayerNative.Player
         /// <summary>拉取 PCM 数据：buf 待填，frames 帧数（帧 = 一个采样点 × 全部声道）。</summary>
         public Action<byte[], int> NeedData;
 
-        /// <summary>EOF 后已经通知过宿主。</summary>
-        public void PlayedToEnd() { _eof = true; }
+        /// <summary>最后一个缓冲真正播完（设备队列清空）时回调一次，宿主据此触发下一首。</summary>
+        public Action Drained;
 
-        /// <summary>seek 之后重新允许喂数据。</summary>
-        public void ResumeEof() { _eof = false; }
+        public void PlayedToEnd() { _drainedSignaled = false; _eof = true; }
+
+        /// <summary>seek / 继续播放之后重新允许喂数据。</summary>
+        public void ResumeEof() { _eof = false; _drainedSignaled = false; }
 
         public bool IsPlaying { get { return _run && !_paused; } }
         public int SampleRate { get { return _rate; } }
@@ -210,7 +213,7 @@ namespace MVPlayerNative.Player
         }
 
         /// <summary>打开设备。rate/ch 用解码器的原始格式，winmm 会自己转。</summary>
-        public bool Open(int rate, int channels)
+        public bool Open(int rate, int channels, bool startPaused = false)
         {
             Close();
             _rate = rate > 0 ? rate : 44100;
@@ -285,8 +288,9 @@ namespace MVPlayerNative.Player
                 MVPlayerNative.Core.Log.Warn("[waveout] 设备音量被置 0，已强制拉满 hr=" + hsv
                     + " now=0x" + after.ToString("X8"));
             }
-            _paused = false;
+            _paused = startPaused;
             _eof = false;
+            _drainedSignaled = false;
             _run = true;
             _lastSlot = NBUF - 1;
             _thread = new Thread(Loop);
@@ -317,7 +321,17 @@ namespace MVPlayerNative.Player
                             var h = (WAVEHDR)Marshal.PtrToStructure(_hdrPtr[i], typeof(WAVEHDR));
                             if ((h.dwFlags & WHDR_INQUEUE) != 0) { any = true; break; }
                         }
-                        if (!any) { Thread.Sleep(20); continue; }
+                        if (!any)
+                        {
+                            if (!_drainedSignaled)
+                            {
+                                _drainedSignaled = true;
+                                var cb = Drained;
+                                if (cb != null) { try { cb(); } catch { } }
+                            }
+                            Thread.Sleep(20);
+                            continue;
+                        }
                         Thread.Sleep(20);
                         continue;
                     }
@@ -396,6 +410,7 @@ namespace MVPlayerNative.Player
             if (_hwo == IntPtr.Zero) return;
             _paused = false;
             _eof = false;
+            _drainedSignaled = false;
             lock (_ioGate)
             {
                 try { waveOutRestart(_hwo); } catch { }
@@ -411,6 +426,7 @@ namespace MVPlayerNative.Player
                 _paused = true;
                 try { waveOutReset(_hwo); } catch { }
                 _eof = false;
+                _drainedSignaled = false;
                 _lastSlot = NBUF - 1;
             }
         }
@@ -425,6 +441,7 @@ namespace MVPlayerNative.Player
                 _paused = true;                       // 先让线程别写
                 try { waveOutReset(_hwo); } catch { }
                 _eof = false;
+                _drainedSignaled = false;
                 _lastSlot = NBUF - 1;
                 _paused = wasPaused;
                 if (!_paused) { try { waveOutRestart(_hwo); } catch { } }

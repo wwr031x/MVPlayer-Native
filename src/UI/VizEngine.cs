@@ -278,6 +278,15 @@ namespace MVPlayerNative.UI
                 // 位置不动时同一行内量化值不变，缓存仍可命中。
                 h = h * 31 + (int)Math.Floor(_f.PositionSec * 20.0);
                 h = h * 31 + _pvSongGen;
+                try
+                {
+                    if (_f != null && _f.St != null)
+                    {
+                        h = h * 31 + _f.St.LyricColor.ToArgb();
+                        h = h * 31 + _f.St.LyricHiColor.ToArgb();
+                    }
+                }
+                catch { }
                 Song s = _f.Now;
                 if (s != null)
                 {
@@ -366,6 +375,20 @@ namespace MVPlayerNative.UI
                 if (!MVPlayerNative.Core.PluginManager.VizMouse(id, 3, p.X - _pvBounds.X, p.Y - _pvBounds.Y, delta)) return false;
                 InvalidatePluginViz(1.2f);
                 return true;
+            }
+
+            /// <summary>双击可视化画布（封面/莫比乌斯环视角回正）。双击会先经过一次 PointerDown，这里一并清掉拖动状态。</summary>
+            public bool PluginVizPointerDoubleClick(Point p)
+            {
+                string id = Preset;
+                if (_pvBounds.Width <= 0 || !_pvBounds.Contains(p)) return false;
+                bool used = MVPlayerNative.Core.PluginManager.VizMouse(id, 4, p.X - _pvBounds.X, p.Y - _pvBounds.Y, 0);
+                if (used)
+                {
+                    _pvDrag = false;
+                    InvalidatePluginViz(1.6f);
+                }
+                return used;
             }
 
             public bool PluginVizHasPointer(string id)
@@ -640,6 +663,15 @@ namespace MVPlayerNative.UI
                 Color tint = Theme.AccentNow;
                 try { if (_f != null) tint = _f.CoverTint(); } catch { }
                 fr.Tint = tint;
+                try
+                {
+                    if (_f != null && _f.St != null)
+                    {
+                        fr.LyricColor = _f.St.LyricColor;
+                        fr.LyricHiColor = _f.St.LyricHiColor;
+                    }
+                }
+                catch { }
                 fr.Width = w;
                 fr.Height = h;
                 return fr;

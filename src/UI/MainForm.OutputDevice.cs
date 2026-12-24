@@ -451,28 +451,16 @@ namespace MVPlayerNative.UI
             St.OutputDeviceId = id;
             St.Save();
 
-            // 发布版固定内置 MediaPlayer：它跟随系统默认端点，不支持按索引即时重开。
-            // 绝不能在这里调用 SwitchOutputDevice——它在指定具体设备时会把后端偷偷切到
-            // waveOut（该通路有爆音）。蓝牙连接/断开由 Windows 自动切换默认端点。
-            bool builtin = St.AudioBackend == 0;
+            // 自渲染 waveOut 后端：按设备索引即时重开当前流并恢复进度；未在播放时只记偏好。
             string err = "";
             bool ok = false;
-            if (!builtin)
+            try
             {
-                try
-                {
-                    ok = Engine != null && Engine.SwitchOutputDevice(id, out err);
-                }
-                catch (Exception ex)
-                {
-                    err = ex.Message;
-                }
+                ok = Engine != null && Engine.SwitchOutputDevice(id, out err);
             }
-            else
+            catch (Exception ex)
             {
-                // 内置下只保存偏好；系统默认端点（id=-1）视为跟随成功。
-                ok = (id == AudioDevices.DefaultId);
-                if (!ok) err = "内置播放器跟随系统默认输出，已保存偏好";
+                err = ex.Message;
             }
 
             if (!silent)

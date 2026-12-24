@@ -179,15 +179,16 @@ namespace MVPlayerNative.UI
             Proxy.Start();
 
             Engine = new AudioEngine();
-            // 发布版固定内置 WPF MediaPlayer：自渲染 waveOut/WASAPI 在部分机器/蓝牙链路上
-            // 存在爆音，EQ 也尚未在该通路稳定；旧配置若为 1/2 一律归一化到 0，避免误触爆音。
+            // 默认走自渲染 PCM 内核（waveOut + 预取缓冲）：只有这条通路能插入十段均衡。
+            // 旧配置里的 0/1 统一迁到 2；个别网络流解码失败时引擎会自动回退内置 MediaPlayer。
             try
             {
-                if (St.AudioBackend != 0)
+                if (St.AudioBackend != 2)
                 {
-                    St.AudioBackend = 0;
+                    St.AudioBackend = 2;
                     St.SaveThrottled();
                 }
+                Engine.SetBackend(St.AudioBackend);
             }
             catch { }
             try { Engine.PreferredOutputDeviceId = St.OutputDeviceId; } catch { }
@@ -1116,6 +1117,16 @@ namespace MVPlayerNative.UI
         protected override void OnMouseDoubleClick(MouseEventArgs e)
         {
             base.OnMouseDoubleClick(e);
+
+            // 插件可视化（Mineradio 封面 / 莫比乌斯环）：双击复位视角与缩放。
+            // 双击的第二次 MouseDown 已启动过一次拖动，这里取消拖动并交给插件回正。
+            if (View == ViewMode.Now && Panel == PanelKind.None && Viz != null
+                && e.Button == MouseButtons.Left && Viz.PluginVizPointerDoubleClick(e.Location))
+            {
+                _pluginVizDrag = false;
+                Invalidate();
+                return;
+            }
 
             if (e.Y < 58)
             {

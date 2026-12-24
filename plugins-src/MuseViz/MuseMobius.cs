@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -86,6 +86,18 @@ namespace MVPlayerNative.Plugins.MuseViz
             if (id == "muse-cover") return CoverMouseUp(x, y);
             if (id != "muse-mobius") return false;
             _mobDragging = false;
+            return true;
+        }
+
+        public override bool VizMouseDoubleClick(string id, int x, int y)
+        {
+            if (id == "muse-cover") return CoverDoubleClick();
+            if (id != "muse-mobius") return false;
+            // 双击回正：回到默认正面视角与 100% 缩放。
+            _mobDragging = false;
+            _mobSpin = 0.62f;
+            _mobTilt = 0.62f;
+            _mobZoom = 1f;
             return true;
         }
 
@@ -316,7 +328,7 @@ namespace MVPlayerNative.Plugins.MuseViz
         }
 
         private void RenderMobius(int w, int h, VizFrame f, float cx, float cy, float S,
-            float pulseAge, float impact, Color accent, Color accent2)
+            float pulseAge, float impact, float beat, Color accent, Color accent2)
         {
             const int NU = MobiusNU;
             const int NV = MobiusNV;
@@ -329,8 +341,9 @@ namespace MVPlayerNative.Plugins.MuseViz
             const float roll = MobiusRoll;
             float energy = Clamp01(f.Energy);
             float bass = Clamp01(f.Bass);
-            float halfW = 0.28f * (1f + 0.08f * (float)Math.Sin(t * 0.63f) + 0.14f * energy);
-            float radius = 1f + 0.05f * bass + 0.04f * impact;
+            // 节拍驱动：鼓点到来时环带变宽、半径向外弹、并叠加一圈沿环传播的波纹。
+            float halfW = 0.28f * (1f + 0.08f * (float)Math.Sin(t * 0.63f) + 0.14f * energy + 0.17f * beat);
+            float radius = 1f + 0.05f * bass + 0.04f * impact + 0.075f * beat;
             const float camDist = 3.6f;
 
             float ca = (float)Math.Cos(spin), sa = (float)Math.Sin(spin);
@@ -349,6 +362,7 @@ namespace MVPlayerNative.Plugins.MuseViz
                 float level = Lerp(_bands[band], _bands[band + 1], bandPos - band);
                 float wave = (0.025f + 0.07f * energy) * (float)Math.Sin(u * 3f - t * 1.75f) * (0.35f + level);
                 wave += impact * 0.05f * (float)Math.Sin(u * 2f + pulseAge * 9.5f);
+                wave += beat * 0.085f * (float)Math.Sin(u * 4f + t * 3.2f);
 
                 for (int iv = 0; iv <= NV; iv++)
                 {
@@ -669,9 +683,16 @@ namespace MVPlayerNative.Plugins.MuseViz
             }
         }
 
-        private void DrawMobiusBloom(Graphics g, VizFrame f, Color accent, Color accent2, float S)
+        private void DrawMobiusBloom(Graphics g, VizFrame f, Color accent, Color accent2, float S, float beat)
         {
+            beat = Clamp01(beat);
             g.SmoothingMode = SmoothingMode.AntiAlias;
+            int haloAlpha = Clamp255((int)(26 + 46 * beat));
+            int softAlpha = Clamp255((int)(62 + 62 * beat));
+            int coreAlpha = Clamp255((int)(154 + 86 * beat));
+            float haloW = Math.Max(3f, S * 0.032f * (1f + 0.95f * beat));
+            float softW = Math.Max(1.6f, S * 0.011f * (1f + 0.70f * beat));
+            float coreW = Math.Max(0.75f, S * 0.0035f * (1f + 0.85f * beat));
             for (int row = 0; row <= MobiusNV; row += MobiusNV)
             {
                 PointF[] edge = new PointF[MobiusNU + 1];
@@ -681,9 +702,9 @@ namespace MVPlayerNative.Plugins.MuseViz
                     edge[i] = new PointF(_mobX[idx], _mobY[idx]);
                 }
                 Color glowColor = row == 0 ? accent : accent2;
-                using (Pen halo = new Pen(Color.FromArgb(26, glowColor), Math.Max(3f, S * 0.032f)))
-                using (Pen soft = new Pen(Color.FromArgb(62, Mix(glowColor, Color.White, 0.20f)), Math.Max(1.6f, S * 0.011f)))
-                using (Pen core = new Pen(Color.FromArgb(154, Mix(glowColor, Color.White, 0.58f)), Math.Max(0.75f, S * 0.0035f)))
+                using (Pen halo = new Pen(Color.FromArgb(haloAlpha, glowColor), haloW))
+                using (Pen soft = new Pen(Color.FromArgb(softAlpha, Mix(glowColor, Color.White, 0.20f + 0.18f * beat)), softW))
+                using (Pen core = new Pen(Color.FromArgb(coreAlpha, Mix(glowColor, Color.White, 0.58f + 0.20f * beat)), coreW))
                 {
                     halo.StartCap = soft.StartCap = core.StartCap = LineCap.Round;
                     halo.EndCap = soft.EndCap = core.EndCap = LineCap.Round;
@@ -700,8 +721,8 @@ namespace MVPlayerNative.Plugins.MuseViz
             int ia = iu, ib = iu + 1;
             float x = Lerp(_mobX[ia], _mobX[ib], k);
             float y = Lerp(_mobY[ia], _mobY[ib], k);
-            float r = 2.2f + f.Bass * 1.6f;
-            Glow(g, x, y, 26f + f.Bass * 12f, accent, 90);
+            float r = 2.2f + f.Bass * 1.6f + beat * 2.2f;
+            Glow(g, x, y, 26f + f.Bass * 12f + beat * 26f, accent, Clamp255((int)(90 + 60 * beat)));
             using (SolidBrush b = new SolidBrush(Color.FromArgb(235, 238, 253, 255)))
                 g.FillEllipse(b, x - r, y - r, r * 2f, r * 2f);
         }
@@ -716,9 +737,11 @@ namespace MVPlayerNative.Plugins.MuseViz
 
             float pulseAge = Math.Max(0f, f.Time - _pulseAt);
             float impact = (float)Math.Exp(-pulseAge * 4.0f);
+            // 节拍包络：MuseViz 用低频跳变 + 上升沿检测出的鼓点包络，比只跟 f.Beat 更稳更明显。
+            float beat = Clamp01(Math.Max(_beatEnv, f.Beat * 0.55f));
             // 节奏强度：整体能量 + 低频 + 鼓点脉冲共同驱动配色，强度越高封面主色占比越大、越亮。
-            float rhythm = Clamp01(0.06f + 0.38f * Clamp01(f.Energy) + 0.22f * Clamp01(f.Bass)
-                + 0.10f * Clamp01(f.Treble) + 0.46f * impact);
+            float rhythm = Clamp01(0.06f + 0.34f * Clamp01(f.Energy) + 0.18f * Clamp01(f.Bass)
+                + 0.08f * Clamp01(f.Treble) + 0.26f * impact + 0.42f * beat);
             Color cool = Color.FromArgb(82, 221, 255);
             Color violet = Color.FromArgb(170, 82, 255);
             Color coverSecond = ShiftMobiusHue(coverMain, 42f);
@@ -729,7 +752,7 @@ namespace MVPlayerNative.Plugins.MuseViz
 
             float cx = w * 0.52f;
             float cy = h * 0.53f;
-            float S = Math.Min(w * 0.215f, h * 0.262f) * _mobZoom;
+            float S = Math.Min(w * 0.215f, h * 0.262f) * _mobZoom * (1f + 0.045f * beat);
 
             EnsureMobiusCanvas(w, h);
             Color atmoTint = Mix(coverMain, violet, 0.38f);
@@ -757,13 +780,13 @@ namespace MVPlayerNative.Plugins.MuseViz
             try
             {
                 Marshal.Copy(bd.Scan0, _mobiusPixels, 0, _mobiusPixels.Length);
-                RenderMobius(w, h, f, cx, cy, S, pulseAge, impact, accent, accent2);
+                RenderMobius(w, h, f, cx, cy, S, pulseAge, impact, beat, accent, accent2);
                 Marshal.Copy(_mobiusPixels, 0, bd.Scan0, _mobiusPixels.Length);
             }
             finally { _mobiusCanvas.UnlockBits(bd); }
 
             using (Graphics cg = Graphics.FromImage(_mobiusCanvas))
-                DrawMobiusBloom(cg, f, accent, accent2, S);
+                DrawMobiusBloom(cg, f, accent, accent2, S, beat);
 
             g.DrawImageUnscaled(_mobiusCanvas, 0, 0);
 
@@ -774,35 +797,57 @@ namespace MVPlayerNative.Plugins.MuseViz
 
         private void PaintMobiusLyrics(Graphics g, int w, int h, VizFrame f, Color accent)
         {
+            Color lc = f.LyricColor;
+            Color lh = f.LyricHiColor;
+            Color neighborCol = Mix(lc, Color.White, 0.42f);
+            Color transCol = Mix(lc, Color.White, 0.50f);
             if (_displayIndex >= 0 && LyricAt(_displayIndex).Length > 0)
             {
                 string current = LyricAt(_displayIndex);
-                BuildWrap(g, w, h, current, 2, Math.Min(36f, h * 0.066f), 0.54f);
+                // 最多 3 行、宽度放宽到 64%：长句自动缩字号/折行完整显示，绝不截断。
+                BuildWrap(g, w, h, current, 3, Math.Min(36f, h * 0.062f), 0.64f);
                 Font ft = F(_wrapFontSize, FontStyle.Bold);
                 float totalH = _wrapped.Count * _wrapLineHeight;
-                float centerY = h * 0.105f + totalH * 0.45f;
+                float topMargin = h * 0.135f;
+                float centerY = topMargin + totalH * 0.5f;
                 float delta = LyricOffset(_displayIndex);
                 float activeW = LyricActiveWeight();
                 bool hasTr = LyricTranslation(_displayIndex).Length > 0;
-                float lineStep = Math.Max(totalH * 0.72f + (hasTr ? 10f : 0f), Math.Min(54f, h * 0.09f));
+                float lineStep = Math.Max(totalH * 0.78f + (hasTr ? 20f : 0f), Math.Min(58f, h * 0.095f));
                 float activeCenter = centerY + delta * lineStep;
                 float startY = activeCenter - totalH * 0.5f;
+                // 当前句（含多行）整体落在下方歌词安全区，避免顶进签名/右上歌名。
+                float minStart = topMargin;
+                if (startY < minStart)
+                {
+                    centerY += minStart - startY;
+                    activeCenter = centerY + delta * lineStep;
+                    startY = activeCenter - totalH * 0.5f;
+                }
 
                 var clipState = g.Save();
-                g.SetClip(new RectangleF(0, 0, w, h * 0.40f), CombineMode.Intersect);
+                float clipBottom = Math.Min(h * 0.46f, Math.Max(h * 0.40f, topMargin + totalH + 40f + h * 0.09f));
+                g.SetClip(new RectangleF(0, 0, w, clipBottom), CombineMode.Intersect);
 
-                Glow(g, w * 0.5f, activeCenter, Math.Min(w * 0.28f, h * 0.34f), Color.Black, 128);
+                Glow(g, w * 0.5f, activeCenter, Math.Min(w * 0.30f, h * 0.34f), Color.Black, 128);
 
                 float nearFont = Math.Max(13f, _wrapFontSize * 0.54f);
                 float farFont = Math.Max(10f, _wrapFontSize * 0.41f);
-                DrawScrollNeighbor(g, w, _displayIndex - 2, centerY + LyricOffset(_displayIndex - 2) * lineStep,
-                    farFont, w * 0.42f, 32, Color.FromArgb(185, 198, 218), true);
-                DrawScrollNeighbor(g, w, _displayIndex + 2, centerY + LyricOffset(_displayIndex + 2) * lineStep,
-                    farFont, w * 0.42f, 32, Color.FromArgb(185, 198, 218), true);
-                DrawScrollNeighbor(g, w, _displayIndex - 1, centerY + LyricOffset(_displayIndex - 1) * lineStep,
-                    nearFont, w * 0.48f, 66, Color.FromArgb(203, 212, 230), true);
-                DrawScrollNeighbor(g, w, _displayIndex + 1, centerY + LyricOffset(_displayIndex + 1) * lineStep,
-                    nearFont, w * 0.48f, 66, Color.FromArgb(203, 212, 230), true);
+                // 顶部区域只有约 1 行高，落在顶边/右上歌名高度上的前后句直接不画，避免重叠。
+                float neighborMinY = topMargin - h * 0.018f;
+                float ny;
+                ny = centerY + LyricOffset(_displayIndex - 2) * lineStep;
+                if (ny >= neighborMinY) DrawScrollNeighbor(g, w, _displayIndex - 2, ny,
+                    farFont, w * 0.50f, 34, neighborCol, true);
+                ny = centerY + LyricOffset(_displayIndex + 2) * lineStep;
+                if (ny >= neighborMinY) DrawScrollNeighbor(g, w, _displayIndex + 2, ny,
+                    farFont, w * 0.50f, 34, neighborCol, true);
+                ny = centerY + LyricOffset(_displayIndex - 1) * lineStep;
+                if (ny >= neighborMinY) DrawScrollNeighbor(g, w, _displayIndex - 1, ny,
+                    nearFont, w * 0.56f, 68, neighborCol, true);
+                ny = centerY + LyricOffset(_displayIndex + 1) * lineStep;
+                if (ny >= neighborMinY) DrawScrollNeighbor(g, w, _displayIndex + 1, ny,
+                    nearFont, w * 0.56f, 68, neighborCol, true);
 
                 int activeAlpha = (int)(255 * activeW);
                 if (activeAlpha > 4)
@@ -817,9 +862,9 @@ namespace MVPlayerNative.Plugins.MuseViz
                         using (var shadow = new SolidBrush(Color.FromArgb(shadowAlpha, 0, 0, 0)))
                             g.DrawString(line.Text, ft, shadow, x + 1.5f, y + 2.5f, SF);
                         float p = line.Text.Length == 0 ? 0f : Clamp01((done - line.Start) / line.Text.Length);
-                        DrawKaraokeLine(g, x, y, line.Text, ft, p, accent, activeAlpha);
+                        DrawKaraokeLine(g, x, y, line.Text, ft, p, lc, lh, activeAlpha, 0.70f);
                     }
-                    DrawTranslation(g, w, _displayIndex, startY + totalH + 5f, 13.5f, true, activeW);
+                    DrawTranslation(g, w, _displayIndex, startY + totalH + 5f, 14.5f, true, activeW, transCol);
                 }
                 g.Restore(clipState);
             }
@@ -829,7 +874,7 @@ namespace MVPlayerNative.Plugins.MuseViz
                 Font ft = F(22f, FontStyle.Bold);
                 title = FitPreview(g, title, ft, w * 0.56f);
                 Glow(g, w * 0.5f, h * 0.13f, w * 0.24f, Color.Black, 108);
-                using (var br = new SolidBrush(Color.FromArgb(220, 232, 241, 250)))
+                using (var br = new SolidBrush(Color.FromArgb(220, Mix(lc, Color.White, 0.35f))))
                     g.DrawString(title, ft, br, (w - TW(g, title, ft)) * 0.5f, h * 0.10f, SF);
             }
         }

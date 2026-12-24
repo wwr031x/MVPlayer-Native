@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -66,6 +66,7 @@ namespace MVPlayerNative.Plugins.MuseViz
         private float _coverZoomTarget = 1f;
         private float _coverYawVel;
         private float _coverPitchVel;
+        private int _coverLastMoveTick;
         private bool _coverDragging;
         private int _coverDragX, _coverDragY;
         private float _coverLastDx, _coverLastDy;
@@ -154,6 +155,7 @@ namespace MVPlayerNative.Plugins.MuseViz
             _coverDragging = false;
             _coverLastDx = 0f;
             _coverLastDy = 0f;
+            _coverLastMoveTick = 0;
             _coverSongRef = null;
         }
 
@@ -526,6 +528,8 @@ namespace MVPlayerNative.Plugins.MuseViz
             else if (_coverYawTarget < -twoPi) { _coverYawTarget += twoPi; _coverYaw += twoPi; }
         }
 
+        private const float CoverDragSens = 0.0024f; // rad/px：比原来的 0.006 柔 2.5 倍
+
         private bool CoverMouseDown(int x, int y)
         {
             _coverDragging = true;
@@ -535,6 +539,7 @@ namespace MVPlayerNative.Plugins.MuseViz
             _coverPitchVel = 0f;
             _coverLastDx = 0f;
             _coverLastDy = 0f;
+            _coverLastMoveTick = Environment.TickCount;
             _coverPunch = 1f;
             return true;
         }
@@ -547,11 +552,19 @@ namespace MVPlayerNative.Plugins.MuseViz
             _coverDragX = x;
             _coverDragY = y;
             if (dx == 0 && dy == 0) return false;
-            _coverYawTarget += dx * 0.006f;
-            _coverPitchTarget -= dy * 0.006f;
+            // 拖动方向和手感对齐 Mineradio：左右拖跟着鼠标转、上下拖向上抬起，
+            // 灵敏度降到 0.0024 rad/px，避免轻轻一动就甩过头。
+            _coverYawTarget += dx * CoverDragSens;
+            _coverPitchTarget += dy * CoverDragSens;
             ClampCoverCamera();
             _coverLastDx = dx;
             _coverLastDy = dy;
+            int now = Environment.TickCount;
+            float dtSec = Math.Max(0.008f, Math.Min(0.08f, (now - _coverLastMoveTick) / 1000f));
+            _coverLastMoveTick = now;
+            // 松手后的惯性按拖动速度而不是单帧位移算；上限 1.8 rad/s，约 0.28s 衰减完。
+            _coverYawVel = ClampFloat(dx * CoverDragSens / dtSec * 0.35f, -1.8f, 1.8f);
+            _coverPitchVel = ClampFloat(dy * CoverDragSens / dtSec * 0.35f, -1.6f, 1.6f);
             return true;
         }
 
@@ -559,11 +572,32 @@ namespace MVPlayerNative.Plugins.MuseViz
         {
             if (!_coverDragging) return false;
             _coverDragging = false;
-            _coverYawVel = _coverLastDx * 18f;
-            _coverPitchVel = -_coverLastDy * 18f;
             _coverLastDx = 0f;
             _coverLastDy = 0f;
             return true;
+        }
+
+        private bool CoverDoubleClick()
+        {
+            // 双击回正：只复位相机，不动纹理缓存，下一帧立刻回到正面。
+            _coverDragging = false;
+            _coverYaw = 0f;
+            _coverPitch = 0.16f;
+            _coverZoom = 1f;
+            _coverYawTarget = 0f;
+            _coverPitchTarget = 0.16f;
+            _coverZoomTarget = 1f;
+            _coverYawVel = 0f;
+            _coverPitchVel = 0f;
+            _coverLastDx = 0f;
+            _coverLastDy = 0f;
+            _coverPunch = 0.6f;
+            return true;
+        }
+
+        private static float ClampFloat(float v, float lo, float hi)
+        {
+            return v < lo ? lo : (v > hi ? hi : v);
         }
 
         private bool CoverMouseWheel(int delta)
@@ -1121,21 +1155,29 @@ namespace MVPlayerNative.Plugins.MuseViz
 
         private void PaintCoverLyrics(Graphics g, int w, int h, VizFrame f, Color accent)
         {
+            Color lc = f.LyricColor;
+            Color lh = f.LyricHiColor;
+            Color neighborCol = Mix(lc, Color.White, 0.42f);
+            Color transCol = Mix(lc, Color.White, 0.52f);
             if (_displayIndex >= 0 && LyricAt(_displayIndex).Length > 0)
             {
                 string current = LyricAt(_displayIndex);
-                BuildWrap(g, w, h, current, 2, Math.Min(42f, h * 0.072f), 0.68f);
+                BuildWrap(g, w, h, current, 3, Math.Min(42f, h * 0.072f), 0.72f);
                 Font ft = F(_wrapFontSize, FontStyle.Bold);
                 float totalH = _wrapped.Count * _wrapLineHeight;
-                float centerY = h * 0.70f;
+                float centerY = h * 0.69f;
                 float activeW = LyricActiveWeight();
                 bool hasTr = LyricTranslation(_displayIndex).Length > 0;
                 float lineStep = Math.Max(totalH * 0.78f + (hasTr ? 20f : 0f), Math.Min(h * 0.145f, 86f));
                 float activeCenter = centerY + LyricOffset(_displayIndex) * lineStep;
-                float startY = activeCenter - totalH * 0.5f;
+                float activeTop = activeCenter - totalH * 0.5f;
+                // 多行歌词整体限制在下方歌词区，避免顶到签名/歌名；超长歌词允许从 0.44h 起排。
+                float clipTop = h * 0.42f;
+                if (activeTop < clipTop) { centerY += clipTop - activeTop; activeCenter = centerY + LyricOffset(_displayIndex) * lineStep; activeTop = activeCenter - totalH * 0.5f; }
+                float startY = activeTop;
 
                 GraphicsState clipState = g.Save();
-                g.SetClip(new RectangleF(0, h * 0.44f, w, h * 0.56f), CombineMode.Intersect);
+                g.SetClip(new RectangleF(0, clipTop, w, h - clipTop), CombineMode.Intersect);
 
                 Glow(g, w * 0.5f, activeCenter, Math.Min(w * 0.42f, h * 0.31f), Color.Black, 190);
                 Glow(g, w * 0.5f, activeCenter, Math.Min(w * 0.26f, h * 0.16f), Color.Black, 135);
@@ -1143,13 +1185,13 @@ namespace MVPlayerNative.Plugins.MuseViz
                 float nearFont = Math.Max(13f, _wrapFontSize * 0.54f);
                 float farFont = Math.Max(10f, _wrapFontSize * 0.42f);
                 DrawScrollNeighbor(g, w, _displayIndex - 2, centerY + LyricOffset(_displayIndex - 2) * lineStep,
-                    farFont, w * 0.52f, 30, Color.FromArgb(200, 214, 232), true);
+                    farFont, w * 0.58f, 34, neighborCol, true);
                 DrawScrollNeighbor(g, w, _displayIndex + 2, centerY + LyricOffset(_displayIndex + 2) * lineStep,
-                    farFont, w * 0.52f, 30, Color.FromArgb(200, 214, 232), true);
+                    farFont, w * 0.58f, 34, neighborCol, true);
                 DrawScrollNeighbor(g, w, _displayIndex - 1, centerY + LyricOffset(_displayIndex - 1) * lineStep,
-                    nearFont, w * 0.62f, 62, Color.FromArgb(214, 224, 242), true);
+                    nearFont, w * 0.68f, 66, neighborCol, true);
                 DrawScrollNeighbor(g, w, _displayIndex + 1, centerY + LyricOffset(_displayIndex + 1) * lineStep,
-                    nearFont, w * 0.62f, 62, Color.FromArgb(214, 224, 242), true);
+                    nearFont, w * 0.68f, 66, neighborCol, true);
 
                 int activeAlpha = (int)(252f * activeW);
                 if (activeAlpha > 4)
@@ -1166,10 +1208,9 @@ namespace MVPlayerNative.Plugins.MuseViz
                             g.DrawString(line.Text, ft, shadow, x - 1.2f, y + 1.4f, SF);
                         }
                         float p = line.Text.Length == 0 ? 0f : Clamp01((done - line.Start) / line.Text.Length);
-                        DrawKaraokeLine(g, x, y, line.Text, ft, p,
-                            Color.FromArgb(126, 222, 255), activeAlpha, 0.78f);
+                        DrawKaraokeLine(g, x, y, line.Text, ft, p, lc, lh, activeAlpha, 0.72f);
                     }
-                    DrawTranslation(g, w, _displayIndex, startY + totalH + 5f, Math.Min(15.5f, h * 0.025f), true, activeW);
+                    DrawTranslation(g, w, _displayIndex, startY + totalH + 5f, Math.Min(15.5f, h * 0.025f), true, activeW, transCol);
                 }
                 g.Restore(clipState);
                 return;
@@ -1180,7 +1221,7 @@ namespace MVPlayerNative.Plugins.MuseViz
             Font tft = F(24f, FontStyle.Bold);
             title = FitPreview(g, title, tft, w * 0.58f);
             Glow(g, w * 0.5f, h * 0.78f, Math.Min(w * 0.26f, h * 0.20f), Color.Black, 125);
-            using (SolidBrush br = new SolidBrush(Color.FromArgb(225, 232, 242, 252)))
+            using (SolidBrush br = new SolidBrush(Color.FromArgb(225, Mix(lc, Color.White, 0.35f))))
                 g.DrawString(title, tft, br, (w - TW(g, title, tft)) * 0.5f,
                     h * 0.78f - tft.Height * 0.5f, SF);
         }

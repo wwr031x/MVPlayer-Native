@@ -906,7 +906,7 @@ namespace MVPlayerNative.UI
                 bool sel = string.Equals(St.LyricColorHex, swatch[i], StringComparison.OrdinalIgnoreCase);
                 Pen2.StrokeRound(g, b, 13, sel ? Theme.AccentNow : Theme.Alpha(Color.White, 40), sel ? 2f : 1f);
                 string hx = swatch[i];
-                SettingsHit(b, delegate { St.LyricColorHex = hx; St.SaveThrottled(); }, "歌词用这个颜色");
+                SettingsHit(b, delegate { St.LyricColorHex = hx; St.SaveThrottled(); Invalidate(); }, "歌词用这个颜色");
             }
             y += 2 * 34 + 2;
 
@@ -1033,13 +1033,12 @@ namespace MVPlayerNative.UI
                         : v == "higher" ? "音质偏好：较高（约 320k）"
                         : v == "standard" ? "音质偏好：标准" : "音质偏好：自动（平台能给什么用什么）");
                 });
-            // 发布版固定内置播放器（稳定、无爆音）；WASAPI/waveOut 实验入口已隐藏，
-            // 底层代码保留，待自渲染通路（含 EQ）稳定后再作为高级选项开放。
+            // 自渲染 PCM 内核支持实时 DSP（十段均衡），默认输出走该通路。
             Pen2.Text(g, "音频输出", Pen2.Ui(12.5f), Theme.Text, body.X, y);
             y += 24;
             var backendB = new Rectangle((int)body.X, (int)y, 220, 28);
             Pen2.FillRound(g, backendB, 14, Theme.Alpha(Theme.AccentNow, 26));
-            Pen2.TextC(g, "内置播放器 · 稳定", Pen2.Ui(10.5f), Theme.AccentNow, backendB);
+            Pen2.TextC(g, "自渲染 PCM · 均衡已接入", Pen2.Ui(10.5f), Theme.AccentNow, backendB);
             y += 38;
 
             // 输出设备：waveOut 可运行时切换；选具体设备会自动切到 waveOut 后端。
@@ -1368,43 +1367,7 @@ namespace MVPlayerNative.UI
 
         private void PaintMixerBody(Graphics g, Rectangle body)
         {
-            // 发布版固定内置 MediaPlayer：它不暴露 PCM，应用层 EQ 无法插入。
-            // 待自渲染内核（waveOut/WASAPI）爆音根治后，十段均衡会随唯一“内置”内核一起开放。
-            if (St.AudioBackend == 0)
-            {
-                // 顶部醒目提示卡：内置 MediaPlayer 不暴露 PCM，应用层 EQ 无法插入。
-                var box = new RectangleF(body.X, body.Y + 8, body.Width, 86);
-                Pen2.FillRound(g, box, 14, Theme.Alpha(Theme.Gold, 24));
-                Pen2.StrokeRound(g, box, 14, Theme.Alpha(Theme.Gold, 96), 1f);
-
-                var ic = new RectangleF(body.X + 18, body.Y + 28, 40, 40);
-                using (var gb = new LinearGradientBrush(ic,
-                    Color.FromArgb(255, 244, 210, 138), Color.FromArgb(214, 201, 150, 60), 90f))
-                {
-                    g.FillEllipse(gb, ic);
-                }
-                using (var ep = new Pen(Color.FromArgb(70, 44, 10), 2.6f)
-                {
-                    StartCap = LineCap.Round,
-                    EndCap = LineCap.Round
-                })
-                {
-                    float bx = ic.X + 11, by = ic.Y + 29;
-                    g.DrawLine(ep, bx, by, bx, by - 10);
-                    g.DrawLine(ep, bx + 6, by, bx + 6, by - 16);
-                    g.DrawLine(ep, bx + 12, by, bx + 12, by - 6);
-                    g.DrawLine(ep, bx + 18, by, bx + 18, by - 13);
-                }
-
-                float tx = body.X + 70;
-                Pen2.Text(g, "均衡器暂不可用", Pen2.Ui(13.5f, FontStyle.Bold), Theme.Gold, tx, body.Y + 20);
-                Pen2.Text(g, "内置播放器不暴露 PCM 数据，应用层均衡无法插入输出链路。",
-                    Pen2.Ui(10f), Theme.TextSub, tx, body.Y + 47);
-                Pen2.Text(g, "自渲染内核稳定后将开放十段均衡；当前可先用系统或驱动自带音效。",
-                    Pen2.Ui(9.5f), Theme.TextFaint, tx, body.Y + 68);
-                return;
-            }
-
+            // 自渲染内核已启用：十段均衡直接作用在 PCM 输出链路（EQ 默认关闭，用户启用后实时生效）。
             var eq = St.Eq;
             int n = eq.Bands.Length;
             if (_eqDrag == null || _eqDrag.Length != n) _eqDrag = new float[n];
@@ -1497,24 +1460,7 @@ namespace MVPlayerNative.UI
                 AddHit(hitR, delegate { EqDragIndex = idx; ApplyEqAt(idx, MousePos.Y); }, "拖动调整");
             }
 
-            if (St.AudioBackend == 0)
-            {
-                // 内置后端插不进 DSP：直接给一键切换入口，省得用户翻设置
-                var bw = new Rectangle(body.X + 4, body.Bottom - 44, 112, 22);
-                Pen2.FillRound(g, bw, 11, Theme.Alpha(Theme.AccentNow, 26));
-                Pen2.TextC(g, "切到 WASAPI", Pen2.Ui(9.5f, FontStyle.Bold), Theme.AccentNow, bw);
-                AddHit(bw, delegate
-                {
-                    St.AudioBackend = 1;
-                    St.Eq.Enabled = true;
-                    St.Save();
-                    Toast("已切到 WASAPI 并启用均衡，重启程序后生效");
-                }, "切换到 WASAPI 后端");
-            }
-
-            Pen2.Text(g, St.AudioBackend == 0
-                    ? "注：均衡要 WASAPI / waveOut 后端才能插进输出链路，内置播放器做不到（设置 → 渲染可切）。"
-                    : "注：十段均衡已接入输出链路，拖动实时生效。",
+            Pen2.Text(g, "注：十段均衡已接入输出链路，启停与拖动均实时生效。",
                 Pen2.Ui(9.5f), Theme.TextFaint, body.X + 4, body.Bottom - 16);
         }
 

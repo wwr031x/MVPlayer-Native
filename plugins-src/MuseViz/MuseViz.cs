@@ -1,4 +1,4 @@
-// MuseViz —— 参考 Mineradio 的封面粒子丝绸与 Folia 的动态歌词排版。
+﻿// MuseViz —— 参考 Mineradio 的封面粒子丝绸与 Folia 的动态歌词排版。
 // 全部绘制逻辑独立实现，仅使用宿主公开插件接口。
 using System;
 using System.Collections.Generic;
@@ -35,6 +35,9 @@ namespace MVPlayerNative.Plugins.MuseViz
         private readonly float[] _peaks = new float[8];
         private float _lastTime;
         private float _lastBeat;
+        private float _lastBass;
+        private float _beatEnv;
+        private float _lastBeatTriggerAt = -10f;
         private bool _beatTriggered;
         private float _pulseAt = -20f;
         private readonly Dictionary<string, Font> _fonts = new Dictionary<string, Font>();
@@ -128,10 +131,29 @@ namespace MVPlayerNative.Plugins.MuseViz
                 _bands[i] += (v - _bands[i]) * Math.Min(1f, dt * speed);
                 _peaks[i] = Math.Max(v, _peaks[i] - dt * 0.19f);
             }
-            bool beatHit = f.Beat > 0.70f && _lastBeat <= 0.70f;
-            if (beatHit) _pulseAt = f.Time;
+            // 节拍检测：既看 Beat 包络的上升沿，也看低频 Bass 的突变。
+            // 30fps/隔帧渲染时 Beat 可能连续两帧都高于阈值，单纯用“跨过 0.70”会漏拍，
+            // 所以改成“Beat 明显上升 / 低频跳变”并带 140ms 冷却，保证每个鼓点都能驱动画面。
+            float beatNow = Clamp01(f.Beat);
+            float bassNow = Clamp01(f.Bass);
+            bool beatHit = (beatNow > 0.34f && beatNow > _lastBeat + 0.06f)
+                || (beatNow > 0.62f && _lastBeat <= 0.62f)
+                || (bassNow - _lastBass > 0.10f && bassNow > 0.12f);
+            if (beatHit && f.Time - _lastBeatTriggerAt < 0.14f) beatHit = false;
+            if (beatHit)
+            {
+                _pulseAt = f.Time;
+                _lastBeatTriggerAt = f.Time;
+                _beatEnv = 1f;
+            }
+            else
+            {
+                _beatEnv *= (float)Math.Exp(-dt * 4.6f);
+                if (_beatEnv < 0.002f) _beatEnv = 0f;
+            }
             _beatTriggered = beatHit;
-            _lastBeat = f.Beat;
+            _lastBeat = beatNow;
+            _lastBass = bassNow;
 
             switch (id)
             {

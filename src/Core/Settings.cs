@@ -66,7 +66,7 @@ namespace MVPlayerNative.Core
         public string BootStyle = "3d";       // 启动动画：3d / ring / none
 
         // ---- 视觉调节 ----
-        public int AudioBackend = 0;    // 0=内置(WPF MediaPlayer) 1=WASAPI(实验) 2=waveOut(winmm)
+        public int AudioBackend = 2;    // 0=内置(WPF MediaPlayer) 1=WASAPI(实验) 2=waveOut(winmm 自渲染，支持 EQ)
         public int OutputDeviceId = -1; // -1=系统默认输出；否则为 waveOut 设备索引
         /// <summary>被用户关掉的插件 id，重启后保持关闭。</summary>
         public List<string> DisabledPlugins = new List<string>();
@@ -219,7 +219,7 @@ namespace MVPlayerNative.Core
             { "Glass", true },
             { "BeatViz", true },
             { "BootStyle", "3d" },
-            { "AudioBackend", 0 },
+            { "AudioBackend", 2 },
             { "OutputDeviceId", -1 },
             { "FpsCap", 30 },
             { "LyricColorHex", DefaultLyricColorHex },
@@ -364,7 +364,8 @@ namespace MVPlayerNative.Core
             string cbp = j.Str("customBgPath");
             s.CustomBgPath = (cbp == null) ? "" : cbp;
             int ab = (int)j.Long("audioBackend");
-            if (ab < 0 || ab > 2) ab = 0;
+            if (ab < 0 || ab > 2) ab = 2;
+            if (ab == 0) ab = 2;   // 旧版内置后端已停用：统一迁到支持均衡的自渲染内核
             s.AudioBackend = ab;
             if (!j.At("outputDeviceId").IsNull)
             {

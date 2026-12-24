@@ -1,4 +1,4 @@
-// Media Foundation 解码器（P/Invoke，无第三方依赖）。
+﻿// Media Foundation 解码器（P/Invoke，无第三方依赖）。
 // 把 HTTP 音频流解成 16bit 交错 PCM，喂给 WasapiOut。
 // 输出格式由我们指定成「48kHz / 2ch / 16bit」，MF 会自己插入重采样和声道转换，
 // 所以上层不需要再做重采样。
@@ -89,14 +89,15 @@ namespace MVPlayerNative.Player
         // 返回的正是 MF_E_ATTRIBUTENOTFOUND(0xC00D36E6) —— 五个参数假设全灭才定位到是槽位错。
         // IUnknown 占 0..2，之后：3 GetStreamSelection / 4 SetStreamSelection /
         // 5 GetNativeMediaType / 6 GetCurrentMediaType / 7 SetCurrentMediaType /
-        // 8 SetCurrentPosition / 9 ReadSample / 10 Flush /
-        // 11 GetPresentationAttribute / 12 GetCharacteristics
+        // 8 SetCurrentPosition / 9 ReadSample / 10 Flush / 11 GetServiceForStream /
+        // 12 GetPresentationAttribute / 13 GetCharacteristics
         private const int SR_VT_SET_STREAM_SELECTION = 4;
         private const int SR_VT_GET_CURRENT_MEDIA_TYPE = 6;
         private const int SR_VT_SET_CURRENT_MEDIA_TYPE = 7;
         private const int SR_VT_SET_CURRENT_POSITION = 8;
         private const int SR_VT_READ_SAMPLE = 9;
         private const int SR_VT_FLUSH = 10;
+        private const int SR_VT_GET_PRESENTATION_ATTRIBUTE = 12;
 
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         private delegate int SRSetStreamSel(IntPtr self, uint index, int selected);
@@ -112,6 +113,9 @@ namespace MVPlayerNative.Player
                                          out long timestamp, out IntPtr sample);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         private delegate int SRFlush(IntPtr self, uint index);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        private delegate int SRGetPresentationAttribute(IntPtr self, uint streamIndex, ref Guid guidAttribute, IntPtr pvarAttribute);
+        private const uint MF_SOURCE_READER_MEDIASOURCE = 0xFFFFFFFF;
 
 
         // 注意：IMFSample 继承 IMFAttributes（30 个方法），所以从 33 起：
@@ -262,7 +266,11 @@ namespace MVPlayerNative.Player
 
         private IntPtr _reader;
         private bool _eof;
-        private int _dbgN;
+        // ReadSample 返回的单个样本可能大于调用方要的长度，没拷完的部分必须留到下一次，
+        // 否则本地 WAV 等 100ms 大样本场景每次都会被截掉后半段（跳音/变速）。
+        private byte[] _leftover;
+        private int _leftoverOff;
+        private int _leftoverLen;
         private bool _baFixed;
         private static bool _mfInited;
         private static readonly object _mfGate = new object();
@@ -426,7 +434,49 @@ namespace MVPlayerNative.Player
             MVPlayerNative.Core.Log.Info("[mffmt] 输出 rate=" + SampleRate + " ch=" + Channels
                 + " bits=" + BitsPerSample + " ba=" + BlockAlign);
 
+            DurationHns = ReadDurationHns(_reader);
+            MVPlayerNative.Core.Log.Info("[mffmt] 时长 " + (DurationHns / 10000) + "ms");
+        }
 
+        private static long ReadDurationHns(IntPtr reader)
+        {
+            if (reader == IntPtr.Zero) return 0;
+            try
+            {
+                Guid key = MF_PD_DURATION;
+                IntPtr pv = Marshal.AllocCoTaskMem(32);
+                try
+                {
+                    byte[] zero = new byte[32];
+                    Marshal.Copy(zero, 0, pv, 32);
+                    var fn = VtFn<SRGetPresentationAttribute>(reader, SR_VT_GET_PRESENTATION_ATTRIBUTE);
+                    int hr = fn(reader, MF_SOURCE_READER_MEDIASOURCE, ref key, pv);
+                    if (hr == 0)
+                    {
+                        short vt = Marshal.ReadInt16(pv, 0);
+                        if (vt == 20 || vt == 21)   // VT_I8 / VT_UI8
+                        {
+                            long hns = Marshal.ReadInt64(pv, 8);
+                            if (hns > 0) return hns;
+                        }
+                    }
+                    // 媒体源没给时长时再问音频流
+                    Marshal.Copy(zero, 0, pv, 32);
+                    hr = fn(reader, MF_SOURCE_READER_FIRST_AUDIO_STREAM, ref key, pv);
+                    if (hr == 0)
+                    {
+                        short vt = Marshal.ReadInt16(pv, 0);
+                        if (vt == 20 || vt == 21)
+                        {
+                            long hns = Marshal.ReadInt64(pv, 8);
+                            if (hns > 0) return hns;
+                        }
+                    }
+                }
+                finally { Marshal.FreeCoTaskMem(pv); }
+            }
+            catch { }
+            return 0;
         }
 
         /// <summary>读一块 PCM。返回实际写入字节数；0 表示流结束。</summary>
@@ -444,9 +494,23 @@ namespace MVPlayerNative.Player
         {
             lock (_ioGate)
             {
-            if (_reader == IntPtr.Zero || _eof) return 0;
+            if (_reader == IntPtr.Zero) return 0;
+            if (maxBytes <= 0) return 0;
 
             int total = 0;
+            // 先吐出上一次大样本没拷完的尾巴
+            if (_leftoverLen > 0)
+            {
+                int take = Math.Min(maxBytes, _leftoverLen);
+                Buffer.BlockCopy(_leftover, _leftoverOff, dst, offset, take);
+                _leftoverOff += take;
+                _leftoverLen -= take;
+                if (_leftoverLen <= 0) { _leftoverLen = 0; _leftoverOff = 0; }
+                total += take;
+                if (total >= maxBytes) return total;
+            }
+            if (_eof) return total;
+
             int guard = 0;
             while (total < maxBytes)
             {
@@ -493,20 +557,27 @@ namespace MVPlayerNative.Player
                             }
                             _baFixed = true;
                             int n = (int)cur;
-                            if (_dbgN < 6)
-                            {
-                                _dbgN++;
-                                MVPlayerNative.Core.Log.Info("[mfread] max=" + max + " cur=" + cur
-                                    + " ba=" + BlockAlign + " room=" + (maxBytes - total));
-                            }
-                            int room = maxBytes - total;
-                            if (n > room) n = room;
-                            // 只拷 BlockAlign 的整数倍，否则下一块接上去就错位
+                            // 只处理 BlockAlign 的整数倍，否则下一块接上去就错位
                             if (BlockAlign > 0) n -= n % BlockAlign;
-                            if (n > 0)
+                            int room = maxBytes - total;
+                            int take = n;
+                            if (take > room) take = room;
+                            if (BlockAlign > 0) take -= take % BlockAlign;
+                            if (take > 0)
                             {
-                                Marshal.Copy(p, dst, offset + total, n);
-                                total += n;
+                                Marshal.Copy(p, dst, offset + total, take);
+                                total += take;
+                            }
+                            int rem = n - take;
+                            if (rem > 0)
+                            {
+                                // 大样本（如 WAV 一次 100ms）超过本次空间：把剩余部分缓存起来下次继续给，
+                                // 绝不能直接丢掉（丢数据 = 每 100ms 少几十毫秒，听感跳音、总时长变短）。
+                                if (_leftover == null || _leftover.Length < rem)
+                                    _leftover = new byte[rem];
+                                Marshal.Copy(IntPtr.Add(p, take), _leftover, 0, rem);
+                                _leftoverOff = 0;
+                                _leftoverLen = rem;
                             }
                         }
                         finally { VtFn<BufUnlock>(bufPtr, BUF_VT_UNLOCK)(bufPtr); }
@@ -534,21 +605,28 @@ namespace MVPlayerNative.Player
             try
             {
                 _eof = false;
-                VtFn<SRFlush>(_reader, SR_VT_FLUSH)(_reader, 0);
-                // MF 用 100ns 单位，格式 GUID 用 TIME_FORMAT_MEDIA_TIME
-                var fmt = new Guid("56a868b2-0ad4-11ce-b03a-0020af0ba770");   // TIME_FORMAT_MEDIA_TIME
-                IntPtr pv = Marshal.AllocCoTaskMem(16);
+                _leftoverOff = 0;
+                _leftoverLen = 0;
+                int hrF = VtFn<SRFlush>(_reader, SR_VT_FLUSH)(_reader, MF_SOURCE_READER_FIRST_AUDIO_STREAM);
+                // SetCurrentPosition 的时间格式必须是 GUID_NULL（100ns 单位）+ VT_I8；
+                // 以前传的“TIME_FORMAT_MEDIA_TIME”GUID 并不被所有源支持，定位失败后
+                // ReadSample 会卡在失效的队列状态里（表现就是 seek 后没声音/不结束）。
+                Guid fmt = Guid.Empty;
+                IntPtr pv = Marshal.AllocCoTaskMem(32);
                 try
                 {
-                    Marshal.WriteInt16(pv, 19);             // VT_UI8
-                    Marshal.WriteInt16(pv, 2, 0);
-                    Marshal.WriteInt32(pv, 4, 0);
+                    byte[] zero = new byte[32];
+                    Marshal.Copy(zero, 0, pv, 32);
+                    Marshal.WriteInt16(pv, 0, 20);             // VT_I8
                     Marshal.WriteInt64(pv, 8, ms * 10000L);
-                    VtFn<SRSetPosition>(_reader, SR_VT_SET_CURRENT_POSITION)(_reader, ref fmt, pv);
+                    int hrS = VtFn<SRSetPosition>(_reader, SR_VT_SET_CURRENT_POSITION)(_reader, ref fmt, pv);
+                    if (hrF != 0 || hrS != 0)
+                        MVPlayerNative.Core.Log.Warn("[mffmt] seek ms=" + ms
+                            + " flush=0x" + hrF.ToString("X8") + " set=0x" + hrS.ToString("X8"));
                 }
                 finally { Marshal.FreeCoTaskMem(pv); }
             }
-            catch { }
+            catch (Exception ex) { MVPlayerNative.Core.Log.Warn("[mffmt] seek 异常：" + ex.Message); }
             }
         }
 
