@@ -287,3 +287,10 @@ public sealed class MyPage : MVPluginBase, IViewPlugin
 | `OfficialOverlay` | `official-overlay` | 右上角时钟 + 节拍脉冲点 |
 | `OfficialStats` | `official-stats` | 整屏统计页（播放数、时长、内存、实时频谱） |
 | `OfficialTheme` | `official-theme-amber` | 琥珀配色（**暂未启用**，见上节主题的缓存问题） |
+### 官网一键直装协议（v1.0.5+）
+
+官网「官方插件」页（<https://mvplayer.localhost.cc>）的安装按钮会打开 `mvplayer://install-plugin?id=<插件 id>`。
+主程序启动时会注册 `HKCU\Software\Classes\mvplayer` 协议；收到请求后只接受内置官方目录里的插件 id，
+从官方 CDN（失败回退 GitHub `plugins-dist/`）下载 dll，强制校验内置 SHA-256 后安装到
+`%LOCALAPPDATA%\MVPlayerNative\plugins`。若目标 dll 正被运行中的 MVPlayer 占用，会先暂存到 `plugins\pending\`，
+下次启动时自动覆盖生效。运行中安装时只弹出提示，不会启动第二个播放器窗口。
