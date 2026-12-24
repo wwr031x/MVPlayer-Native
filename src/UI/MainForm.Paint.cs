@@ -477,7 +477,7 @@ namespace MVPlayerNative.UI
             swT.Restart();
 
             // ---- 右侧按钮组 ----
-            int rightEdge = W - Theme.WinBtnW * 2 - 8;
+            int rightEdge = W - Theme.WinBtnW * 3 - 8;
             float bw = 34, gap = 2;
             string[] icons = { "⌂", "✦", "文", "☰", "EQ", "◫", "⚙" };
             string[] tips = { "首页", "可视化预设", "歌词开关", "播放队列", "调音台", "插件", "设置" };
@@ -581,8 +581,33 @@ namespace MVPlayerNative.UI
             }
 
             // ---- 窗口按钮 ----
+            var fsR = new Rectangle(W - Theme.WinBtnW * 3, 0, Theme.WinBtnW, 32);
             var minR = new Rectangle(W - Theme.WinBtnW * 2, 0, Theme.WinBtnW, 32);
-            var clsR = new Rectangle(W - Theme.WinBtnW, 0, Theme.WinBtnW, 32);            if (Hover(minR)) g.FillRectangle(Pen2.B(Theme.White(28)), minR);
+            var clsR = new Rectangle(W - Theme.WinBtnW, 0, Theme.WinBtnW, 32);
+
+            if (Hover(fsR)) g.FillRectangle(Pen2.B(Theme.White(28)), fsR);
+            Color fsC = Hover(fsR) ? Theme.Text : Theme.TextDim;
+            {
+                float fcx = fsR.X + fsR.Width / 2f, fcy = 16f;
+                float hs = 5f, len = 3.4f;
+                using (var pen = new Pen(fsC, 1.35f))
+                {
+                    pen.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+                    pen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                    // 四角朝外的全屏框：只画四个 L 形角标，比字体符号更清晰
+                    g.DrawLine(pen, fcx - hs, fcy - hs, fcx - hs + len, fcy - hs);
+                    g.DrawLine(pen, fcx - hs, fcy - hs, fcx - hs, fcy - hs + len);
+                    g.DrawLine(pen, fcx + hs, fcy - hs, fcx + hs - len, fcy - hs);
+                    g.DrawLine(pen, fcx + hs, fcy - hs, fcx + hs, fcy - hs + len);
+                    g.DrawLine(pen, fcx - hs, fcy + hs, fcx - hs + len, fcy + hs);
+                    g.DrawLine(pen, fcx - hs, fcy + hs, fcx - hs, fcy + hs - len);
+                    g.DrawLine(pen, fcx + hs, fcy + hs, fcx + hs - len, fcy + hs);
+                    g.DrawLine(pen, fcx + hs, fcy + hs, fcx + hs, fcy + hs - len);
+                }
+            }
+            AddHit(fsR, ToggleFullScreen, "全屏（F11）");
+
+            if (Hover(minR)) g.FillRectangle(Pen2.B(Theme.White(28)), minR);
             Pen2.TextC(g, "–", Pen2.Ui(15f), Hover(minR) ? Theme.Text : Theme.TextDim, minR);
             AddHit(minR, MinimizeApp, "最小化");
 
@@ -632,7 +657,7 @@ namespace MVPlayerNative.UI
         private void PaintSearchBox(Graphics g)
         {
             int W = ClientSize.Width;
-            int rightEdge = W - Theme.WinBtnW * 2 - 8;
+            int rightEdge = W - Theme.WinBtnW * 3 - 8;
             float startX = rightEdge - (6 * 34 + 5 * 2) - 6 - 44;
             // 搜索框右边界要让开用户头像（头像在 startX-44，宽 32）。
             // 原来按 startX-12 算，搜索框一直怼到头像上，可点击的 Edit 控件把头像盖住，
