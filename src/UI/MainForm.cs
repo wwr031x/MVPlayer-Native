@@ -193,7 +193,6 @@ namespace MVPlayerNative.UI
             catch { }
             try { Engine.PreferredOutputDeviceId = St.OutputDeviceId; } catch { }
             InitOutputDeviceWatcher();
-            InitHolidayEgg();
             Engine.Volume = St.Volume;
             Volume = St.Volume;
             VolumeAnim = St.Volume;
@@ -336,6 +335,9 @@ namespace MVPlayerNative.UI
                 }
                 catch (Exception ex) { Log.Warn("登录态迁移异常：" + ex.Message); }
             };
+
+            // 每次启动自动检查 GitHub 新版本（避开启动动画与新手引导；发现更新才会弹出更新日志）
+            Shown += delegate { RunStartupUpdateCheck(); };
         }
 
         /// <summary>把迁移进来的 cookie 逐个送进平台做真实校验。</summary>
@@ -1053,9 +1055,6 @@ namespace MVPlayerNative.UI
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-
-            // 圣诞祝福条的关闭按钮要先拦下，否则播放页空白处的点击会被其它逻辑吞掉
-            if (e.Button == MouseButtons.Left && HolidayTryCloseBlessing(e.Location)) return;
 
             // 3D 舞台封面转盘：按下、横向拖动切歌。
             if (View == ViewMode.Now && Panel == PanelKind.None

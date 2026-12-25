@@ -13,7 +13,7 @@ namespace MVPlayerNative.Core
 
         /// <summary>
         /// 把可能带 alpha 的表面色与不透明底色混合，得到可直接赋给 Form.BackColor 的不透明色。
-        /// WinForms 窗体不支持半透明 BackColor（圣诞主题 SurfaceElevated 的 alpha=244 会抛
+        /// WinForms 窗体不支持半透明 BackColor（带 alpha 的 SurfaceElevated 直接赋值会抛
         /// “控件不支持透明的背景色”），弹窗前统一走这里。
         /// </summary>
         public static Color OpaqueOnBg(Color c)
@@ -53,8 +53,6 @@ namespace MVPlayerNative.Core
         {
             get
             {
-                // 圣诞限定皮肤激活时，强调色固定为圣诞红，不被“随封面取色”覆盖
-                if (_holiday) return HolidayAccent;
                 return _accentLive.IsEmpty ? Accent : _accentLive;
             }
         }
@@ -63,54 +61,6 @@ namespace MVPlayerNative.Core
         public static void SetAccentLive(Color c)
         {
             _accentLive = c;
-        }
-
-        // ---- 圣诞限定皮肤（仅 2026-12-25 当天，或关于页连点强制预览时开启）----
-        private static bool _holiday;
-        public static Color HolidayAccent = Color.FromArgb(224, 70, 60);   // 圣诞红
-        private static Color _bakAccent, _bakAccentDeep, _bakAccentGlow;
-        private static Color _bakGold, _bakOnAccent, _bakLyricGlow;
-        private static bool _holidayBak;
-
-        /// <summary>开启/关闭红金圣诞皮肤；关闭时恢复进入前的配色。</summary>
-        public static void SetHoliday(bool on)
-        {
-            if (on == _holiday) return;
-            if (on)
-            {
-                if (!_holidayBak)
-                {
-                    _bakAccent = Accent;
-                    _bakAccentDeep = AccentDeep;
-                    _bakAccentGlow = AccentGlow;
-                    _bakGold = Gold;
-                    _bakOnAccent = OnAccent;
-                    _bakLyricGlow = LyricGlow;
-                    _holidayBak = true;
-                }
-                _holiday = true;
-                Accent = HolidayAccent;
-                AccentDeep = Color.FromArgb(150, 30, 34);
-                AccentGlow = Color.FromArgb(70, 224, 70, 60);
-                Gold = Color.FromArgb(247, 220, 158);
-                OnAccent = Color.FromArgb(255, 244, 232);
-                LyricGlow = Color.FromArgb(150, 255, 205, 130);
-                Version++;
-            }
-            else
-            {
-                _holiday = false;
-                if (_holidayBak)
-                {
-                    Accent = _bakAccent;
-                    AccentDeep = _bakAccentDeep;
-                    AccentGlow = _bakAccentGlow;
-                    Gold = _bakGold;
-                    OnAccent = _bakOnAccent;
-                    LyricGlow = _bakLyricGlow;
-                }
-                Version++;
-            }
         }
 
         /// <summary>

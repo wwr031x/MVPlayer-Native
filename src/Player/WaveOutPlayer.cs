@@ -88,6 +88,12 @@ namespace MVPlayerNative.Player
         [DllImport("winmm.dll")]
         private static extern int waveOutGetVolume(IntPtr hwo, out uint pdwVolume);
 
+        [DllImport("winmm.dll")]
+        private static extern uint timeBeginPeriod(uint uPeriod);
+
+        [DllImport("winmm.dll")]
+        private static extern uint timeEndPeriod(uint uPeriod);
+
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private struct WAVEOUTCAPS
         {
@@ -133,6 +139,19 @@ namespace MVPlayerNative.Player
             return fallback;
         }
 
+        /// <summary>读取指定 waveOut 索引当前对应的驱动名（用于识别热插拔后索引被复用的情况）。</summary>
+        public static string DeviceNameOf(int devId)
+        {
+            try
+            {
+                var caps = new WAVEOUTCAPS();
+                if (waveOutGetDevCaps(new IntPtr(devId), ref caps, Marshal.SizeOf(typeof(WAVEOUTCAPS))) == 0)
+                    return caps.szPname ?? "";
+            }
+            catch { }
+            return "";
+        }
+
         /// <summary>设备已经真正播出去的毫秒数（waveOut 自己算的，不是我们推算的）。</summary>
         public long DevicePlayedMs()
         {
@@ -149,8 +168,11 @@ namespace MVPlayerNative.Player
         private const int WHDR_DONE = 0x00000001;
         private const int WHDR_PREPARED = 0x00000002;
         private const int WHDR_INQUEUE = 0x00000010;
-        private const int NBUF = 4;           // 4 个缓冲轮转，降低欠载概率
-        private const int MS_PER_BUF = 60;    // 每个缓冲约 60ms
+        private const int CALLBACK_EVENT = 0x00050000;
+        // 7×60ms = 420ms 设备队列：足以吸收 GC / UI 长帧（实测全屏 3D 舞台偶发 300~340ms）/ 驱动瞬时卡顿，
+        // 又不会像更大缓冲那样让音量/均衡器拖动感滞后太久。
+        private const int NBUF = 7;
+        private const int MS_PER_BUF = 60;
 
         // ---------- 状态 ----------
         private IntPtr _hwo = IntPtr.Zero;
@@ -171,7 +193,16 @@ namespace MVPlayerNative.Player
         private int _writes;
         private int _lastSlot = NBUF - 1;
         private int _writeErr;
+        private int _writeErrConsecutive;
+        private volatile bool _deviceLost;
+        private int _lastWriteTick;
         private int _devId = WAVE_MAPPER;
+        private AutoResetEvent _doneEvent;
+        private bool _timerRaised;
+
+        // 直接按偏移读写原生 WAVEHDR 的 dwFlags / dwBufferLength，避免每轮轮询都装箱分配。
+        private static readonly int HdrFlagsOffset = (int)Marshal.OffsetOf(typeof(WAVEHDR), "dwFlags");
+        private static readonly int HdrLenOffset = (int)Marshal.OffsetOf(typeof(WAVEHDR), "dwBufferLength");
 
         // 所有 waveOut 设备调用（write/pause/restart/reset/close/unprepare）都在这把锁内，
         // 避免 UI 线程 seek/切歌时的 reset 与音频线程的 write 并发 —— 那是“砰/爆”声的典型来源。
@@ -183,11 +214,37 @@ namespace MVPlayerNative.Player
         /// <summary>本次成功打开的设备名。</summary>
         public string DeviceName = "";
 
+        /// <summary>本次实际打开的 waveOut 设备索引（-1 表示 WAVE_MAPPER）。</summary>
+        public int DeviceId { get { return _devId; } }
+
+        /// <summary>连续写入失败后置真：设备句柄已失效，调用方不要再把同设备判定为可复用。</summary>
+        public bool IsDeviceLost { get { return _deviceLost; } }
+
         /// <summary>拉取 PCM 数据：buf 待填，frames 帧数（帧 = 一个采样点 × 全部声道）。</summary>
         public Action<byte[], int> NeedData;
 
         /// <summary>最后一个缓冲真正播完（设备队列清空）时回调一次，宿主据此触发下一首。</summary>
         public Action Drained;
+
+        /// <summary>连续写入失败（设备被拔出/蓝牙断开）时回调一次，宿主据此无缝切回默认设备。</summary>
+        public Action DeviceLost;
+
+        /// <summary>当前排在驱动队列里、尚未播出的 PCM 毫秒数（切换设备时用于补偿进度）。</summary>
+        public int QueuedMs()
+        {
+            lock (_ioGate)
+            {
+                if (_hwo == IntPtr.Zero || _hdrPtr == null || _blockAlign <= 0 || _rate <= 0) return 0;
+                int bytes = 0;
+                for (int i = 0; i < _hdrPtr.Length; i++)
+                {
+                    if (_hdrPtr[i] == IntPtr.Zero) continue;
+                    if ((Marshal.ReadInt32(_hdrPtr[i], HdrFlagsOffset) & WHDR_INQUEUE) != 0)
+                        bytes += Marshal.ReadInt32(_hdrPtr[i], HdrLenOffset);
+                }
+                return (int)((long)bytes * 1000 / ((long)_rate * _blockAlign));
+            }
+        }
 
         public void PlayedToEnd() { _drainedSignaled = false; _eof = true; }
 
@@ -231,14 +288,25 @@ namespace MVPlayerNative.Player
             fmt.nAvgBytesPerSec = _rate * _blockAlign;
             fmt.cbSize = 0;
 
+            // 1ms 系统定时器精度：让音频线程的短等待不被默认 15.6ms 粒度拖慢。
+            if (!_timerRaised)
+            {
+                try { timeBeginPeriod(1); _timerRaised = true; } catch { }
+            }
+            _doneEvent = new AutoResetEvent(false);
+
             int devId = PreferredDeviceId >= 0 ? PreferredDeviceId : PickDevice();
-            int hr = waveOutOpen(out _hwo, devId, ref fmt, IntPtr.Zero, IntPtr.Zero, 0);
+            // CALLBACK_EVENT：每个缓冲播完驱动就 SetEvent，音频线程不用靠 5ms 轮询猜时机。
+            int hr = waveOutOpen(out _hwo, devId, ref fmt,
+                _doneEvent.SafeWaitHandle.DangerousGetHandle(), IntPtr.Zero, CALLBACK_EVENT);
             _devId = devId;
             if (hr != 0)
             {
                 LastError = "waveOutOpen 失败 hr=" + hr;
                 MVPlayerNative.Core.Log.Warn("[waveout] " + LastError + " rate=" + _rate + " ch=" + _channels);
                 _hwo = IntPtr.Zero;
+                ReleaseTimerPeriod();
+                if (_doneEvent != null) { try { _doneEvent.Dispose(); } catch { } _doneEvent = null; }
                 return false;
             }
 
@@ -291,16 +359,40 @@ namespace MVPlayerNative.Player
             _paused = startPaused;
             _eof = false;
             _drainedSignaled = false;
+            _deviceLost = false;
+            _writeErrConsecutive = 0;
+            _lastWriteTick = 0;
             _run = true;
             _lastSlot = NBUF - 1;
             _thread = new Thread(Loop);
             _thread.IsBackground = true;
-            _thread.Priority = ThreadPriority.AboveNormal;
+            _thread.Priority = ThreadPriority.Highest;
             _thread.Start();
 
             MVPlayerNative.Core.Log.Info("[waveout] 已打开设备：dev=" + _devId + " rate=" + _rate + " ch=" + _channels
-                + " blockAlign=" + _blockAlign + " 缓冲=" + NBUF + "×" + _bufBytes + "字节");
+                + " blockAlign=" + _blockAlign + " 缓冲=" + NBUF + "×" + _bufBytes + "字节("
+                + (NBUF * MS_PER_BUF) + "ms)");
             return true;
+        }
+
+        private void ReleaseTimerPeriod()
+        {
+            if (!_timerRaised) return;
+            _timerRaised = false;
+            try { timeEndPeriod(1); } catch { }
+        }
+
+        private bool HdrInQueue(int i)
+        {
+            return (Marshal.ReadInt32(_hdrPtr[i], HdrFlagsOffset) & WHDR_INQUEUE) != 0;
+        }
+
+        private void WaitDone(int ms)
+        {
+            var ev = _doneEvent;
+            if (ev == null) { Thread.Sleep(ms); return; }
+            try { ev.WaitOne(ms); }
+            catch { Thread.Sleep(ms); }
         }
 
         private void Loop()
@@ -311,15 +403,20 @@ namespace MVPlayerNative.Player
             {
                 try
                 {
-                    if (_paused) { Thread.Sleep(15); continue; }
+                    if (_deviceLost)
+                    {
+                        // 设备已失效，停止继续消耗环形缓冲；等宿主切换设备后关闭本实例。
+                        WaitDone(20);
+                        continue;
+                    }
+                    if (_paused) { WaitDone(4); continue; }
                     if (_eof)
                     {
                         // 等最后几个缓冲播完再退出
                         bool any = false;
                         for (int i = 0; i < NBUF; i++)
                         {
-                            var h = (WAVEHDR)Marshal.PtrToStructure(_hdrPtr[i], typeof(WAVEHDR));
-                            if ((h.dwFlags & WHDR_INQUEUE) != 0) { any = true; break; }
+                            if (HdrInQueue(i)) { any = true; break; }
                         }
                         if (!any)
                         {
@@ -329,10 +426,10 @@ namespace MVPlayerNative.Player
                                 var cb = Drained;
                                 if (cb != null) { try { cb(); } catch { } }
                             }
-                            Thread.Sleep(20);
+                            WaitDone(20);
                             continue;
                         }
-                        Thread.Sleep(20);
+                        WaitDone(6);
                         continue;
                     }
 
@@ -340,20 +437,21 @@ namespace MVPlayerNative.Player
                     for (int k = 1; k <= NBUF; k++)
                     {
                         int i = (_lastSlot + k) % NBUF;
-                        var h = (WAVEHDR)Marshal.PtrToStructure(_hdrPtr[i], typeof(WAVEHDR));
-                        if ((h.dwFlags & WHDR_INQUEUE) == 0) { slot = i; break; }
+                        if (!HdrInQueue(i)) { slot = i; break; }
                     }
-                    if (slot < 0) { Thread.Sleep(5); continue; }
+                    if (slot < 0) { WaitDone(3); continue; }
 
                     // 解码/网络读取放在锁外，避免一次慢读阻塞 Pause/Flush/Close。
                     if (NeedData != null) NeedData(tmp, _bufBytes / _blockAlign);
                     else Array.Clear(tmp, 0, _bufBytes);
 
+                    bool signalLost = false;
                     // 真正写设备与 Pause/Reset/Close 串行；读取期间若已被 seek/暂停/关闭，
                     // 锁内双检后丢弃这块旧数据，绝不写入（否则 seek 瞬间会拼上旧片段产生爆音）。
                     lock (_ioGate)
                     {
-                        if (!_run || _paused) { Thread.Sleep(10); continue; }
+                        if (!_run) break;
+                        if (_paused) { continue; }
 
                         Buffer.BlockCopy(tmp, 0, _data[slot], 0, _bufBytes);
 
@@ -368,23 +466,44 @@ namespace MVPlayerNative.Player
                         h2.reserved = IntPtr.Zero;
                         Marshal.StructureToPtr(h2, _hdrPtr[slot], false);
 
+                        int now = Environment.TickCount;
                         int hr = waveOutWrite(_hwo, _hdrPtr[slot], hdrSize);
-                        _lastSlot = slot;
                         _writes++;
                         if (hr != 0)
                         {
                             _writeErr++;
+                            _writeErrConsecutive++;
                             if (_writeErr <= 3)
                                 MVPlayerNative.Core.Log.Warn("[waveout] write#" + slot + " hr=" + hr);
+                            if (_writeErrConsecutive >= 3 && !_deviceLost)
+                            {
+                                _deviceLost = true;
+                                signalLost = true;
+                            }
                             Thread.Sleep(5);
                         }
-                        else if (_writes == 1)
+                        else
                         {
-                            var chk = (WAVEHDR)Marshal.PtrToStructure(_hdrPtr[slot], typeof(WAVEHDR));
-                            MVPlayerNative.Core.Log.Info("[waveout] writes=" + _writes + " err=" + _writeErr
-                                + " slot=" + slot + " len=" + chk.dwBufferLength
-                                + " devMs=" + DevicePlayedMs() + " flags=0x" + chk.dwFlags.ToString("X"));
+                            _writeErrConsecutive = 0;
+                            _lastSlot = slot;
+                            int gap = _lastWriteTick == 0 ? 0 : unchecked(now - _lastWriteTick);
+                            if (_lastWriteTick != 0 && _writes > NBUF + 1 && gap > 200)
+                                MVPlayerNative.Core.Log.Warn("[waveout] 写入间隔 " + gap + "ms（设备缓冲队列可能已排空）");
+                            _lastWriteTick = now;
+                            if (_writes == 1)
+                            {
+                                int len = Marshal.ReadInt32(_hdrPtr[slot], HdrLenOffset);
+                                int flags = Marshal.ReadInt32(_hdrPtr[slot], HdrFlagsOffset);
+                                MVPlayerNative.Core.Log.Info("[waveout] writes=" + _writes + " err=" + _writeErr
+                                    + " slot=" + slot + " len=" + len
+                                    + " devMs=" + DevicePlayedMs() + " flags=0x" + flags.ToString("X"));
+                            }
                         }
+                    }
+                    if (signalLost)
+                    {
+                        var dl = DeviceLost;
+                        if (dl != null) { try { dl(); } catch { } }
                     }
                 }
                 catch (Exception ex)
@@ -403,6 +522,7 @@ namespace MVPlayerNative.Player
             {
                 try { waveOutPause(_hwo); } catch { }
             }
+            if (_doneEvent != null) { try { _doneEvent.Set(); } catch { } }
         }
 
         public void Resume()
@@ -411,10 +531,14 @@ namespace MVPlayerNative.Player
             _paused = false;
             _eof = false;
             _drainedSignaled = false;
+            _deviceLost = false;
+            _writeErrConsecutive = 0;
+            _lastWriteTick = Environment.TickCount;
             lock (_ioGate)
             {
                 try { waveOutRestart(_hwo); } catch { }
             }
+            if (_doneEvent != null) { try { _doneEvent.Set(); } catch { } }
         }
 
         /// <summary>丢弃所有排队数据（seek / 切歌用），并保持暂停态，由调用方决定何时 Resume。</summary>
@@ -427,8 +551,12 @@ namespace MVPlayerNative.Player
                 try { waveOutReset(_hwo); } catch { }
                 _eof = false;
                 _drainedSignaled = false;
+                _deviceLost = false;
+                _writeErrConsecutive = 0;
+                _lastWriteTick = Environment.TickCount;
                 _lastSlot = NBUF - 1;
             }
+            if (_doneEvent != null) { try { _doneEvent.Set(); } catch { } }
         }
 
         /// <summary>丢弃所有排队数据（seek / 切歌用）。</summary>
@@ -443,15 +571,20 @@ namespace MVPlayerNative.Player
                 _eof = false;
                 _drainedSignaled = false;
                 _lastSlot = NBUF - 1;
+                // seek/切歌后设备队列被清空，重新计时；否则下一次写入会把暂停/定位耗时误报成“写入间隔过长”。
+                _lastWriteTick = Environment.TickCount;
+                _writeErrConsecutive = 0;
                 _paused = wasPaused;
                 if (!_paused) { try { waveOutRestart(_hwo); } catch { } }
             }
+            if (_doneEvent != null) { try { _doneEvent.Set(); } catch { } }
         }
 
         public void Close()
         {
             _run = false;
             _paused = true;
+            if (_doneEvent != null) { try { _doneEvent.Set(); } catch { } }
 
             // 先在锁内停掉设备、清空缓冲，避免线程仍在写时 close/reset 并发。
             if (_hwo != IntPtr.Zero)
@@ -499,6 +632,13 @@ namespace MVPlayerNative.Player
             _hdrPtr = null;
             _data = null;
             _pinned = null;
+            _deviceLost = false;
+            if (_doneEvent != null)
+            {
+                try { _doneEvent.Dispose(); } catch { }
+                _doneEvent = null;
+            }
+            ReleaseTimerPeriod();
         }
 
         public void Dispose() { Close(); }

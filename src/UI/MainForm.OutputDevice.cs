@@ -20,6 +20,12 @@ namespace MVPlayerNative.UI
         private readonly HashSet<string> _btKnown = new HashSet<string>();
         private readonly HashSet<string> _btPrompted = new HashSet<string>();
 
+        // 设备轮询单飞 + 防抖：任何时刻最多一个后台 winmm 枚举，避免蓝牙热插拔时堆积阻塞。
+        private int _devPollBusy;
+        private int _devPollPending;
+        private int _btLastFallbackTick;
+        private const int BtFallbackCooldownMs = 5000;
+
         // 手机风格顶部连接横幅（非模态、自动消失）+ 系统设备变化即时触发
         private Form _btBanner;
         private System.Windows.Forms.Timer _btBannerTimer;
@@ -32,14 +38,18 @@ namespace MVPlayerNative.UI
 
         private List<AudioOutDevice> _devCache;
         private int _devCacheTick;
-
-        [System.Runtime.InteropServices.DllImport("gdi32.dll")]
-        private static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int cx, int cy);
+        private int _outputSwitchSeq;
+        private bool _outputSwitchRunning;
+        private bool _outputSwitchQueued;
+        private int _outputSwitchQueuedId;
+        private string _outputSwitchQueuedName;
+        private bool _outputSwitchQueuedSilent;
 
         private void InitOutputDeviceWatcher()
         {
             if (_btDevTimer != null) return;
             _btDevTimer = new System.Windows.Forms.Timer();
+            // 首次快速建立设备基线，之后降为 8 秒兜底轮询；热插拔主要靠 WM_DEVICECHANGE 即时触发。
             _btDevTimer.Interval = 2500;
             _btDevTimer.Tick += BtDevTimerTick;
             _btDevTimer.Start();
@@ -48,6 +58,17 @@ namespace MVPlayerNative.UI
         private void BtDevTimerTick(object sender, EventArgs e)
         {
             // 横幅是非模态的，不能再用 _btPromptOpen 阻塞轮询（否则横幅显示期间检测不到断开）。
+            QueueDevicePoll();
+        }
+
+        /// <summary>单飞后台枚举：已有任务在跑时只标记补一轮，绝不并发堆积。</summary>
+        private void QueueDevicePoll()
+        {
+            if (System.Threading.Interlocked.Exchange(ref _devPollBusy, 1) != 0)
+            {
+                System.Threading.Interlocked.Exchange(ref _devPollPending, 1);
+                return;
+            }
             System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state)
             {
                 List<AudioOutDevice> devs = null;
@@ -55,32 +76,69 @@ namespace MVPlayerNative.UI
                 catch { devs = new List<AudioOutDevice>(); }
                 try
                 {
-                    BeginInvoke((MethodInvoker)delegate { OnDevicesPolled(devs); });
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        System.Threading.Interlocked.Exchange(ref _devPollBusy, 0);
+                        try { OnDevicesPolled(devs); }
+                        catch (Exception ex)
+                        {
+                            try { Log.Warn("[audio] 设备轮询处理异常：" + ex.Message); } catch { }
+                        }
+                        if (System.Threading.Interlocked.Exchange(ref _devPollPending, 0) != 0)
+                            ScheduleDeviceChangePoll(600);
+                    });
                 }
-                catch { }
+                catch
+                {
+                    System.Threading.Interlocked.Exchange(ref _devPollBusy, 0);
+                }
             });
+        }
+
+        /// <summary>蓝牙设备常常同时暴露 Hands-Free AG 与 Stereo 两个端点；归并成同一组，只提示一次。</summary>
+        private static string BtGroupKey(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "";
+            string s = name.ToLowerInvariant();
+            s = s.Replace("hands-free ag audio", "")
+                 .Replace("hands-free ag", "")
+                 .Replace("handsfree ag", "")
+                 .Replace("hands-free", "")
+                 .Replace("handsfree", "")
+                 .Replace("a2dp", "")
+                 .Replace("stereo", "")
+                 .Replace("蓝牙", "")
+                 .Replace("耳机", "");
+            s = s.Trim('(', ')', '（', '）', ' ', '-', '_', '·');
+            return s;
+        }
+
+        private static string PickBluetoothDisplay(List<string> names)
+        {
+            if (names == null || names.Count == 0) return "";
+            for (int i = 0; i < names.Count; i++)
+            {
+                string lo = names[i].ToLowerInvariant();
+                if (lo.IndexOf("hands-free") < 0 && lo.IndexOf("handsfree") < 0) return names[i];
+            }
+            return names[0];
         }
 
         private void OnDevicesPolled(List<AudioOutDevice> devs)
         {
+            if (devs == null) devs = new List<AudioOutDevice>();
             _devCache = devs;
             _devCacheTick = Environment.TickCount;
-            if (devs == null) return;
+            if (_btDevTimer != null && _btBaselineReady && _btDevTimer.Interval != 8000)
+                _btDevTimer.Interval = 8000;
 
             var nowBt = new HashSet<string>();
-            AudioOutDevice newBt = null;
-
+            var nowBtDevices = new List<AudioOutDevice>();
             foreach (var d in devs)
             {
                 if (d.IsVirtual || !d.IsBluetooth) continue;
                 nowBt.Add(d.Name);
-
-                // 运行中新出现的蓝牙设备：即使 Windows 已把默认输出切到它，也按手机式通知弹出。
-                if (_btBaselineReady && !_btKnown.Contains(d.Name) && !_btPrompted.Contains(d.Name)
-                    && newBt == null)
-                {
-                    newBt = d;
-                }
+                nowBtDevices.Add(d);
             }
 
             // 首次轮询只建基线：启动时已连接的设备不弹。
@@ -91,8 +149,85 @@ namespace MVPlayerNative.UI
                 return;
             }
 
-            // 断开检测（基于“设备从枚举中消失”）。内置 MediaPlayer 跟随系统默认端点，
-            // St.OutputDeviceId 恒为默认值，旧的按 activeId 检测会直接 return，导致断开不提示。
+            // 找出真正新接入的蓝牙设备（按端点归组：同一耳机的第二个端点不重复提示）。
+            var knownGroups = new HashSet<string>();
+            foreach (var n in _btKnown) knownGroups.Add(BtGroupKey(n));
+            var newNames = new List<string>();
+            var newGroups = new HashSet<string>();
+            AudioOutDevice promptDev = null;
+            var freshNames = new List<string>();
+            bool secondEndpointArrived = false;
+            bool followDefault = (St == null || St.OutputDeviceId == AudioDevices.DefaultId)
+                && Engine != null && Engine.IsWaveOut
+                && Engine.State != PlayState.Idle
+                && !string.IsNullOrEmpty(Engine.CurrentUrl);
+            foreach (var d in nowBtDevices)
+            {
+                if (_btKnown.Contains(d.Name)) continue;
+                if (_btPrompted.Contains(d.Name))
+                {
+                    // 同一耳机之前提示过的端点重新出现（例如通话结束 Stereo 回来）：不重复弹横幅，
+                    // 但视作端点就绪，让「跟随系统默认」偏好可以再对齐一次输出设备。
+                    secondEndpointArrived = true;
+                    continue;
+                }
+                string gk = BtGroupKey(d.Name);
+                if (knownGroups.Contains(gk) || newGroups.Contains(gk))
+                {
+                    // 同组另一个端点晚一步出现：静默登记，不再弹第二次横幅；
+                    // 但若系统默认输出正随 Stereo 端点就绪而改变，需要再跟随一次。
+                    secondEndpointArrived = true;
+                    _btKnown.Add(d.Name);
+                    _btPrompted.Add(d.Name);
+                    _btGoneCount.Remove(d.Name);
+                    continue;
+                }
+                newGroups.Add(gk);
+                newNames.Add(d.Name);
+                freshNames.Add(d.Name);
+                promptDev = d;
+            }
+
+            if (newNames.Count > 0)
+            {
+                foreach (var n in newNames)
+                {
+                    _btKnown.Add(n);
+                    _btPrompted.Add(n);
+                    _btGoneCount.Remove(n);
+                }
+                string display = PickBluetoothDisplay(freshNames);
+                if (promptDev == null) promptDev = nowBtDevices[0];
+                // 横幅上的「切换」要指向实际显示的那个端点（通常是 Stereo），而不是先枚举到的 Hands-Free AG。
+                if (!string.IsNullOrEmpty(display) && promptDev.Name != display)
+                {
+                    for (int i = 0; i < nowBtDevices.Count; i++)
+                        if (nowBtDevices[i].Name == display) { promptDev = nowBtDevices[i]; break; }
+                }
+                // 横幅显示挑选后的友好名称（优先 Stereo 端点，不显示 Hands-Free AG 尾巴）。
+                var shown = new AudioOutDevice
+                {
+                    Id = promptDev.Id,
+                    Name = display,
+                    IsBluetooth = true,
+                    IsVirtual = false
+                };
+                bool autoFollow = followDefault;
+                try { Log.Info("[audio] 蓝牙设备已连接：" + display + (autoFollow ? "（跟随系统默认切换）" : "")); } catch { }
+                PromptBluetoothDevice(shown, autoFollow);
+
+                // 偏好是系统默认输出时，主动跟随系统把当前流轻量切到新蓝牙设备（保留解码缓冲，不整曲重开）。
+                if (autoFollow)
+                    ApplyOutputDevice(AudioDevices.DefaultId, AudioDevices.DefaultName, true);
+            }
+            else if (secondEndpointArrived && followDefault)
+            {
+                // 第一条端点出现时系统默认可能还停在旧扬声器；Stereo 端点就绪后再跟随一次。
+                try { Log.Info("[audio] 蓝牙第二端点就绪，再次跟随系统默认切换"); } catch { }
+                ApplyOutputDevice(AudioDevices.DefaultId, AudioDevices.DefaultName, true);
+            }
+
+            // 断开检测（基于“设备从枚举中消失”）。
             CheckBluetoothGone(nowBt);
 
             // 仍在线的设备清掉断开计数并加入已知集合。
@@ -101,29 +236,42 @@ namespace MVPlayerNative.UI
                 _btGoneCount.Remove(n);
                 _btKnown.Add(n);
             }
-
-            if (newBt != null)
-            {
-                _btPrompted.Add(newBt.Name);
-                PromptBluetoothDevice(newBt);
-            }
         }
 
         /// <summary>
-        /// 蓝牙设备连续多次枚举不到（已断开）时，弹断开横幅并切回系统默认扬声器。
-        /// 内置模式下 ApplyOutputDevice 只保存偏好（系统默认端点由 Windows 自动切换）。
+        /// 蓝牙设备连续多次枚举不到（已断开）时，合并同组端点，只弹一次横幅并轻量切回系统默认扬声器。
         /// </summary>
         private void CheckBluetoothGone(HashSet<string> nowBt)
         {
             var confirmed = new List<string>();
+            var groupStillAlive = new List<string>();
+            var nowGroups = new HashSet<string>();
+            foreach (var n in nowBt) nowGroups.Add(BtGroupKey(n));
+            bool pending = false;
             foreach (var n in _btKnown)
             {
                 if (nowBt.Contains(n)) continue;
+                // 同一耳机的另一个端点还在（例如通话时 Stereo 端点临时下线、Hands-Free AG 仍在线）：
+                // 不算断开，只把消失的端点从已知集合摘掉，之后回来时会静默归组。
+                if (nowGroups.Contains(BtGroupKey(n)))
+                {
+                    _btGoneCount.Remove(n);
+                    groupStillAlive.Add(n);
+                    continue;
+                }
                 int c;
                 _btGoneCount.TryGetValue(n, out c);
                 c++;
                 _btGoneCount[n] = c;
                 if (c >= BtDisconnectConfirmPolls) confirmed.Add(n);
+                else pending = true;
+            }
+            for (int i = 0; i < groupStillAlive.Count; i++) _btKnown.Remove(groupStillAlive[i]);
+            if (confirmed.Count == 0)
+            {
+                // 消失但还没确认：尽快补一轮枚举确认，别等 8 秒兜底轮询。
+                if (pending) ScheduleDeviceChangePoll(900);
+                return;
             }
 
             foreach (var name in confirmed)
@@ -131,32 +279,66 @@ namespace MVPlayerNative.UI
                 _btKnown.Remove(name);
                 _btPrompted.Remove(name);
                 _btGoneCount.Remove(name);
-
-                try { MVPlayerNative.Core.Log.Info("[audio] 蓝牙设备已断开：" + name + "，切回系统默认扬声器"); }
-                catch { }
-
-                try { ApplyOutputDevice(AudioDevices.DefaultId, AudioDevices.DefaultName, true); }
-                catch { }
-                Toast("蓝牙设备已断开，已切回扬声器");
-                ShowBluetoothDisconnectBanner();
             }
+
+            // 同一只蓝牙耳机的两个端点可能隔一拍先后确认断开；冷却期内只切一次、只提示一次。
+            int now = Environment.TickCount;
+            if (unchecked(now - _btLastFallbackTick) < BtFallbackCooldownMs) return;
+            _btLastFallbackTick = now;
+
+            string shownName = PickBluetoothDisplay(confirmed);
+            try
+            {
+                Log.Info("[audio] 蓝牙设备已断开：" + shownName
+                    + (confirmed.Count > 1 ? "（含 " + confirmed.Count + " 个端点）" : "")
+                    + "，切回系统默认扬声器");
+            }
+            catch { }
+
+            // 异步轻量切换：保留解码器与 PCM 缓冲，只替换输出句柄，不阻塞 UI 也不重开网络流。
+            try { ApplyOutputDevice(AudioDevices.DefaultId, AudioDevices.DefaultName, true); }
+            catch { }
+            Toast("蓝牙设备已断开，已切回扬声器");
+            ShowBluetoothDisconnectBanner();
         }
 
-        private void PromptBluetoothDevice(AudioOutDevice dev)
+        private void PromptBluetoothDevice(AudioOutDevice dev, bool autoFollow)
         {
             ShowBtBanner(true, "蓝牙已连接",
-                (dev == null ? "" : dev.Name) + " · 声音将自动切换",
+                (dev == null ? "" : dev.Name) + (autoFollow ? " · 声音将自动切换" : " · 点击右侧可切换"),
                 dev == null ? -1 : dev.Id, dev == null ? null : dev.Name);
         }
 
         private void ShowBluetoothDisconnectBanner()
         {
-            ShowBtBanner(false, "蓝牙已断开", "已自动切回设备扬声器", -1, null);
+            ShowBtBanner(false, "蓝牙已断开", "已自动切回系统默认扬声器", -1, null);
         }
 
         /// <summary>不抢焦点的顶部横幅窗体（手机通知风格 + Win10/11 亚克力磨砂）。</summary>
         private sealed class BtBannerForm : Form
         {
+            public Font TitleFontObj;
+            public Font SubFontObj;
+            public Font BtnFontObj;
+            public Font CloseFontObj;
+
+            public BtBannerForm()
+            {
+                // 双缓冲自绘，避免横幅首次显示/重绘时闪烁。
+                SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint
+                    | ControlStyles.UserPaint, true);
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                base.Dispose(disposing);
+                if (!disposing) return;
+                if (TitleFontObj != null) { try { TitleFontObj.Dispose(); } catch { } TitleFontObj = null; }
+                if (SubFontObj != null) { try { SubFontObj.Dispose(); } catch { } SubFontObj = null; }
+                if (BtnFontObj != null) { try { BtnFontObj.Dispose(); } catch { } BtnFontObj = null; }
+                if (CloseFontObj != null) { try { CloseFontObj.Dispose(); } catch { } CloseFontObj = null; }
+            }
+
             protected override bool ShowWithoutActivation { get { return true; } }
 
             private const int WsExNoActivate = 0x08000000;
@@ -262,6 +444,21 @@ namespace MVPlayerNative.UI
             }
         }
 
+        /// <summary>托管圆角 Region，随窗体释放，不再每次通过 HRGN 泄漏 GDI 句柄。</summary>
+        private static Region RoundRegion(int w, int h, int r)
+        {
+            var path = new GraphicsPath();
+            int d = r * 2;
+            path.AddArc(0, 0, d, d, 180, 90);
+            path.AddArc(w - d - 1, 0, d, d, 270, 90);
+            path.AddArc(w - d - 1, h - d - 1, d, d, 0, 90);
+            path.AddArc(0, h - d - 1, d, d, 90, 90);
+            path.CloseFigure();
+            var region = new Region(path);
+            path.Dispose();
+            return region;
+        }
+
         /// <summary>
         /// 蓝牙连接/断开的顶部玻璃横幅：非模态、不抢焦点、数秒自动消失。
         /// 连接时“声音设置”可打开系统面板；断开时仅提示已切回扬声器。
@@ -281,10 +478,16 @@ namespace MVPlayerNative.UI
                 f.ClientSize = new Size(w, h);
                 // 不透明兜底；亚克力生效时由 DWM 绘制磨砂。Form.BackColor 不能用带 alpha 的颜色。
                 f.BackColor = Theme.OpaqueOnBg(Theme.SurfaceElevated);
-                try { f.Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, w, h, 18, 18)); } catch { }
+                try { f.Region = RoundRegion(w, h, 18); } catch { }
+                f.TitleFontObj = new Font(f.Font.FontFamily, 12f, FontStyle.Bold);
+                f.SubFontObj = new Font(f.Font.FontFamily, 9.5f);
+                f.BtnFontObj = new Font(f.Font.FontFamily, 9.5f, FontStyle.Bold);
+                f.CloseFontObj = new Font(f.Font.FontFamily, 13f);
                 f.EnableAcrylic(Color.FromArgb(214, 24, 28, 38));
 
                 Color accent = connected ? Color.FromArgb(74, 158, 255) : Theme.DangerText;
+                Font titleFont = f.TitleFontObj;
+                Font subFont = f.SubFontObj;
 
                 f.Paint += delegate(object s, PaintEventArgs e)
                 {
@@ -309,12 +512,10 @@ namespace MVPlayerNative.UI
                     DrawBluetoothGlyph(g, new RectangleF(ic.X + 10, ic.Y + 10, 20, 20),
                         Color.White, !connected);
 
-                    TextRenderer.DrawText(g, title,
-                        new Font(f.Font.FontFamily, 12f, FontStyle.Bold),
+                    TextRenderer.DrawText(g, title, titleFont,
                         new Rectangle(70, 13, 250, 22), Theme.Text,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-                    TextRenderer.DrawText(g, sub,
-                        new Font(f.Font.FontFamily, 9.5f),
+                    TextRenderer.DrawText(g, sub, subFont,
                         new Rectangle(70, 38, 252, 20), Theme.TextSub,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
                 };
@@ -327,7 +528,7 @@ namespace MVPlayerNative.UI
                     settings.FlatAppearance.BorderSize = 0;
                     settings.Size = new Size(76, 30);
                     settings.Location = new Point(w - 92, 24);
-                    settings.Font = new Font(f.Font.FontFamily, 9.5f, FontStyle.Bold);
+                    settings.Font = f.BtnFontObj;
                     settings.BackColor = accent;
                     settings.ForeColor = Color.White;
                     settings.Cursor = Cursors.Hand;
@@ -346,7 +547,7 @@ namespace MVPlayerNative.UI
                 close.AutoSize = false;
                 close.Size = new Size(22, 22);
                 close.Location = new Point(w - 26, 4);
-                close.Font = new Font(f.Font.FontFamily, 13f);
+                close.Font = f.CloseFontObj;
                 close.ForeColor = Theme.TextDim;
                 close.TextAlign = ContentAlignment.MiddleCenter;
                 close.Cursor = Cursors.Hand;
@@ -401,32 +602,30 @@ namespace MVPlayerNative.UI
             _btBanner = null;
         }
 
-        /// <summary>WM_DEVICECHANGE：蓝牙/音频设备热插拔即时触发枚举（防抖 700ms），做到连接即弹。</summary>
+        /// <summary>设备变化防抖：蓝牙热插拔会连续发来多条消息，等设备列表稳定后再统一枚举一次。</summary>
+        private void ScheduleDeviceChangePoll(int ms)
+        {
+            if (_btDeviceChangeTimer == null)
+            {
+                _btDeviceChangeTimer = new System.Windows.Forms.Timer();
+                _btDeviceChangeTimer.Tick += delegate
+                {
+                    _btDeviceChangeTimer.Stop();
+                    QueueDevicePoll();
+                };
+            }
+            _btDeviceChangeTimer.Stop();
+            _btDeviceChangeTimer.Interval = ms;
+            _btDeviceChangeTimer.Start();
+        }
+
+        /// <summary>WM_DEVICECHANGE：蓝牙/音频设备热插拔即时触发枚举（防抖 1.2s），做到连接即弹。</summary>
         private void HandleDeviceChange(IntPtr wParam)
         {
             int evt = wParam.ToInt32();
             // DBT_DEVICEARRIVAL=0x8000 / DEVICEREMOVECOMPLETE=0x8004 / DEVNODES_CHANGED=0x0007
             if (evt != 0x8000 && evt != 0x8004 && evt != 0x0007) return;
-
-            if (_btDeviceChangeTimer == null)
-            {
-                _btDeviceChangeTimer = new System.Windows.Forms.Timer();
-                _btDeviceChangeTimer.Interval = 700;
-                _btDeviceChangeTimer.Tick += delegate
-                {
-                    _btDeviceChangeTimer.Stop();
-                    System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state)
-                    {
-                        List<AudioOutDevice> devs = null;
-                        try { devs = AudioDevices.Enumerate(); }
-                        catch { devs = new List<AudioOutDevice>(); }
-                        try { BeginInvoke((MethodInvoker)delegate { OnDevicesPolled(devs); }); }
-                        catch { }
-                    });
-                };
-            }
-            _btDeviceChangeTimer.Stop();
-            _btDeviceChangeTimer.Start();
+            ScheduleDeviceChangePoll(1200);
         }
 
         public string CurrentOutputDeviceName()
@@ -444,25 +643,83 @@ namespace MVPlayerNative.UI
             return AudioDevices.DisplayName(id, null);
         }
 
+        /// <summary>
+        /// 切换输出设备：保存偏好后把实际设备切换放到后台线程执行（不阻塞 UI 线程），
+        /// waveOut 播放中走「保留解码缓冲只换输出句柄」的轻量路径。
+        /// </summary>
         public void ApplyOutputDevice(int id, string name, bool silent = false)
         {
             if (St == null) return;
-
+            bool changed = St.OutputDeviceId != id;
             St.OutputDeviceId = id;
-            St.Save();
+            if (changed) { try { St.Save(); } catch { } }
+            QueueOutputSwitch(id, name, silent);
+            Invalidate();
+        }
 
-            // 自渲染 waveOut 后端：按设备索引即时重开当前流并恢复进度；未在播放时只记偏好。
-            string err = "";
-            bool ok = false;
-            try
+        private void QueueOutputSwitch(int id, string name, bool silent)
+        {
+            AudioEngine engine = Engine;
+            if (engine == null)
             {
-                ok = Engine != null && Engine.SwitchOutputDevice(id, out err);
+                if (!silent) Toast("播放引擎尚未就绪");
+                return;
             }
-            catch (Exception ex)
-            {
-                err = ex.Message;
-            }
+            // 单飞 + 只保留最后一次请求：用户快速连点多个设备时，工作线程严格按请求顺序执行，
+            // 不会出现「旧请求后拿到锁把新设备又切回去」的乱序，也不会并发堆积。
+            _outputSwitchQueuedId = id;
+            _outputSwitchQueuedName = name;
+            _outputSwitchQueuedSilent = silent;
+            _outputSwitchQueued = true;
+            if (!_outputSwitchRunning) RunNextOutputSwitch();
+        }
 
+        private void RunNextOutputSwitch()
+        {
+            if (!_outputSwitchQueued)
+            {
+                _outputSwitchRunning = false;
+                return;
+            }
+            _outputSwitchQueued = false;
+            _outputSwitchRunning = true;
+            int id = _outputSwitchQueuedId;
+            string name = _outputSwitchQueuedName;
+            bool silent = _outputSwitchQueuedSilent;
+            int seq = ++_outputSwitchSeq;
+            AudioEngine engine = Engine;
+            if (engine == null)
+            {
+                if (!silent) Toast("播放引擎尚未就绪");
+                RunNextOutputSwitch();
+                return;
+            }
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state)
+            {
+                string err = "";
+                bool ok = false;
+                try { ok = engine.SwitchOutputDevice(id, out err); }
+                catch (Exception ex) { err = ex.Message; }
+                try
+                {
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (seq == _outputSwitchSeq) OnOutputSwitchDone(id, name, silent, ok, err);
+                        RunNextOutputSwitch();
+                    });
+                }
+                catch
+                {
+                    // 窗口已销毁，不能再 BeginInvoke；清标记避免卡在“运行中”。
+                    _outputSwitchRunning = false;
+                    _outputSwitchQueued = false;
+                }
+            });
+        }
+
+        private void OnOutputSwitchDone(int id, string name, bool silent, bool ok, string err)
+        {
+            if (IsDisposed) return;
             if (!silent)
             {
                 string shown = string.IsNullOrEmpty(name) ? CurrentOutputDeviceName() : name;
@@ -500,13 +757,16 @@ namespace MVPlayerNative.UI
             menu.Items.Add(def);
             menu.Items.Add(new ToolStripSeparator());
 
+            // 菜单只用后台轮询维护的缓存，绝不在 UI 线程同步调用 winmm 枚举（蓝牙热插拔时可能卡顿）。
             List<AudioOutDevice> devs = _devCache;
-            if (devs == null || Environment.TickCount - _devCacheTick > 3000)
+            if (devs == null)
             {
-                try { devs = AudioDevices.Enumerate(); }
-                catch { devs = new List<AudioOutDevice>(); }
-                _devCache = devs;
-                _devCacheTick = Environment.TickCount;
+                devs = new List<AudioOutDevice>();
+                QueueDevicePoll();
+            }
+            else if (Environment.TickCount - _devCacheTick > 15000)
+            {
+                QueueDevicePoll();
             }
 
             int shown = 0;
@@ -524,7 +784,7 @@ namespace MVPlayerNative.UI
 
             if (shown == 0)
             {
-                var none = new ToolStripMenuItem("未检测到可用输出设备");
+                var none = new ToolStripMenuItem(devs.Count == 0 ? "正在获取输出设备…" : "未检测到可用输出设备");
                 none.Enabled = false;
                 menu.Items.Add(none);
             }

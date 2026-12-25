@@ -1,0 +1,109 @@
+﻿// ChangelogData.cs - 应用内「更新日志 / 公告」的内置数据（离线兜底）。
+// 在线时会优先合并 GitHub Releases 的正式说明；这里保证没网或接口不可用时也有完整内容可看。
+using System;
+using System.Collections.Generic;
+
+namespace MVPlayerNative.Core
+{
+    /// <summary>一条官方公告。</summary>
+    public sealed class AppAnnouncement
+    {
+        public string Date;
+        public string Tag;
+        public string Title;
+        public string Body;
+    }
+
+    /// <summary>更新日志中的一行：Bullet=true 为列表项，false 为小标题。</summary>
+    public sealed class ChangelogLine
+    {
+        public bool Bullet;
+        public string Text;
+
+        public ChangelogLine(bool bullet, string text)
+        {
+            Bullet = bullet;
+            Text = text;
+        }
+    }
+
+    /// <summary>一个版本的更新日志。</summary>
+    public sealed class ChangelogEntry
+    {
+        public string Version;
+        public string Date;
+        public string Title;
+        public List<ChangelogLine> Lines = new List<ChangelogLine>();
+    }
+
+    public static class ChangelogData
+    {
+        // 最新公告排在最前。
+        public static readonly AppAnnouncement[] Announcements = new AppAnnouncement[]
+        {
+            new AppAnnouncement
+            {
+                Date = "2026-12-26",
+                Tag = "版本",
+                Title = "MVPlayer v1.0.6 更新说明",
+                Body = "本次更新加入应用内「更新日志 / 公告」与启动自动检查更新：每次打开软件都会自动检查 GitHub 新版本，发现更新时可直接查看说明并一键下载安装。同时修复部分网络下更新下载失败的问题，自动切换可用线路并校验文件完整性。"
+            },
+            new AppAnnouncement
+            {
+                Date = "2026-12-24",
+                Tag = "平台",
+                Title = "汽水音乐已正式接入",
+                Body = "支持扫码登录，歌单、搜索、播放、歌词全链路可用；可在登录面板选择汽水音乐扫码或粘贴 Cookie 登录。"
+            },
+            new AppAnnouncement
+            {
+                Date = "2026-12-24",
+                Tag = "插件",
+                Title = "官方插件支持一键直装",
+                Body = "官网「官方插件」页按分类展示全部官方插件，点击即可通过 mvplayer:// 协议直装到 MVPlayer，也可以在软件内导入插件。"
+            }
+        };
+
+        // 内置更新日志（新版本在前）；在线时会用 GitHub Release 说明替换同版本条目。
+        public static readonly ChangelogEntry[] Entries = new ChangelogEntry[]
+        {
+            Make("1.0.6", "2026-12-26", "更新日志与启动自动检查更新",
+                "新增「更新日志 / 公告」：设置 → 关于可查看官方公告、版本历史与在线同步的 Release 说明",
+                "每次启动自动检查 GitHub 新版本；发现更新时展示更新内容，可直接在应用内下载并重启安装",
+                "启动检查带超时与静默失败保护：离线或接口异常时不打断启动与播放",
+                "修复应用内更新下载失败：GitHub 直连不稳定时自动切换镜像线路，并按官方 SHA-256 校验安装包完整性；全部线路失败时可一键打开 GitHub Release 手动下载",
+                "清理旧版节日彩蛋相关代码与资源，精简程序"),
+            Make("1.0.5", "2026-12-24", "全屏按钮与官方插件中心",
+                "顶栏右上角新增独立全屏按钮，支持 Esc / F11 退出全屏",
+                "官网新增「官方插件」分类页，支持 mvplayer:// 协议一键直装与单独下载 dll",
+                "优化启动阶段插件加载：9 个插件约 250ms 全部加载完成"),
+            Make("1.0.4", "2026-12-24", "十段均衡器与 MuseViz 模式修复",
+                "十段均衡器在自渲染 waveOut 输出链路实时生效，修复系数重置与回退粘滞问题",
+                "MuseViz 歌词完整显示；自定义歌词颜色统一作用于 3D 舞台与全部歌词模式",
+                "Mineradio 封面拖动方向与灵敏度修复，双击回正；莫比乌斯环接入节拍驱动并支持双击回正"),
+            Make("1.0.3", "2026-12-24", "汽水音乐接入与歌词零等待",
+                "汽水音乐扫码 / Cookie 登录，歌单、搜索、播放、歌词全链路可用",
+                "歌词内存 + 磁盘持久缓存、共享取词去重与后台预热，切歌时歌词即时显示",
+                "新增 MuseViz 可视化模式与滚动歌词；修复搜索记录与播放模式交互"),
+            Make("1.0.2", "2026-12-15", "修复应用内更新资产解析",
+                "修复 GitHub Release 的 assets 数组反序列化问题，应用内可直接下载并自动替换安装"),
+            Make("1.0.1", "2026-12-15", "稳定性更新",
+                "修复 waveOut 输出设备切换相关问题，完善均衡器、解码器与播放回退路径",
+                "优化 QQ / 酷狗 / 汽水登录与 Cookie 粘贴流程，补充登录界面处理"),
+            Make("1.0.0", "2026-12-14", "首个公开测试版",
+                "四平台搜索与主页推荐、歌单架、播放队列、3D 舞台与逐字歌词",
+                "输出设备切换、蓝牙提示、全局媒体键、本地偏好推荐与无限连播")
+        };
+
+        private static ChangelogEntry Make(string version, string date, string title, params string[] bullets)
+        {
+            var e = new ChangelogEntry();
+            e.Version = version;
+            e.Date = date;
+            e.Title = title;
+            for (int i = 0; i < bullets.Length; i++)
+                e.Lines.Add(new ChangelogLine(true, bullets[i]));
+            return e;
+        }
+    }
+}

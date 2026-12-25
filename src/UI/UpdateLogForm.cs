@@ -1,0 +1,772 @@
+﻿// UpdateLogForm.cs - 应用内「更新日志 / 公告」弹窗（独立模态遮罩窗体，不依赖主窗自绘管线）。
+// 离线时显示 ChangelogData 内置内容；联网后自动合并 GitHub Releases 的正式更新说明。
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using MVPlayerNative.Core;
+
+namespace MVPlayerNative.UI
+{
+    internal enum UpdateLogAction { None, Check, Install }
+
+    internal sealed class UpdateLogForm : Form
+    {
+        private readonly string _pendingVersion;
+        private readonly string _statusLine;
+        private readonly string _preloadedVersion;
+        private readonly string _preloadedNotes;
+
+        private ChangelogEntry[] _remoteEntries;
+        private int _remoteState; // 0=正在同步 1=已同步 2=同步失败
+        private readonly List<ChangelogEntry> _displayEntries = new List<ChangelogEntry>();
+
+        private float _scroll;
+        private float _maxScroll;
+        private float _contentH;
+        private RectangleF _card;
+        private RectangleF _scrollRect;
+        private RectangleF _btnPrimary;
+        private RectangleF _btnSecondary;
+        private RectangleF _btnClose;
+        private int _hover = -1; // 0=主按钮 1=次按钮 2=关闭
+
+        private Font _fTitle;
+        private Font _fSub;
+        private Font _fSection;
+        private Font _fTag;
+        private Font _fCardTitle;
+        private Font _fBody;
+        private Font _fVer;
+        private Font _fDate;
+        private Font _fEntryTitle;
+        private Font _fHeading;
+        private Font _fButton;
+        private Font _fSmall;
+        private Font _fClose;
+
+        public UpdateLogAction Action = UpdateLogAction.None;
+
+        private UpdateLogForm(string pendingVersion, string statusLine, string preloadedVersion, string preloadedNotes)
+        {
+            _pendingVersion = pendingVersion ?? "";
+            _statusLine = statusLine ?? "";
+            _preloadedVersion = preloadedVersion ?? "";
+            _preloadedNotes = preloadedNotes ?? "";
+
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            TopMost = true;
+            KeyPreview = true;
+            // 和 OnboardingGuide 保持一致：整窗半透明压暗主界面，卡片与文字不透明绘制
+            BackColor = Color.FromArgb(8, 10, 15);
+            Opacity = 0.94;
+            DoubleBuffered = true;
+            ClientSize = new Size(900, 650);
+        }
+
+        public static UpdateLogAction OpenDialog(MainForm owner, string pendingVersion, string statusLine,
+            string preloadedVersion, string preloadedNotes)
+        {
+            try
+            {
+                using (var dlg = new UpdateLogForm(pendingVersion, statusLine, preloadedVersion, preloadedNotes))
+                {
+                    dlg.ShowDialog(owner);
+                    return dlg.Action;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Error("更新日志窗口打开失败", ex);
+                return UpdateLogAction.None;
+            }
+        }
+
+        private string PrimaryText()
+        {
+            return _pendingVersion.Length > 0 ? "立即更新 v" + _pendingVersion : "检查更新";
+        }
+
+        private string SecondaryText()
+        {
+            return _pendingVersion.Length > 0 ? "稍后" : "关闭";
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            if (Owner != null)
+                Bounds = Owner.Bounds;
+            else
+                Bounds = Screen.FromControl(this).WorkingArea;
+
+            float cw = ClientSize.Width;
+            float ch = ClientSize.Height;
+            float w = Math.Min(780f, Math.Max(480f, cw - 56f));
+            float h = Math.Min(620f, Math.Max(380f, ch - 44f));
+            if (w > cw) w = cw;
+            if (h > ch) h = ch;
+            _card = new RectangleF((cw - w) / 2f, (ch - h) / 2f, w, h);
+
+            _fTitle = Pen2.Ui(21f, FontStyle.Bold);
+            _fSub = Pen2.Ui(10.5f);
+            _fSection = Pen2.Ui(12.5f, FontStyle.Bold);
+            _fTag = Pen2.Ui(9.5f, FontStyle.Bold);
+            _fCardTitle = Pen2.Ui(13f, FontStyle.Bold);
+            _fBody = Pen2.Ui(11.5f);
+            _fVer = Pen2.Ui(10f, FontStyle.Bold);
+            _fDate = Pen2.Ui(10f);
+            _fEntryTitle = Pen2.Ui(13f, FontStyle.Bold);
+            _fHeading = Pen2.Ui(11.5f, FontStyle.Bold);
+            _fButton = Pen2.Ui(12f, FontStyle.Bold);
+            _fSmall = Pen2.Ui(10f);
+            _fClose = Pen2.Ui(16f);
+
+            LayoutRectangles();
+            RebuildEntries();
+        }
+
+        private void LayoutRectangles()
+        {
+            _btnClose = new RectangleF(_card.Right - 48f, _card.Top + 22f, 30f, 30f);
+            float footerTop = _card.Bottom - 74f;
+            float scrollTop = _card.Top + 110f;
+            _scrollRect = new RectangleF(_card.Left + 30f, scrollTop,
+                _card.Width - 60f - 10f, Math.Max(80f, footerTop - scrollTop - 10f));
+
+            float btnH = 36f;
+            float pw = Math.Max(126f, MeasureText(PrimaryText(), _fButton) + 44f);
+            _btnPrimary = new RectangleF(_card.Right - 30f - pw, footerTop + 16f, pw, btnH);
+            _btnSecondary = new RectangleF(_btnPrimary.Left - 12f - 88f, footerTop + 16f, 88f, btnH);
+        }
+
+        private float MeasureText(string s, Font f)
+        {
+            using (Graphics g = CreateGraphics())
+                return g.MeasureString(s ?? "", f).Width;
+        }
+
+        protected override async void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            try
+            {
+                List<ReleaseInfo> list = await Task.Run(delegate
+                {
+                    return UpdateService.GetReleasesAsync(8, 15);
+                });
+                if (IsDisposed) return;
+                _remoteEntries = BuildRemoteEntries(list);
+                _remoteState = 1;
+            }
+            catch (Exception ex)
+            {
+                if (IsDisposed) return;
+                _remoteEntries = null;
+                _remoteState = 2;
+                Log.Warn("[update] 同步 GitHub 更新日志失败，已显示内置日志：" + ex.Message);
+            }
+            if (!IsDisposed)
+            {
+                RebuildEntries();
+                _scroll = 0f;
+                Invalidate();
+            }
+        }
+
+        // 注意：本窗体所有字体/画刷都来自 Pen2 的全局缓存，绝不能在这里 Dispose，
+        // 否则主窗下一帧继续复用同一 Font 时会抛 ArgumentException 导致整页绘制失败。
+        // ---------------- 数据合并 ----------------
+
+        private void RebuildEntries()
+        {
+            _displayEntries.Clear();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (_remoteEntries != null)
+            {
+                for (int i = 0; i < _remoteEntries.Length; i++)
+                {
+                    ChangelogEntry re = _remoteEntries[i];
+                    if (re == null || string.IsNullOrEmpty(re.Version) || seen.Contains(re.Version)) continue;
+                    _displayEntries.Add(re);
+                    seen.Add(re.Version);
+                }
+            }
+            else if (_preloadedVersion.Length > 0 && _preloadedNotes.Length > 0
+                     && UpdateService.Compare(_preloadedVersion, AppInfo.Version) > 0)
+            {
+                var pre = new ReleaseInfo();
+                pre.Version = _preloadedVersion;
+                pre.Tag = "v" + _preloadedVersion;
+                pre.Name = "MVPlayer Native v" + _preloadedVersion;
+                pre.Notes = _preloadedNotes;
+                ChangelogEntry pe = ParseReleaseEntry(pre);
+                if (pe != null && !seen.Contains(pe.Version))
+                {
+                    _displayEntries.Add(pe);
+                    seen.Add(pe.Version);
+                }
+            }
+
+            for (int i = 0; i < ChangelogData.Entries.Length; i++)
+            {
+                ChangelogEntry le = ChangelogData.Entries[i];
+                if (le == null || string.IsNullOrEmpty(le.Version) || seen.Contains(le.Version)) continue;
+                _displayEntries.Add(le);
+                seen.Add(le.Version);
+            }
+
+            _displayEntries.Sort(delegate(ChangelogEntry a, ChangelogEntry b)
+            {
+                return -UpdateService.Compare(a.Version, b.Version);
+            });
+        }
+
+        private static ChangelogEntry[] BuildRemoteEntries(List<ReleaseInfo> releases)
+        {
+            var list = new List<ChangelogEntry>();
+            if (releases != null)
+            {
+                for (int i = 0; i < releases.Count; i++)
+                {
+                    ChangelogEntry e = ParseReleaseEntry(releases[i]);
+                    if (e != null) list.Add(e);
+                }
+            }
+            return list.ToArray();
+        }
+
+        private static ChangelogEntry ParseReleaseEntry(ReleaseInfo r)
+        {
+            if (r == null) return null;
+            string ver = UpdateService.NormalizeVersion(r.Tag);
+            if (string.IsNullOrEmpty(ver)) ver = UpdateService.NormalizeVersion(r.Name);
+            if (string.IsNullOrEmpty(ver)) ver = UpdateService.NormalizeVersion(r.Version);
+            if (string.IsNullOrEmpty(ver)) return null;
+
+            List<ChangelogLine> lines = ParseReleaseNotes(r.Notes);
+            if (lines.Count == 0) return null;
+
+            var e = new ChangelogEntry();
+            e.Version = ver;
+            e.Date = FormatDate(r.PublishedAt);
+            e.Title = CleanReleaseTitle(r.Name);
+            if (string.IsNullOrEmpty(e.Title)) e.Title = "版本更新";
+            e.Lines = lines;
+            return e;
+        }
+
+        private static string CleanReleaseTitle(string raw)
+        {
+            string t = CleanInline(raw);
+            if (string.IsNullOrEmpty(t)) return "";
+            t = Regex.Replace(t, @"^MVPlayer(\s+Native)?\s*", "", RegexOptions.IgnoreCase);
+            t = Regex.Replace(t, @"^v?\d+(\.\d+)+\s*", "", RegexOptions.IgnoreCase);
+            return t.Trim();
+        }
+
+        private static string FormatDate(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            DateTime dt;
+            if (DateTime.TryParse(raw, out dt)) return dt.ToString("yyyy-MM-dd");
+            return raw.Length >= 10 ? raw.Substring(0, 10) : raw;
+        }
+
+        // 把 Release 的 Markdown 正文压成适合弹窗显示的短行：保留 ### 小标题和列表项，
+        // 过滤安装说明 / 校验 / 表格 / 引用等与“更新内容”无关的段落。
+        private static List<ChangelogLine> ParseReleaseNotes(string notes)
+        {
+            var lines = new List<ChangelogLine>();
+            if (string.IsNullOrEmpty(notes)) return lines;
+
+            string[] rawLines = notes.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            bool skipSection = false;
+            bool inCode = false;
+            int count = 0;
+
+            for (int i = 0; i < rawLines.Length; i++)
+            {
+                string raw = rawLines[i] ?? "";
+                string line = raw.Trim();
+                if (line.StartsWith("```", StringComparison.Ordinal))
+                {
+                    inCode = !inCode;
+                    continue;
+                }
+                if (inCode || line.Length == 0) continue;
+
+                if (line.StartsWith("#", StringComparison.Ordinal))
+                {
+                    string h = CleanInline(line.TrimStart('#').Trim());
+                    if (line.StartsWith("### ", StringComparison.Ordinal))
+                    {
+                        if (h.IndexOf("下载", StringComparison.Ordinal) >= 0
+                            || h.IndexOf("安装包", StringComparison.Ordinal) >= 0
+                            || h.IndexOf("文件校验", StringComparison.Ordinal) >= 0)
+                        {
+                            skipSection = true;
+                            continue;
+                        }
+                        skipSection = false;
+                        if (h.Length > 0 && count < 45)
+                        {
+                            lines.Add(new ChangelogLine(false, h));
+                            count++;
+                        }
+                    }
+                    else
+                    {
+                        // ## 版本大标题 / # 标题已经由版本胶囊展示，不重复显示
+                        skipSection = false;
+                    }
+                    continue;
+                }
+
+                if (skipSection) continue;
+                if (line.StartsWith(">", StringComparison.Ordinal)) continue;
+                if (line.StartsWith("|", StringComparison.Ordinal)) continue;
+                if (line.StartsWith("---", StringComparison.Ordinal)) continue;
+
+                bool bullet = false;
+                string text = line;
+                if (line.StartsWith("- ", StringComparison.Ordinal)
+                    || line.StartsWith("* ", StringComparison.Ordinal)
+                    || line.StartsWith("+ ", StringComparison.Ordinal))
+                {
+                    bullet = true;
+                    text = line.Substring(2);
+                }
+                else
+                {
+                    int dot = line.IndexOf(". ", StringComparison.Ordinal);
+                    if (dot > 0 && dot <= 2 && IsDigitsOnly(line.Substring(0, dot)))
+                    {
+                        bullet = true;
+                        text = line.Substring(dot + 2);
+                    }
+                }
+
+                text = CleanInline(text);
+                if (text.Length == 0) continue;
+                if (count >= 45) break;
+                lines.Add(new ChangelogLine(bullet, text));
+                count++;
+            }
+            return lines;
+        }
+
+        private static bool IsDigitsOnly(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            for (int i = 0; i < s.Length; i++)
+                if (s[i] < '0' || s[i] > '9') return false;
+            return true;
+        }
+
+        private static string CleanInline(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            s = s.Replace("**", "").Replace("__", "").Replace("`", "");
+            s = Regex.Replace(s, @"\[([^\]]+)\]\([^\)]+\)", "$1");
+            s = s.Replace("&nbsp;", " ").Replace("&amp;", "&").Replace("&gt;", ">").Replace("&lt;", "<");
+            s = Regex.Replace(s, @"\s+", " ").Trim();
+            return s;
+        }
+
+        // ---------------- 绘制 ----------------
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+
+            // 卡片投影
+            for (int i = 8; i >= 1; i--)
+            {
+                RectangleF sh = RectangleF.Inflate(_card, i * 1.6f, i * 1.6f);
+                using (GraphicsPath p = Rounded(sh, 18f + i))
+                using (Pen pen = new Pen(Color.FromArgb(10, 0, 0, 0), 2f))
+                    g.DrawPath(pen, p);
+            }
+            using (GraphicsPath cardPath = Rounded(_card, 18f))
+            using (SolidBrush cb = new SolidBrush(Color.FromArgb(18, 21, 27)))
+                g.FillPath(cb, cardPath);
+            using (GraphicsPath cardPath = Rounded(_card, 18f))
+            using (Pen border = new Pen(Color.FromArgb(58, 255, 255, 255), 1f))
+                g.DrawPath(border, cardPath);
+
+            // 头部
+            Pen2.FillRound(g, new RectangleF(_card.Left + 30f, _card.Top + 28f, 34f, 4f), 2f, Theme.AccentNow);
+            Pen2.Text(g, "更新日志 / 公告", _fTitle, Theme.Text, _card.Left + 30f, _card.Top + 40f);
+            string sub = AppInfo.Product + " · " + AppInfo.Channel + " v" + AppInfo.Version + " · 启动时自动检查 GitHub 更新";
+            Pen2.Text(g, Pen2.Ellipsis(g, sub, _fSub, _card.Width - 140f), _fSub, Theme.TextDim,
+                _card.Left + 31f, _card.Top + 78f);
+
+            bool hovClose = _hover == 2;
+            if (hovClose) Pen2.FillRound(g, _btnClose, 9f, Theme.Alpha(Color.White, 18));
+            Pen2.TextC(g, "×", _fClose, hovClose ? Theme.Text : Theme.TextDim, _btnClose);
+
+            // 滚动区域
+            GraphicsState clipState = g.Save();
+            g.SetClip(_scrollRect);
+
+            float x = _scrollRect.Left;
+            float w = _scrollRect.Width - 2f;
+            float top = _scrollRect.Top - _scroll;
+            float y = top;
+
+            Pen2.Text(g, "官方公告", _fSection, Theme.Text, x, y);
+            Pen2.TextR(g, "ANNOUNCEMENT", _fSmall, Theme.TextFaint,
+                new RectangleF(x, y + 1f, w, 18f));
+            y += 26f;
+
+            for (int i = 0; i < ChangelogData.Announcements.Length; i++)
+            {
+                AppAnnouncement ann = ChangelogData.Announcements[i];
+                List<string> bodyLines = WrapText(g, ann.Body ?? "", _fBody, w - 32f);
+                float bh = 78f + bodyLines.Count * 20f;
+                PaintAnnouncementCard(g, new RectangleF(x, y, w, bh), ann, bodyLines, i == 0);
+                y += bh + 12f;
+            }
+
+            y += 2f;
+            Pen2.Line(g, x, y, x + w, y, Theme.LineSoft);
+            y += 16f;
+
+            Pen2.Text(g, "版本更新日志", _fSection, Theme.Text, x, y);
+            string syncText;
+            Color syncColor;
+            if (_remoteState == 0)
+            {
+                syncText = "正在同步 GitHub 最新说明…";
+                syncColor = Theme.AccentNow;
+            }
+            else if (_remoteState == 1)
+            {
+                syncText = "已同步 GitHub Releases";
+                syncColor = Theme.TextDim;
+            }
+            else
+            {
+                syncText = "当前显示内置日志";
+                syncColor = Theme.TextDim;
+            }
+            Pen2.TextR(g, syncText, _fSmall, syncColor, new RectangleF(x, y + 1f, w, 18f));
+            y += 28f;
+
+            for (int i = 0; i < _displayEntries.Count; i++)
+                PaintChangelogEntry(g, _displayEntries[i], x, ref y, w);
+
+            float contentBottom = y;
+            g.Restore(clipState);
+
+            _contentH = contentBottom - top;
+            _maxScroll = Math.Max(0f, _contentH - _scrollRect.Height);
+            if (_scroll > _maxScroll)
+            {
+                _scroll = _maxScroll;
+                if (IsHandleCreated) BeginInvoke(new Action(Invalidate));
+            }
+            if (_scroll < 0f) _scroll = 0f;
+
+            // 滚动条
+            if (_maxScroll > 1f)
+            {
+                float trackX = _scrollRect.Right + 7f;
+                float thumbH = Math.Max(36f, _scrollRect.Height * (_scrollRect.Height / Math.Max(_scrollRect.Height, _contentH)));
+                float thumbY = _scrollRect.Top + (_scrollRect.Height - thumbH) * (_scroll / _maxScroll);
+                Pen2.FillRound(g, new RectangleF(trackX, _scrollRect.Top, 3f, _scrollRect.Height), 1.5f,
+                    Theme.Alpha(Color.White, 12));
+                Pen2.FillRound(g, new RectangleF(trackX, thumbY, 3f, thumbH), 1.5f,
+                    Theme.Alpha(Theme.AccentNow, 150));
+            }
+
+            // 底栏
+            float footerTop = _card.Bottom - 74f;
+            Pen2.Line(g, _card.Left + 30f, footerTop, _card.Right - 30f, footerTop, Theme.LineSoft);
+            float statusMaxW = Math.Max(60f, _btnSecondary.Left - 18f - (_card.Left + 30f));
+            Color statusColor = _statusLine.StartsWith("发现新版本", StringComparison.Ordinal)
+                ? Theme.AccentNow : Theme.TextDim;
+            Pen2.Text(g, Pen2.Ellipsis(g, _statusLine, _fSmall, statusMaxW), _fSmall, statusColor,
+                _card.Left + 30f, footerTop + 27f);
+
+            Color primaryBg = _hover == 0 ? Pen2.Lerp(Theme.AccentNow, Color.White, 0.12f) : Theme.AccentNow;
+            Pen2.FillRound(g, _btnPrimary, 18f, primaryBg);
+            Pen2.TextC(g, PrimaryText(), _fButton, Theme.OnAccent, _btnPrimary);
+
+            Pen2.FillRound(g, _btnSecondary, 18f, Theme.Alpha(Color.White, _hover == 1 ? 18 : 9));
+            Pen2.StrokeRound(g, _btnSecondary, 18f, Theme.Alpha(Color.White, _hover == 1 ? 56 : 26), 1f);
+            Pen2.TextC(g, SecondaryText(), _fButton, _hover == 1 ? Theme.Text : Theme.TextSoft, _btnSecondary);
+        }
+
+        private void PaintAnnouncementCard(Graphics g, RectangleF r, AppAnnouncement ann,
+            List<string> bodyLines, bool latest)
+        {
+            Pen2.FillRound(g, r, 14f, Theme.Alpha(Color.White, latest ? 10 : 6));
+            Pen2.StrokeRound(g, r, 14f,
+                latest ? Theme.Alpha(Theme.AccentNow, 70) : Theme.Alpha(Color.White, 20), 1f);
+
+            float px = r.X + 16f;
+            float py = r.Y + 14f;
+
+            string tag = ann.Tag ?? "公告";
+            float tagW = Math.Max(44f, g.MeasureString(tag, _fTag).Width + 18f);
+            var tagR = new RectangleF(px, py, tagW, 20f);
+            Pen2.FillRound(g, tagR, 10f, Theme.Alpha(Theme.AccentNow, 36));
+            Pen2.TextC(g, tag, _fTag, Theme.AccentNow, tagR);
+            if (!string.IsNullOrEmpty(ann.Date))
+                Pen2.TextR(g, ann.Date, _fDate, Theme.TextDim, new RectangleF(r.Right - 100f, py + 3f, 84f, 16f));
+            py += 26f;
+
+            Pen2.Text(g, Pen2.Ellipsis(g, ann.Title ?? "", _fCardTitle, r.Width - 32f),
+                _fCardTitle, Theme.Text, px, py);
+            py += 24f;
+
+            for (int i = 0; i < bodyLines.Count; i++)
+                Pen2.Text(g, bodyLines[i], _fBody, Theme.TextSoft, px, py + i * 20f);
+        }
+
+        private void PaintChangelogEntry(Graphics g, ChangelogEntry entry, float x, ref float y, float w)
+        {
+            bool current = entry.Version == AppInfo.Version;
+            string vtext = "v" + entry.Version + (current ? " · 当前" : "");
+            float pillW = Math.Max(54f, g.MeasureString(vtext, _fVer).Width + 22f);
+            var pill = new RectangleF(x, y + 1f, pillW, 22f);
+            Pen2.FillRound(g, pill, 11f, current ? Theme.Alpha(Theme.AccentNow, 42) : Theme.Alpha(Color.White, 10));
+            Pen2.TextC(g, vtext, _fVer, current ? Theme.AccentNow : Theme.TextSoft, pill);
+
+            float dateW = 78f;
+            float titleX = x + pillW + 12f;
+            float titleMaxW = Math.Max(80f, w - pillW - 12f - dateW - 8f);
+            Pen2.Text(g, Pen2.Ellipsis(g, entry.Title ?? "", _fEntryTitle, titleMaxW),
+                _fEntryTitle, Theme.Text, titleX, y + 2f);
+            if (!string.IsNullOrEmpty(entry.Date))
+                Pen2.TextR(g, entry.Date, _fDate, Theme.TextDim, new RectangleF(x + w - dateW, y + 4f, dateW, 18f));
+            y += 32f;
+
+            if (entry.Lines != null)
+            {
+                for (int i = 0; i < entry.Lines.Count; i++)
+                {
+                    ChangelogLine ln = entry.Lines[i];
+                    if (ln == null) continue;
+                    if (!ln.Bullet)
+                    {
+                        y += 4f;
+                        List<string> hl = WrapText(g, ln.Text ?? "", _fHeading, w - 4f);
+                        for (int k = 0; k < hl.Count; k++)
+                        {
+                            Pen2.Text(g, hl[k], _fHeading, Theme.TextSoft, x, y);
+                            y += 22f;
+                        }
+                        y += 2f;
+                    }
+                    else
+                    {
+                        g.FillEllipse(Pen2.B(Theme.Alpha(Theme.AccentNow, 190)), x + 4f, y + 8f, 4f, 4f);
+                        List<string> bl = WrapText(g, ln.Text ?? "", _fBody, w - 18f);
+                        for (int k = 0; k < bl.Count; k++)
+                        {
+                            Pen2.Text(g, bl[k], _fBody, Theme.TextSoft, x + 16f, y);
+                            y += 20f;
+                        }
+                        y += 2f;
+                    }
+                }
+            }
+            y += 10f;
+            Pen2.Line(g, x, y, x + w, y, Theme.LineSoft);
+            y += 16f;
+        }
+
+        // ---------------- 交互 ----------------
+
+        private int HitButton(Point p)
+        {
+            if (_btnPrimary.Contains(p.X, p.Y)) return 0;
+            if (_btnSecondary.Contains(p.X, p.Y)) return 1;
+            if (_btnClose.Contains(p.X, p.Y)) return 2;
+            return -1;
+        }
+
+        private void TriggerPrimary()
+        {
+            Action = _pendingVersion.Length > 0 ? UpdateLogAction.Install : UpdateLogAction.Check;
+            Close();
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int hov = HitButton(e.Location);
+            if (hov != _hover)
+            {
+                _hover = hov;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (_hover != -1)
+            {
+                _hover = -1;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            if (_btnClose.Contains(e.X, e.Y))
+            {
+                Action = UpdateLogAction.None;
+                Close();
+                return;
+            }
+            if (_btnPrimary.Contains(e.X, e.Y))
+            {
+                TriggerPrimary();
+                return;
+            }
+            if (_btnSecondary.Contains(e.X, e.Y))
+            {
+                Action = UpdateLogAction.None;
+                Close();
+                return;
+            }
+            if (!_card.Contains(e.X, e.Y))
+            {
+                Action = UpdateLogAction.None;
+                Close();
+            }
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (_maxScroll <= 0f) return;
+            _scroll -= e.Delta * 0.55f;
+            if (_scroll < 0f) _scroll = 0f;
+            if (_scroll > _maxScroll) _scroll = _maxScroll;
+            Invalidate();
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode == Keys.Escape)
+            {
+                Action = UpdateLogAction.None;
+                Close();
+                e.Handled = true;
+                return;
+            }
+            if (e.KeyCode == Keys.Enter)
+            {
+                TriggerPrimary();
+                e.Handled = true;
+                return;
+            }
+
+            float step = 0f;
+            if (e.KeyCode == Keys.Down) step = 56f;
+            else if (e.KeyCode == Keys.Up) step = -56f;
+            else if (e.KeyCode == Keys.PageDown) step = _scrollRect.Height * 0.85f;
+            else if (e.KeyCode == Keys.PageUp) step = -_scrollRect.Height * 0.85f;
+            else if (e.KeyCode == Keys.Home) { _scroll = 0f; Invalidate(); e.Handled = true; return; }
+            else if (e.KeyCode == Keys.End) { _scroll = _maxScroll; Invalidate(); e.Handled = true; return; }
+            else return;
+
+            _scroll += step;
+            if (_scroll < 0f) _scroll = 0f;
+            if (_scroll > _maxScroll) _scroll = _maxScroll;
+            Invalidate();
+            e.Handled = true;
+        }
+
+        // ---------------- 文本换行（中文按字、英文按词） ----------------
+
+        private static List<string> WrapText(Graphics g, string text, Font font, float maxW)
+        {
+            var lines = new List<string>();
+            if (string.IsNullOrEmpty(text)) return lines;
+            if (maxW < 24f) maxW = 24f;
+
+            string[] paras = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            for (int p = 0; p < paras.Length; p++)
+                WrapParagraph(g, paras[p], font, maxW, lines);
+            return lines;
+        }
+
+        private static void WrapParagraph(Graphics g, string text, Font font, float maxW, List<string> lines)
+        {
+            string cur = "";
+            int i = 0;
+            while (i < text.Length)
+            {
+                char c = text[i];
+                if (char.IsWhiteSpace(c))
+                {
+                    if (cur.Length > 0 && !cur.EndsWith(" ", StringComparison.Ordinal)) cur += " ";
+                    i++;
+                    continue;
+                }
+
+                string unit;
+                if (c >= 0x2E80)
+                {
+                    unit = c.ToString();
+                    i++;
+                }
+                else
+                {
+                    int s = i;
+                    while (i < text.Length && !char.IsWhiteSpace(text[i]) && text[i] < 0x2E80) i++;
+                    unit = text.Substring(s, i - s);
+                }
+
+                string candidate = cur + unit;
+                if (cur.Length > 0 && g.MeasureString(candidate, font).Width > maxW)
+                {
+                    lines.Add(cur.TrimEnd());
+                    cur = unit;
+                }
+                else
+                {
+                    cur = candidate;
+                }
+            }
+            if (cur.Trim().Length > 0) lines.Add(cur.TrimEnd());
+        }
+
+        private static GraphicsPath Rounded(RectangleF r, float rad)
+        {
+            GraphicsPath p = new GraphicsPath();
+            float d = rad * 2f;
+            if (rad <= 0.5f || d > r.Width || d > r.Height)
+            {
+                p.AddRectangle(r);
+                p.CloseFigure();
+                return p;
+            }
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+    }
+}

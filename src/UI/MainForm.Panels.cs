@@ -880,8 +880,6 @@ namespace MVPlayerNative.UI
             { St.DesktopLyric = !St.DesktopLyric; St.SaveThrottled(); Toast(St.DesktopLyric ? "桌面歌词：开" : "桌面歌词：关"); });
             y = SettingToggle(g, body, y, "随封面取色", "让强调色跟着封面走", St.AutoTheme, delegate
             { St.AutoTheme = !St.AutoTheme; St.SaveThrottled(); });
-            // 圣诞彩蛋设置入口已隐藏：仅保留「关于」页连点版本号 5 次的隐藏预览；
-            // 圣诞当天仍会自动激活（见 HolidayEgg.ShouldActivate）。
             // 桌面歌词字号滑块已按用户要求移除（字段与拖动逻辑保留，只是不再有入口）。
 
             // ---- 歌词颜色（7.11）----
@@ -1092,10 +1090,6 @@ namespace MVPlayerNative.UI
             var verB = new RectangleF(body.X + nameW + 12f, y - 2f, verW, 20f);
             Pen2.FillRound(g, verB, 10, Theme.Alpha(Theme.AccentNow, 34));
             Pen2.TextC(g, verText, verFont, Theme.AccentNow, verB);
-            // 隐藏入口：连点产品名/版本区域 5 次切换圣诞彩蛋预览（不显示任何提示文案）
-            var secretB = new Rectangle((int)body.X, (int)(y - 2f),
-                (int)(nameW + 12f + verW), 22);
-            SettingsHit(secretB, HolidayAboutTap, null);
             y += 26;
 
             Pen2.Text(g, AppInfo.Tagline + " · 纯 .NET / WinForms", Pen2.Ui(11f), Theme.TextSub, body.X, y);
@@ -1160,6 +1154,17 @@ namespace MVPlayerNative.UI
             Pen2.TextC(g, UpdateButtonLabel(), Pen2.Ui(11.5f),
                 updHot ? Theme.AccentNow : (hovUpd ? Theme.Text : Theme.TextSoft), updB);
             SettingsHit(updB, UpdateCheckClicked, "检查 GitHub 新版本，支持应用内下载并自动替换重启");
+
+            // 更新日志 / 公告：查看官方公告、版本历史与 GitHub Release 说明
+            const float logW = 168f;
+            var logB = new Rectangle((int)(body.X + updW + btnGap), (int)y, (int)logW, (int)btnH);
+            bool hovLog = Hover(logB);
+            Pen2.FillRound(g, logB, 16, Theme.Alpha(Color.White, hovLog ? 15 : 8));
+            Pen2.StrokeRound(g, logB, 16, Theme.Alpha(Color.White, hovLog ? 46 : 20), 1f);
+            Pen2.TextC(g, "更新日志 / 公告", Pen2.Ui(11.5f), hovLog ? Theme.Text : Theme.TextSoft, logB);
+            if (_updState == 3)
+                g.FillEllipse(Pen2.B(Theme.AccentNow), logB.Right - 13, logB.Y + 7, 5, 5);
+            SettingsHit(logB, OpenUpdateLogClicked, "查看官方公告、版本更新日志与 GitHub 最新发布说明");
 
             y += btnH;
 

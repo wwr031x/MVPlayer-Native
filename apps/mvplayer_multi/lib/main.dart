@@ -1,0 +1,61 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import 'core/app_state.dart';
+import 'core/playback_service.dart';
+import 'screens/home_shell.dart';
+import 'theme.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final bridge = PlaybackBridge();
+  final handler = await initPlaybackService(bridge);
+  final state = AppState(playbackBridge: bridge, audioHandler: handler);
+  await state.init();
+  runApp(MvPlayerApp(state: state));
+}
+
+class MvPlayerApp extends StatefulWidget {
+  final AppState? state;
+
+  const MvPlayerApp({super.key, this.state});
+
+  @override
+  State<MvPlayerApp> createState() => _MvPlayerAppState();
+}
+
+class _MvPlayerAppState extends State<MvPlayerApp> {
+  late final AppState _state;
+  late final bool _ownsState;
+
+  @override
+  void initState() {
+    super.initState();
+    _ownsState = widget.state == null;
+    _state = widget.state ?? AppState();
+    if (!_state.initialized) {
+      unawaited(_state.init());
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_ownsState) _state.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AppScope(
+      state: _state,
+      child: MaterialApp(
+        title: 'MVPlayer',
+        debugShowCheckedModeBanner: false,
+        theme: buildAppTheme(),
+        scaffoldMessengerKey: _state.messengerKey,
+        home: const HomeShell(),
+      ),
+    );
+  }
+}

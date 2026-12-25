@@ -72,8 +72,6 @@ namespace MVPlayerNative.Core
         public List<string> DisabledPlugins = new List<string>();
         public int FpsCap = 30;               // 帧率上限：30 / 60
         public string LyricColorHex = "#7fd8ff"; // 歌词颜色
-        public bool HolidayEggEnabled = true;   // 圣诞彩蛋总开关（仅 2026-12-25 当天自动生效；关于页连点版本号可预览）
-        public bool HolidayPreview = false;     // 隐藏预览：关于页连点版本号 5 次切换，true=强制开启（发布晚于圣诞也能演示）
         // 自定义背景：本地图片或视频的绝对路径。空 = 用当前歌曲封面当背景。
         public string CustomBgPath = "";
         public string LyricPos = "center";    // 7.12 歌词位置：center/left/right/top/bottom
@@ -223,8 +221,6 @@ namespace MVPlayerNative.Core
             { "OutputDeviceId", -1 },
             { "FpsCap", 30 },
             { "LyricColorHex", DefaultLyricColorHex },
-            { "HolidayEggEnabled", true },
-            { "HolidayPreview", false },
             { "CustomBgPath", "" },
             { "LyricPos", "center" },
             { "LyricX", 0.0 },
@@ -384,8 +380,6 @@ namespace MVPlayerNative.Core
                 s.LastPos = j.Dbl("lastPos");
                 s.RailLeftLocked = j.Bool("railLeftLocked");
                 s.RailRightLocked = j.Bool("railRightLocked");
-                s.HolidayEggEnabled = j.At("holidayEggEnabled").IsNull ? true : j.Bool("holidayEggEnabled");
-                s.HolidayPreview = j.At("holidayPreview").IsNull ? false : j.Bool("holidayPreview");
 
                 foreach (var it in j.At("searchHistory").Items)
                 {
@@ -586,8 +580,6 @@ namespace MVPlayerNative.Core
                         { "lastPos", Math.Round(LastPos, 2) },
                         { "railLeftLocked", RailLeftLocked },
                         { "railRightLocked", RailRightLocked },
-                        { "holidayEggEnabled", HolidayEggEnabled },
-                        { "holidayPreview", HolidayPreview },
                         { "quality", Quality },
                         { "accounts", accounts },
                         { "queue", SongsToJson(Queue) },

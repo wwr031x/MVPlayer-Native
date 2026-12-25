@@ -2039,7 +2039,6 @@ namespace MVPlayerNative.UI
 
                 var swN = System.Diagnostics.Stopwatch.StartNew();
                 DrawVinyl(g, art);
-                PaintHolidayHat(g, art);
                 _profVinyl += swN.Elapsed.TotalMilliseconds;
                 swN.Restart();
 
@@ -2066,9 +2065,6 @@ namespace MVPlayerNative.UI
                 if (LyricVisible) PaintLyrics(g, lr);
                 _profLyrics += swN.Elapsed.TotalMilliseconds;
             }
-
-            // 播放页顶部的圣诞祝福条（含关闭按钮）；非圣诞期间内部直接返回
-            PaintHolidayBlessing(g, r);
 
             // 快捷键提示已移到经典布局的封面信息组下方（避免与悬浮进度条重叠）；
             // 可视化模式本身是沉浸画面，不再常驻提示。

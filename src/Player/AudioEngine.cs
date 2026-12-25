@@ -48,7 +48,7 @@ namespace MVPlayerNative.Player
         private bool _useWaveOut;
         private bool _waveFallback;
         private int _preferredWaveDev = -1;   // -1=系统默认；否则 waveOut 设备索引
-        private WaveOutPlayer _wp;
+        private volatile WaveOutPlayer _wp;
         private volatile bool _wpStop = true;
         private volatile bool _wpPaused;
         private bool _wpEnded;
@@ -61,13 +61,16 @@ namespace MVPlayerNative.Player
         private int _wpUnderRun;
         private int _wpUnderRunLastTick;
         private readonly object _wpGate = new object();
+        // 串行化「开流 / seek / 停止 / 切输出设备」这几个生命周期操作，
+        // 防止后台蓝牙设备切换与 UI 切歌同时改 _wp/_mfDec。
+        private readonly object _lifecycleGate = new object();
         private MfDecoder _mfDec;
 
         // ---- PCM 预取环形缓冲（网络抖动与解码延迟隔离）----
-        // 解码线程提前把未来 ~5 秒的 16bit PCM 解出来放进环形缓冲，waveOut 音频线程只从内存里取；
-        // 这样即使 CDN 偶发卡顿 1~2 秒，播放也不会因为拿不到下一块数据而出现“咔哒/爆音/电流声”。
-        private const int PcmRingBytes = 1024 * 1024;
-        private const int PcmChunkBytes = 8192;
+        // 解码线程提前把未来 ~10 秒的 16bit PCM 解出来放进环形缓冲，waveOut 音频线程只从内存里取；
+        // 这样即使 CDN 偶发卡顿或系统瞬时卡顿，播放也不会因为拿不到下一块数据而出现“咔哒/爆音/电流声”。
+        private const int PcmRingBytes = 2 * 1024 * 1024;
+        private const int PcmChunkBytes = 4096;
         private byte[] _pcmRing = new byte[PcmRingBytes];
         private int _pcmReadPos, _pcmWritePos, _pcmCount;
         private int _pcmGen;
@@ -213,90 +216,320 @@ namespace MVPlayerNative.Player
         }
 
         /// <summary>
-        /// 运行时切换输出设备。waveOut 下重开当前流并尽量恢复播放位置/状态；
-        /// 若当前是内置/WASAPI 且指定了具体设备，会自动切到 waveOut。
+        /// 运行时切换输出设备：
+        ///  - 正在 waveOut 播放/暂停时，保留解码器与 PCM 环形缓冲，只轻量替换 waveOut 设备句柄（无缝，不重新联网开流）；
+        ///  - 空闲或当前是内置/WASAPI 时，按原逻辑记录偏好，必要时切回 waveOut 重开流。
         /// 返回 false 表示未能即时切换（偏好已保存，可重启生效）。
         /// </summary>
         public bool SwitchOutputDevice(int id, out string error)
         {
+            lock (_lifecycleGate)
+            {
+                error = "";
+                _preferredWaveDev = id;
+
+                string url = _currentUrl;
+                bool hasUrl = !string.IsNullOrEmpty(url);
+                long posMs = 0;
+                bool wasPlaying = false;
+                if (hasUrl)
+                {
+                    try { posMs = (long)Position.TotalMilliseconds; }
+                    catch { }
+                    wasPlaying = (_state == PlayState.Playing);
+                }
+
+                // 具体设备只能由 waveOut 按索引打开；内置/WASAPI 走系统默认端点。回退态下切设备也重新启用 waveOut。
+                if ((id >= 0 || _waveFallback) && !_useWaveOut)
+                {
+                    _useWasapi = false;
+                    _useWaveOut = true;
+                    _waveFallback = false;
+                }
+
+                if (!_useWaveOut)
+                {
+                    error = "当前音频后端不支持即时切换，已保存，重启程序后生效";
+                    return false;
+                }
+
+                if (!hasUrl) return true; // 下次播放时用新设备
+
+                // 已停止 / 播放失败：只记偏好即可，绝不把旧歌重新拉起来。
+                if (_state == PlayState.Idle || _state == PlayState.Failed) return true;
+
+                // 已到流末尾（尾部缓冲正在排空）：旧输出还活着就让它把尾音播完；只记偏好，下次播放走新设备。
+                WaveOutPlayer curWp;
+                MfDecoder curDec;
+                lock (_wpGate) { curWp = _wp; curDec = _mfDec; }
+                if (_wpEnded && (curWp == null || !curWp.IsDeviceLost)) return true;
+                if (curWp != null && curDec != null && !_wpStop && !_wpEnded)
+                {
+                    string keepErr;
+                    if (SwitchWaveDeviceKeepStream(id, false, out keepErr)) return true;
+                    error = keepErr;
+                    Log.Warn("[audio] 轻量切换输出设备失败：" + keepErr);
+                    // 旧输出还活着：保留当前播放；旧输出已失效则继续走下面的重开兜底，别守着死句柄静音。
+                    WaveOutPlayer still;
+                    lock (_wpGate) { still = _wp; }
+                    if (still != null && !still.IsDeviceLost) return false;
+                }
+
+                // 兜底路径（原本的实现）：WaveOpen 内部会先 WaveStop 再重开并 seek。
+                WaveOpen(url, false);
+
+                if (!_useWaveOut || _wp == null)
+                {
+                    error = "切换到该输出设备失败，已回退到默认输出";
+                    if (wasPlaying) { try { Play(); } catch { } }
+                    return false;
+                }
+
+                try { WaveSeek(posMs); } catch { }
+                if (wasPlaying) WavePlay();
+                else WavePause();
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// 保留当前解码器 / PCM 环形缓冲 / EQ 状态，只把 waveOut 播放句柄换到新设备。
+        /// 先在新设备上以暂停态打开候选播放器（期间旧设备继续出声），打开成功后再原子换主，
+        /// 这样蓝牙握手慢或目标设备临时打不开都不会提前中断当前播放。
+        /// 必须在 _lifecycleGate 内调用。
+        /// </summary>
+        private bool SwitchWaveDeviceKeepStream(int id, bool force, out string error)
+        {
             error = "";
-            _preferredWaveDev = id;
+            MfDecoder dec;
+            WaveOutPlayer oldWp;
+            int target = id >= 0 ? id : WaveOutPlayer.PickDevice();
+            string targetName = WaveOutPlayer.DeviceNameOf(target);
 
-            string url = _currentUrl;
-            bool hasUrl = !string.IsNullOrEmpty(url);
-            long posMs = 0;
-            bool wasPlaying = false;
-            if (hasUrl)
+            lock (_wpGate)
             {
-                try { posMs = (long)Position.TotalMilliseconds; }
-                catch { }
-                wasPlaying = (_state == PlayState.Playing);
+                oldWp = _wp;
+                dec = _mfDec;
+                if (dec == null || _wpStop || _wpEnded)
+                {
+                    error = "当前没有可保留的 waveOut 流";
+                    return false;
+                }
+                // 同一台设备（索引和驱动名都一致）且句柄未失效：无需切换，避免重复重开造成顿音。
+                if (oldWp != null && !force && !oldWp.IsDeviceLost
+                    && IsSameOutput(oldWp, target, targetName))
+                {
+                    _preferredWaveDev = id;
+                    return true;
+                }
             }
 
-            // 具体设备只能由 waveOut 按索引打开；内置/WASAPI 走系统默认端点。回退态下切设备也重新启用 waveOut。
-            if ((id >= 0 || _waveFallback) && !_useWaveOut)
+            // 1) 候选播放器先暂停打开：旧设备在此期间继续正常播放。
+            string openErr;
+            WaveOutPlayer cand = CreatePausedCandidate(id, out openErr);
+            int finalId = id;
+            if (cand == null && id != AudioDevices.DefaultId)
             {
-                _useWasapi = false;
-                _useWaveOut = true;
-                _waveFallback = false;
+                int defTarget = WaveOutPlayer.PickDevice();
+                string defName = WaveOutPlayer.DeviceNameOf(defTarget);
+                bool oldIsSameDefault = oldWp != null && !oldWp.IsDeviceLost
+                    && IsSameOutput(oldWp, defTarget, defName);
+                if (oldIsSameDefault)
+                {
+                    // 旧输出本来就在系统默认设备上且还能用：直接保留，不做无意义的重开。
+                    error = openErr;
+                    return false;
+                }
+                Log.Warn("[audio] 打开目标设备失败：" + openErr + "，尝试退回系统默认输出");
+                string fallbackErr;
+                cand = CreatePausedCandidate(AudioDevices.DefaultId, out fallbackErr);
+                finalId = AudioDevices.DefaultId;
+                if (cand == null)
+                {
+                    error = string.IsNullOrEmpty(openErr) ? fallbackErr : openErr;
+                    return false;
+                }
             }
-
-            if (!_useWaveOut)
+            else if (cand == null)
             {
-                error = "当前音频后端不支持即时切换，已保存，重启程序后生效";
+                error = openErr;
                 return false;
             }
 
-            if (!hasUrl) return true; // 下次播放时用新设备
-
-            // WaveOpen 内部会先 WaveStop（关闭旧解码器/输出），再用新设备打开。
-            WaveOpen(url, false);
-
-            if (!_useWaveOut || _wp == null)
+            // 2) 原子换主：结算旧设备已播放时间与队列里将被丢弃的毫秒数，再切换指针。
+            int queuedMs = 0;
+            WaveOutPlayer prev = null;
+            bool desiredPlaying = _state == PlayState.Playing;
+            lock (_wpGate)
             {
-                error = "切换到该输出设备失败，已回退到默认输出";
-                if (wasPlaying) { try { Play(); } catch { } }
-                return false;
+                if (_wpStop || !ReferenceEquals(_mfDec, dec))
+                {
+                    cand.Close();
+                    error = "播放已停止";
+                    return false;
+                }
+                prev = _wp;
+                if (prev != null && oldWp != null && !ReferenceEquals(prev, oldWp))
+                {
+                    cand.Close();
+                    error = "播放状态已变化";
+                    return false;
+                }
+                if (prev != null)
+                {
+                    desiredPlaying = _state == PlayState.Playing;
+                    int now = Environment.TickCount;
+                    if (!_wpPaused)
+                    {
+                        _wpPlayed += Math.Max(0, now - _wpTick0);
+                        _wpTick0 = now;
+                    }
+                    if (!prev.IsDeviceLost)
+                    {
+                        try { queuedMs = prev.QueuedMs(); } catch { queuedMs = 0; }
+                        // 旧设备队列里尚未播出的内容被丢弃，新设备从环形缓冲当前读位置继续；
+                        // 位置补偿 queuedMs，保证进度条/歌词与切换后的声音对齐。
+                        _wpPlayed += Math.Max(0, queuedMs);
+                    }
+                }
+                _wp = cand;
+                _wpEnded = false;   // 新设备从环形缓冲当前位置继续；若已到 EOF，NeedData 会再次触发排空
+                _wpDrained = false;
+                _wpPaused = !desiredPlaying;
+                _wpTick0 = Environment.TickCount;
             }
 
-            try { WaveSeek(posMs); } catch { }
-            if (wasPlaying) WavePlay();
-            else WavePause();
+            // 3) 旧设备静音后关闭；新设备恢复到原来的播放/暂停状态，并尽快开始出声。
+            if (prev != null && !ReferenceEquals(prev, cand))
+            {
+                try { prev.Pause(); } catch { }
+            }
+            cand.Volume = (int)Math.Round(_volume * 100);
+            if (desiredPlaying) { try { cand.Resume(); } catch { } }
+            else { try { cand.Pause(); } catch { } }
+            _preferredWaveDev = finalId;
+            _state = desiredPlaying ? PlayState.Playing : PlayState.Paused;
+            Log.Info("[audio] 无缝切换输出设备 -> " + cand.DeviceName + " (dev=" + cand.DeviceId
+                + ", 保留解码缓冲, 补偿 " + queuedMs + "ms)");
+            if (prev != null && !ReferenceEquals(prev, cand))
+            {
+                try { prev.Close(); } catch { }
+            }
             return true;
+        }
+
+        private static bool IsSameOutput(WaveOutPlayer wp, int target, string targetName)
+        {
+            if (wp == null) return false;
+            return wp.DeviceId == target
+                && (string.IsNullOrEmpty(targetName) || targetName == wp.DeviceName);
+        }
+
+        /// <summary>在指定设备上以暂停态打开候选 waveOut 播放器；失败时自动释放，不触碰当前播放状态。</summary>
+        private WaveOutPlayer CreatePausedCandidate(int id, out string error)
+        {
+            error = "";
+            WaveOutPlayer wp = new WaveOutPlayer();
+            WaveOutPlayer self = wp;
+            wp.PreferredDeviceId = id;
+            wp.NeedData = delegate(byte[] b, int f) { WaveOutNeedData(self, b, f); };
+            wp.Drained = delegate { OnWaveDrained(self); };
+            wp.DeviceLost = delegate { OnWaveDeviceLost(self); };
+            bool opened = false;
+            try { opened = wp.Open(_outRate, _outCh, true); }
+            catch (Exception ex) { error = ex.Message; }
+            if (!opened)
+            {
+                if (string.IsNullOrEmpty(error)) error = wp.LastError ?? "waveOutOpen 失败";
+                try { wp.Close(); } catch { }
+                return null;
+            }
+            return wp;
+        }
+
+        /// <summary>音频线程连续写入失败（蓝牙断开/设备拔出）：冻结进度时钟并后台切回系统默认输出。</summary>
+        private void OnWaveDeviceLost(WaveOutPlayer owner)
+        {
+            if (owner == null) return;
+            lock (_wpGate)
+            {
+                if (!ReferenceEquals(_wp, owner) || _wpStop) return;
+                if (!_wpPaused)
+                {
+                    _wpPlayed += Math.Max(0, Environment.TickCount - _wpTick0);
+                    _wpTick0 = Environment.TickCount;
+                }
+                _wpPaused = true;   // 停止进度时钟，避免设备失效期间进度虚跑
+            }
+            Log.Warn("[audio] 输出设备写入失败（可能已断开），自动切回系统默认输出");
+            ThreadPool.QueueUserWorkItem(delegate(object state)
+            {
+                try
+                {
+                    // 蓝牙断开瞬间 winmm 设备列表可能还没刷新，允许短暂重试，避免又掉回整曲重开。
+                    for (int attempt = 0; attempt < 8; attempt++)
+                    {
+                        if (attempt > 0) { try { Thread.Sleep(250); } catch { } }
+                        lock (_lifecycleGate)
+                        {
+                            if (_wpStop) return;
+                            if (_wp != null && !ReferenceEquals(_wp, owner)) return; // 已被其它切换救活
+                            _preferredWaveDev = AudioDevices.DefaultId;
+                            string err;
+                            if (SwitchWaveDeviceKeepStream(AudioDevices.DefaultId, true, out err))
+                            {
+                                Log.Info("[audio] 输出设备丢失自动恢复成功（第 " + (attempt + 1) + " 次尝试）");
+                                return;
+                            }
+                            Log.Warn("[audio] 自动切回默认输出尝试 " + (attempt + 1) + " 失败：" + err);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("[audio] 自动恢复输出设备异常：" + ex.Message);
+                }
+            });
         }
 
         /// <summary>打开并播放一个流地址。seq 变化时旧的开门回调会被丢弃。</summary>
         public void Open(string url, bool autoPlay = true)
         {
             if (string.IsNullOrEmpty(url)) return;
-            // 上一首 waveOut 打开失败只是该流临时回退 MediaPlayer；新的 Open 重新尝试 waveOut，
-            // 避免一次偶发失败后整个进程永久丢失均衡器后端。
-            if (_waveFallback)
+            lock (_lifecycleGate)
             {
-                _waveFallback = false;
-                _useWaveOut = true;
+                // 上一首 waveOut 打开失败只是该流临时回退 MediaPlayer；新的 Open 重新尝试 waveOut，
+                // 避免一次偶发失败后整个进程永久丢失均衡器后端。
+                if (_waveFallback)
+                {
+                    _waveFallback = false;
+                    _useWaveOut = true;
+                }
+                OpenCore(url, autoPlay);
             }
-            OpenCore(url, autoPlay);
         }
 
         private void OpenCore(string url, bool autoPlay)
         {
-            if (_useWaveOut) { WaveOpen(url, autoPlay); return; }
-            if (_useWasapi) { WasapiOpen(url, autoPlay); return; }
-            var seq = Interlocked.Increment(ref _openSeq);
-            _currentUrl = url;
-            _state = PlayState.Opening;
-            try
+            lock (_lifecycleGate)
             {
-                CloseMp();
-                _mp.Open(new Uri(url, UriKind.Absolute));
-                if (autoPlay) _mp.Play();
-            }
-            catch (Exception ex)
-            {
-                Log.Error("打开音频失败 " + NetSession.Trim(url), ex);
-                _state = PlayState.Failed;
-                Safe(Failed, ex);
+                if (_useWaveOut) { WaveOpen(url, autoPlay); return; }
+                if (_useWasapi) { WasapiOpen(url, autoPlay); return; }
+                var seq = Interlocked.Increment(ref _openSeq);
+                _currentUrl = url;
+                _state = PlayState.Opening;
+                try
+                {
+                    CloseMp();
+                    _mp.Open(new Uri(url, UriKind.Absolute));
+                    if (autoPlay) _mp.Play();
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("打开音频失败 " + NetSession.Trim(url), ex);
+                    _state = PlayState.Failed;
+                    Safe(Failed, ex);
+                }
             }
         }
 
@@ -453,8 +686,10 @@ namespace MVPlayerNative.Player
                 int rate = dec.SampleRate > 0 ? dec.SampleRate : 44100;
                 int ch = dec.Channels > 0 ? dec.Channels : 2;
                 wp = new WaveOutPlayer();
-                wp.NeedData = new Action<byte[], int>(WaveOutNeedData);
-                wp.Drained = new Action(OnWaveDrained);
+                WaveOutPlayer self = wp;
+                wp.NeedData = delegate(byte[] b, int f) { WaveOutNeedData(self, b, f); };
+                wp.Drained = delegate { OnWaveDrained(self); };
+                wp.DeviceLost = delegate { OnWaveDeviceLost(self); };
                 wp.PreferredDeviceId = _preferredWaveDev;
 
                 // 先发布流状态并启动预取，再让 waveOut 线程开始拉数据：
@@ -525,6 +760,7 @@ namespace MVPlayerNative.Player
             var th = new Thread(delegate() { PcmPrefetchLoop(dec, gen); });
             th.IsBackground = true;
             th.Name = "MVPlayer-PcmPrefetch";
+            try { th.Priority = ThreadPriority.AboveNormal; } catch { }
             lock (_pcmLock)
             {
                 if (gen == _pcmGen) _pcmThread = th;
@@ -618,11 +854,11 @@ namespace MVPlayerNative.Player
             return count;
         }
 
-        private void OnWaveDrained()
+        private void OnWaveDrained(WaveOutPlayer owner)
         {
             lock (_wpGate)
             {
-                if (_wpStop || _wpDrained) return;
+                if (!ReferenceEquals(_wp, owner) || _wpStop || _wpDrained) return;
                 _wpDrained = true;
             }
             _state = PlayState.Idle;
@@ -631,10 +867,10 @@ namespace MVPlayerNative.Player
         }
 
         /// <summary>waveOut 音频线程取数据：只读内存环形缓冲，不再直接碰网络解码。</summary>
-        private void WaveOutNeedData(byte[] buf, int frames)
+        private void WaveOutNeedData(WaveOutPlayer owner, byte[] buf, int frames)
         {
             var dec = _mfDec;
-            if (dec == null || _wpStop)
+            if (owner == null || dec == null || _wpStop || !ReferenceEquals(_wp, owner))
             {
                 Array.Clear(buf, 0, buf.Length);
                 return;
@@ -652,7 +888,7 @@ namespace MVPlayerNative.Player
                 int gen = _pcmGen;
                 while (got < want)
                 {
-                    if (_wpStop || _wpPaused || gen != _pcmGen) break;
+                    if (_wpStop || _wpPaused || gen != _pcmGen || !ReferenceEquals(_wp, owner)) break;
                     int need = want - got;
                     if (_pcmCount >= need)
                     {
@@ -671,7 +907,7 @@ namespace MVPlayerNative.Player
                         err = _pcmError ?? "";
                         break;
                     }
-                    // 等待预取线程补数据；此时设备上通常还有 2~3 个缓冲在播，不会断音。
+                    // 等待预取线程补数据；此时设备上通常还有多个缓冲在播，不会断音。
                     Monitor.Wait(_pcmLock, 30);
                 }
             }
@@ -715,12 +951,11 @@ namespace MVPlayerNative.Player
             if (eof)
             {
                 if (!string.IsNullOrEmpty(err)) Log.Warn("[waveout] 预取解码中断：" + err);
-                WaveOutPlayer wpRef = _wp;
-                if (!_wpEnded && wpRef != null)
+                if (owner != null && ReferenceEquals(_wp, owner) && !_wpEnded)
                 {
                     _wpEnded = true;
                     // 到达 EOF，直接通知 waveOut 排空缓冲。
-                    wpRef.PlayedToEnd();
+                    owner.PlayedToEnd();
                 }
             }
         }
@@ -740,78 +975,92 @@ namespace MVPlayerNative.Player
 
         private void WaveSeek(long ms)
         {
-            var dec = _mfDec;
-            if (dec == null) return;
-            if (ms < 0) ms = 0;
-
-            // 先停喂并清空 waveOut 已排队的旧缓冲（内部与 write 串行），
-            // 再停预取、定位解码器，最后按原播放状态恢复，避免 seek 瞬间旧 PCM 与新位置拼接产生“砰”。
-            bool wasPlaying = _state == PlayState.Playing;
-            // seek 只保留失败日志。
-            try { if (_wp != null) _wp.PauseAndFlush(); } catch { }
-            StopPcmPrefetch();
-            try { dec.SeekMs(ms); } catch (Exception ex) { Log.Warn("[waveout] seek 失败：" + ex.Message); }
-            try { _eq.Reset(); } catch { }
-            // seek 完成无需日志。
-
-            lock (_wpGate)
+            lock (_lifecycleGate)
             {
-                _wpPosBase = ms;
-                _wpPlayed = 0;
-                _wpTick0 = Environment.TickCount;
-                _wpEnded = false;
-                _wpDrained = false;
-            }
-            WaveOutPlayer wpRef = _wp;
-            if (wpRef != null) wpRef.ResumeEof();
-            StartPcmPrefetch(dec);
+                var dec = _mfDec;
+                if (dec == null) return;
+                if (ms < 0) ms = 0;
 
-            if (wasPlaying) WavePlay();
-            else { _wpPaused = true; }
+                // 先停喂并清空 waveOut 已排队的旧缓冲（内部与 write 串行），
+                // 再停预取、定位解码器，最后按原播放状态恢复，避免 seek 瞬间旧 PCM 与新位置拼接产生“砰”。
+                bool wasPlaying = _state == PlayState.Playing;
+                // seek 只保留失败日志。
+                try { if (_wp != null) _wp.PauseAndFlush(); } catch { }
+                StopPcmPrefetch();
+                try { dec.SeekMs(ms); } catch (Exception ex) { Log.Warn("[waveout] seek 失败：" + ex.Message); }
+                try { _eq.Reset(); } catch { }
+                // seek 完成无需日志。
+
+                lock (_wpGate)
+                {
+                    _wpPosBase = ms;
+                    _wpPlayed = 0;
+                    _wpTick0 = Environment.TickCount;
+                    _wpEnded = false;
+                    _wpDrained = false;
+                }
+                WaveOutPlayer wpRef = _wp;
+                if (wpRef != null) wpRef.ResumeEof();
+                StartPcmPrefetch(dec);
+
+                if (wasPlaying) WavePlay();
+                else { _wpPaused = true; }
+            }
         }
 
         private void WavePlay()
         {
-            if (_wp == null) return;
-            _wpPaused = false;
-            lock (_wpGate) { _wpTick0 = Environment.TickCount; }
-            _wp.Resume();
-            _state = PlayState.Playing;
+            lock (_lifecycleGate)
+            {
+                WaveOutPlayer wp = _wp;
+                if (wp == null) return;
+                _wpPaused = false;
+                lock (_wpGate) { _wpTick0 = Environment.TickCount; }
+                wp.Resume();
+                _state = PlayState.Playing;
+            }
         }
 
         private void WavePause()
         {
-            if (_wp == null) return;
-            if (!_wpPaused)
+            lock (_lifecycleGate)
             {
-                lock (_wpGate)
+                WaveOutPlayer wp = _wp;
+                if (wp == null) return;
+                if (!_wpPaused)
                 {
-                    _wpPlayed += Math.Max(0, Environment.TickCount - _wpTick0);
-                    _wpTick0 = Environment.TickCount;
+                    lock (_wpGate)
+                    {
+                        _wpPlayed += Math.Max(0, Environment.TickCount - _wpTick0);
+                        _wpTick0 = Environment.TickCount;
+                    }
                 }
+                _wpPaused = true;
+                wp.Pause();
+                if (_state == PlayState.Playing) _state = PlayState.Paused;
             }
-            _wpPaused = true;
-            _wp.Pause();
-            if (_state == PlayState.Playing) _state = PlayState.Paused;
         }
 
         private void WaveStop()
         {
-            _wpStop = true;
-            _wpPaused = false;
-            StopPcmPrefetch();
-            WaveOutPlayer wp = null;
-            MfDecoder dec = null;
-            lock (_wpGate)
+            lock (_lifecycleGate)
             {
-                wp = _wp;
-                _wp = null;
-                dec = _mfDec;
-                _mfDec = null;
+                _wpStop = true;
+                _wpPaused = false;
+                StopPcmPrefetch();
+                WaveOutPlayer wp = null;
+                MfDecoder dec = null;
+                lock (_wpGate)
+                {
+                    wp = _wp;
+                    _wp = null;
+                    dec = _mfDec;
+                    _mfDec = null;
+                }
+                if (wp != null) { try { wp.Close(); } catch { } }
+                if (dec != null) { try { dec.Dispose(); } catch { } }
+                _state = PlayState.Idle;
             }
-            if (wp != null) { try { wp.Close(); } catch { } }
-            if (dec != null) { try { dec.Dispose(); } catch { } }
-            _state = PlayState.Idle;
         }
 
         private void WasapiOpen(string url, bool autoPlay)
