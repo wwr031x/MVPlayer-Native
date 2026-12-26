@@ -22,6 +22,7 @@ import 'package:mvplayer/core/platforms.dart';
 import 'package:mvplayer/core/rail_deck.dart';
 import 'package:mvplayer/screens/now_playing_page.dart';
 import 'package:mvplayer/theme.dart';
+import 'package:mvplayer/widgets/stage_rails.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -368,16 +369,51 @@ void main() {
     print('MACOS_EVIDENCE rails_window ${size.width.toStringAsFixed(0)}x'
         '${size.height.toStringAsFixed(0)}');
 
+    // ignore: avoid_print
+    print('MACOS_EVIDENCE rails_step page_pumped');
+
+    const shelfKey = ValueKey('rail-shelf');
+    final shelfRail = find.byKey(shelfKey);
+    final railsHost = find.byType(StageRails);
+    // ignore: avoid_print
+    print('MACOS_EVIDENCE rails_host=${railsHost.evaluate().length}');
+    if (railsHost.evaluate().isNotEmpty) {
+      // ignore: avoid_print
+      print('MACOS_EVIDENCE rails_host_rect=${tester.getRect(railsHost.first)}');
+    }
+
+    Future<void> waitReal(int ms) async {
+      final sw = Stopwatch()..start();
+      while (sw.elapsedMilliseconds < ms) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(location: Offset(4, size.height * 0.5));
     await mouse.moveTo(Offset(5, size.height * 0.5 + 1));
     addTearDown(mouse.removePointer);
+    await waitReal(1600);
+    // ignore: avoid_print
+    print('MACOS_EVIDENCE rails_after_gesture_hover='
+        '${shelfRail.evaluate().length}');
 
-    final sw = Stopwatch()..start();
-    while (sw.elapsedMilliseconds < 1400) {
-      await tester.pump(const Duration(milliseconds: 50));
+    if (shelfRail.evaluate().isEmpty) {
+      // 兜底诊断：直接向绑定派发 mouse 的 Added + Hover 事件，绕开 TestGesture。
+      tester.binding.handlePointerEvent(PointerAddedEvent(
+        position: Offset(6, size.height * 0.5),
+        kind: PointerDeviceKind.mouse,
+      ));
+      tester.binding.handlePointerEvent(PointerHoverEvent(
+        position: Offset(7, size.height * 0.5 + 1),
+        kind: PointerDeviceKind.mouse,
+      ));
+      await waitReal(1600);
+      // ignore: avoid_print
+      print('MACOS_EVIDENCE rails_after_raw_hover='
+          '${shelfRail.evaluate().length}');
     }
-    final shelfRail = find.byKey(const ValueKey('rail-shelf'));
+
     expect(shelfRail, findsOneWidget, reason: '悬停左边缘应呼出歌单架');
     // ignore: avoid_print
     print('MACOS_EVIDENCE rails shelf_visible=true');
@@ -388,6 +424,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 60));
     await tester.tapAt(rect.center);
     await tester.pump(const Duration(milliseconds: 400));
+    // ignore: avoid_print
+    print('MACOS_EVIDENCE rails_step double_tap_done');
     expect((await const RailLockStore().load()).$1, isTrue, reason: '双击应锁定歌单架');
     await mouse.moveTo(Offset(size.width * 0.5, size.height * 0.5));
     for (var i = 0; i < 20; i++) {
@@ -409,7 +447,11 @@ void main() {
     print('MACOS_EVIDENCE rails queue_visible=true');
 
     await const RailLockStore().save(left: false, right: false);
-    s.dispose();
+    // 先卸掉页面再释放状态，避免 InheritedNotifier 继续监听已 dispose 的 AppState。
+    await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
-  }, timeout: const Timeout(Duration(minutes: 5)));
+    s.dispose();
+    // ignore: avoid_print
+    print('MACOS_EVIDENCE rails_done ok');
+  }, timeout: const Timeout(minutes: 5));
 }
