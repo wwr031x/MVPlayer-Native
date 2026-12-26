@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
-import '../core/auth.dart';
 import '../core/equalizer.dart';
 import '../core/models.dart';
 import '../core/platform_info.dart';
@@ -187,7 +186,7 @@ class SettingsPage extends StatelessWidget {
               const Padding(
                 padding: EdgeInsets.fromLTRB(4, 8, 4, 0),
                 child: Text(
-                  'Cookie 仅保存在本机应用私有存储中，不会写入安装包或上传。QQ 音乐暂不支持扫码，请粘贴 Cookie。',
+                  'Cookie 仅保存在本机应用私有存储中，不会写入安装包或上传。网易云 / QQ 音乐 / 酷狗 / 汽水音乐四平台均支持扫码与粘贴 Cookie 登录。',
                   style: TextStyle(fontSize: 11.3, color: AppColors.muted, height: 1.45),
                 ),
               ),
@@ -360,7 +359,7 @@ class SettingsPage extends StatelessWidget {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                '版本 0.4.0（build 4） · 当前平台 $kPlatformLabel',
+                                '版本 0.5.0（build 5） · 当前平台 $kPlatformLabel',
                                 style: const TextStyle(fontSize: 11.5, color: AppColors.muted),
                               ),
                             ],
@@ -381,7 +380,8 @@ class SettingsPage extends StatelessWidget {
                     const Text(
                       '这是 Android / iOS / macOS 三端同源版，0.4.0 起界面与图标对齐 Windows 版：黑灰配色顶栏与平台标签、'
                       '首页问候与每日推荐、三封面播放页与左对齐大字歌词、悬浮播放胶囊和右侧播放队列。'
-                      '同时保留四平台搜索与账号登录（扫码或 Cookie）、跨端插件中心、10 段 EQ 均衡器、本地音乐导入与后台播放。',
+                      '0.5.0 起四平台（网易云 / QQ 音乐 / 酷狗 / 汽水音乐）全部支持跨端扫码登录，并修复会话 Cookie、授权回调与二维码内容。'
+                      '同时保留四平台搜索、跨端插件中心、10 段 EQ 均衡器、本地音乐导入与后台播放。',
                       style: TextStyle(fontSize: 12, color: AppColors.muted, height: 1.55),
                     ),
                   ],
@@ -407,6 +407,7 @@ class SettingsPage extends StatelessWidget {
                     _RoadRow(done: true, text: '本地音频导入、离线播放与外挂 LRC 歌词'),
                     _RoadRow(done: true, text: '网易云扫码登录与会员曲目取流'),
                     _RoadRow(done: true, text: 'QQ音乐 / 酷狗 / 汽水音乐跨端搜索、登录与取流'),
+                    _RoadRow(done: true, text: '0.5.0：四平台扫码登录全链路修复（QQ OAuth / 酷狗二维码 / 汽水会话 / 网易云 Cookie）'),
                     _RoadRow(done: true, text: '跨端插件中心（主题 / 可视化 / 歌词 / 工具 / 数据五大类）'),
                     _RoadRow(done: true, text: '全平台 10 段 EQ 均衡器与预设'),
                     _RoadRow(done: false, text: 'Windows 端歌单同步', last: true),
@@ -719,7 +720,6 @@ class _AccountTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final acc = app.accountOf(source);
-    final auth = AuthProviderRegistry.of(source);
     return ListTile(
       dense: true,
       contentPadding: const EdgeInsets.symmetric(horizontal: 15, vertical: 3),
@@ -738,12 +738,12 @@ class _AccountTile extends StatelessWidget {
           if (acc != null)
             const TagPill('已登录', color: AppColors.green)
           else
-            TagPill(auth.supportsQr ? '扫码 / Cookie' : 'Cookie', color: AppColors.muted),
+            const TagPill('扫码 / Cookie', color: AppColors.muted),
         ],
       ),
       subtitle: Text(
         acc == null
-            ? '未登录${source == MusicSource.qq ? ' · 暂不支持扫码' : ''}'
+            ? '未登录 · 支持扫码与 Cookie 登录'
             : '${acc.displayName}${acc.uid.isEmpty ? '' : ' · ${acc.uid}'}',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,

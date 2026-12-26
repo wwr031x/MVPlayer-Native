@@ -11,7 +11,7 @@ import '../core/models.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 
-/// 平台账号登录页：支持扫码（网易云 / 酷狗 / 汽水）与粘贴 Cookie（四平台通用）。
+/// 平台账号登录页：支持扫码（网易云 / QQ 音乐 / 酷狗 / 汽水）与粘贴 Cookie（四平台通用）。
 /// 登录成功后 Cookie 只落到本机应用私有存储，并立即用于搜索与取流。
 class AccountLoginPage extends StatefulWidget {
   final MusicSource source;
@@ -379,8 +379,24 @@ class _AccountLoginPageState extends State<AccountLoginPage>
     if (_qrLoading || _challenge == null) {
       return const Center(child: CircularProgressIndicator(strokeWidth: 2.5));
     }
+    final challenge = _challenge!;
+    final png = challenge.qrPng;
+    if (png != null && png.isNotEmpty) {
+      // QQ 互联的二维码 key 只存在于服务端 PNG 里，直接展示原图。
+      return Image.memory(
+        png,
+        fit: BoxFit.contain,
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.none,
+      );
+    }
+    if (challenge.qrData.trim().isEmpty) {
+      return const Center(
+        child: Text('二维码内容为空，请刷新重试', style: TextStyle(fontSize: 12, color: AppColors.muted)),
+      );
+    }
     return QrImageView(
-      data: _challenge!.qrData,
+      data: challenge.qrData,
       version: QrVersions.auto,
       backgroundColor: Colors.white,
       eyeStyle: const QrEyeStyle(eyeShape: QrEyeShape.square, color: Colors.black),

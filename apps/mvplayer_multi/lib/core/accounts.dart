@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'models.dart';
 
 /// 用户主动在设置里导入的账号登录态。
@@ -76,6 +78,10 @@ class QrLoginChallenge {
   final MusicSource source;
   final String key;
   final String qrData;
+
+  /// 服务端直接下发的二维码图片（QQ 扫码的 key 只存在于图片里，无法用字符串重画）。
+  /// 有值时登录页优先展示图片，否则用 [qrData] 本地生成二维码。
+  final Uint8List? qrPng;
   final String hint;
   final Map<String, String> context;
 
@@ -83,6 +89,7 @@ class QrLoginChallenge {
     required this.source,
     required this.key,
     required this.qrData,
+    this.qrPng,
     this.hint = '请使用对应手机 App 扫码',
     this.context = const {},
   });
