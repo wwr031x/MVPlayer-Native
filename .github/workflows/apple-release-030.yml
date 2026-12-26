@@ -193,7 +193,8 @@ jobs:
           path: dist
       - name: Fetch Android APK
         run: |
-          curl -fL --retry 4 --retry-delay 3 -o dist/MVPlayer-0.3.0-android.apk "https://aka.doubaocdn.com/s/uUwAHlX4eo"
+          curl -fL --retry 4 --retry-delay 3 -o dist/MVPlayer-0.3.0-android.apk "https://aka.doubaocdn.com/s/OxMVMEPjAE"
+          echo "a3f0bd5c1be8c87e8615fd2bb95ac45f6387a77c04fd15718a9a87eb4f25a00d  dist/MVPlayer-0.3.0-android.apk" | sha256sum -c -
           ls -lh dist/
           sha256sum dist/* > dist/SHA256SUMS.txt
           cat dist/SHA256SUMS.txt
