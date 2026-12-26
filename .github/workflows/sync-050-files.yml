@@ -1,0 +1,33 @@
+name: Sync v0.5.0 files
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/sync-050-files.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Verify and unpack bundle
+        run: |
+          curl -fsSL --retry 3 -o /tmp/sync.zip 'https://aka.doubaocdn.com/s/m4v7Q6oCep'
+          echo '0090f30736554260f3881f232d886ef15d1f522c53cc38f427de39db8daaec8e  /tmp/sync.zip' | sha256sum -c -
+          unzip -o /tmp/sync.zip -d .
+          git status --short
+      - name: Commit and push
+        run: |
+          git config user.name 'wwr031x'
+          git config user.email 'wwr031x@qq.com'
+          git rm -q .github/workflows/sync-050-files.yml
+          git add apps/mvplayer_multi website/index.html
+          git commit -m 'feat(cross): fix four-platform scan login and update v0.5.0 site'
+          git push origin HEAD:main
