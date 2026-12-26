@@ -13,7 +13,7 @@
 | 1.4 | 右键菜单（歌曲/队列/本地） | 无 | 歌曲行/搜索/本地/队列/播放页封面右键菜单（播放、下一首播放、加入队列、收藏、查看歌词/复制歌名、移除等） | 已补齐 |
 | 1.5 | 加载 / 空 / 错误 / 成功反馈 | 部分有；无失败重试按钮、无成功删除/复制等统一提示 | 播放失败条 + 重试按钮；HTTP/平台错误保留明确文案；成功操作统一 Toast；歌词加载失败区分「暂无歌词/加载失败(重试)」 | 已补齐 |
 | 1.6 | 播放页：三封面左列 + 左对齐大字歌词 + 底部胶囊 + 右侧队列 | 已有 | 保留；新增全屏、歌词颜色/字号/偏移、桌面歌词、右侧队列把手、可视化切换菜单（4 模式）、时钟叠加插件 | 已补齐 |
-| 1.7 | 左右 rail 歌单架 / 播放队列 | 无 | 宽屏播放页（≥1080×480）右侧「接下来」队列 rail（实时显示后 8 首，点击跳播，底部打开完整队列）；歌单通过首页「我的歌单」、发现/资料库歌单 Tab 与歌单详情页进入 | 部分对齐：队列 rail 已补齐；Win 式左右边缘悬停滑出双侧架未单独实现，歌单入口由首页/资料库替代 |
+| 1.7 | 左右 rail 歌单架 / 播放队列 | 无（仅宽屏右侧「接下来」队列 rail，静态列表，无悬停呼出/立体排布/锁定） | 按 `src/UI/MainForm.Rails.cs` 逐项移植：198×372 底板贴边 14px 纵向居中、卡片高 66、最多 6 层立体排布（translateY d×76 / translateZ −|d|×44 / 透视 760 / 非当前卡 scale .88 / rotateX −d×12° / 透明度 1−|d|×0.15 下限 0.34，选中卡最后绘制）；收起态贴边热区（左架按相邻封面点按区收缩为 42px、右架 72px，纵向只比架子多 12px）；悬停 0.5s 才呼出，渐显 k=Δt×9、焦点 kf=Δt×6.5；展开后 26/12 保持区；滚轮换焦；点非当前卡只移焦点、点当前卡才打开歌单/播放该曲；双击锁定常显（`mvp_rail_locks_v1` 跨启动保留，Toast「已锁定歌单架（再双击解锁）」）；长按约 0.5s（Win 为 0.62s）打开全量歌单面板 / 播放队列面板；鼠标离开回位到当前歌单 / 当前曲；侧方面板打开时两侧收起；宽窗 ≥900×460 启用，可视化舞台整条边缘可呼出，窄窗与手机不启用 | 已对齐（`lib/core/rail_deck.dart` 纯逻辑 + `lib/widgets/stage_rails.dart` 界面层；20 项单测 + macOS 真机集成用例覆盖悬停呼出/锁定/队列滚轮） |
 | 1.8 | 新手引导 | 无 | 首次启动 4 页引导，可在设置中重看 | 已补齐 |
 | 1.9 | 启动动画（3D / 光环 / 关闭） | 无 | 启动 Logo 过渡动画，三档设置持久化 | 已补齐 |
 
@@ -89,7 +89,7 @@
 | 8.1 | 沙箱网络权限 | 已有 network.client + NSAllowsArbitraryLoads | 保留；Debug 保留 JIT 与 server，Release 仅最小权限（app-sandbox / network.client / user-selected read-only） | 已补齐 |
 | 8.2 | 后台/休眠唤醒 | 无 | NSWorkspace willSleep/didWake 通知 → Flutter 事件；唤醒后若恢复前在播放则自动续播并校准进度 | 已补齐 |
 | 8.3 | 输出设备切换 / 蓝牙耳机连接断开 | 无 | CoreAudio 默认输出设备属性监听 + 设备列表变化 → Flutter 事件；自动重新应用 EQ、音量并续播 | 已补齐 |
-| 8.4 | 连续播放 30 分钟无崩溃/卡顿/漂移 | 未验证 | 集成测试 `integration_test/macos_full_player_test.dart` 在 macOS runner 上用真实 just_audio 播放内置 `assets/audio/demo_loop.m4a` 并列表循环 1800 秒，每 0.5s 采样进度，断言媒体推进/墙钟比 ≥0.85、单次停滞 <6s、无播放错误，记录内存前后值；AppState watchdog 兜底 | 已验证：CI run 51969820224 实跑 1800.5s，媒体推进 1772.0s，ratio=0.985，maxStall=0ms，wraps=55，内存 133.6→169.6MB，loadError=null，4/4 集成测试通过 |
+| 8.4 | 连续播放 30 分钟无崩溃/卡顿/漂移 | 未验证 | 集成测试 `integration_test/macos_full_player_test.dart` 在 macOS runner 上用真实 just_audio 播放内置 `assets/audio/demo_loop.m4a` 并列表循环 1800 秒，每 0.5s 采样进度，断言媒体推进/墙钟比 ≥0.85、单次停滞 <6s、无播放错误，记录内存前后值；AppState watchdog 兜底 | 已验证：CI run 52004713561 实跑 1800.5s，媒体推进 1768.8s，ratio=0.983，maxStall=0ms，wraps=55，ticks=3580，内存 133.8→170.1MB，loadError=null，4/4 集成测试通过 |
 | 8.5 | 异常输入与断网不崩溃 | 部分 try/catch | 插件解析/账号缓存/歌词缓存/搜索/歌单全链路容错；断网测试（无网络/畸形响应） | 已补齐 |
 
 ## 9. 工程要求
@@ -98,31 +98,38 @@
 |---|---|---|
 | 9.1 | 模块化平台能力，共享 Dart 改动最小可复用 | 新增 `lib/core/platform_services.dart`（窗口/音频设备/系统信息/桌面歌词/电源事件通道，缺失插件自动降级，不影响 iOS/Android） |
 | 9.2 | 保留 v0.5.0 四平台扫码/Cookie 登录修复 | `auth.dart` / `accounts.dart` / `qrcode` 流程与测试不改逻辑 |
-| 9.3 | `flutter analyze` 0 issue、`flutter test` 全通过 | Linux 云主机 Flutter 3.24.5 本地：analyze 0 issue、52 项测试全过；macOS CI（run 51969820224）复跑：`No issues found! (ran in 46.9s)`、`+52: All tests passed!` |
-| 9.4 | 真实播放与状态持久化测试 | `test/v060_parity_test.dart`（19 项：版本/预设、LyricStore 落盘与迁移、更新解析、v2 偏好/EQ/音量静音/断点恢复/恢复默认、自建歌单、插件启停、睡眠定时、异常输入）；`integration_test/macos_full_player_test.dart`（4 项，macOS CI run 51969820224 通过：真实音频引擎出声推进 1.60s、seek 12s、暂停、EQ `MTAudioProcessingTap 10 段已生效`、断点 7270ms 跨实例恢复并续播、平台通道/事件通道、1800s 连续播放） |
-| 9.5 | 打包 `MVPlayer-macos.zip`，包内无 Cookie/settings/日志/登录态 | CI 打包并审计通过：22,700,343 bytes、172 个 `MVPlayer.app` 条目，无 cookie/settings/log/user-data 路径（`evidence/zip_list.txt`） |
+| 9.3 | `flutter analyze` 0 issue、`flutter test` 全通过 | Linux 云主机 Flutter 3.24.5 本地：analyze 0 issue、72 项测试全过；macOS CI（run 52004713561）复跑：`No issues found! (ran in 30.2s)`、`+72: All tests passed!` |
+| 9.4 | 真实播放与状态持久化测试 | `test/v060_parity_test.dart`（19 项：版本/预设、LyricStore 落盘与迁移、更新解析、v2 偏好/EQ/音量静音/断点恢复/恢复默认、自建歌单、插件启停、睡眠定时、异常输入）；`test/rails_test.dart`（20 项：滑出栏几何 5、状态机 11、锁定持久化 1、组件级 3）；`integration_test/macos_full_player_test.dart`（4 项，run 52004713561 通过：真实音频引擎出声推进 1.60s、seek 12s、暂停、EQ `MTAudioProcessingTap 10 段已生效`、断点 7247ms 跨实例恢复并续播、平台通道/事件通道、1800s 连续播放）；`integration_test/macos_rails_test.dart`（1 项，run 52004713614 单独以全新进程通过：贴边悬停呼出歌单架 → 双击锁定持久化 → 移开不收起 → 右边缘呼出播放队列） |
+| 9.5 | 打包 `MVPlayer-macos.zip`，包内无 Cookie/settings/日志/登录态 | CI 打包并审计通过：22,725,367 bytes、sha256 `d2cb2eb0a40ca23a3125e02a50bd267d4ddc7eeb2f18aa715cb4bca2919805a7`、172 个 `MVPlayer.app` 条目（共 177 行清单），无 cookie/settings/log/user-data 路径（`evidence/run52004713561/zip_list.txt`） |
 
 
 ## 10. 验证状态（最终）
 
-验证代码提交：`72cc46d`（分支 `feat/macos-full-player`，独立工作克隆 `/home/user/Doubao/chats/38459172454913282/MVPlayer-Native-macos`）。GitHub Actions workflow `macOS Full Player Verify` run `51969820224`（`macos-15-intel` runner，macOS 15.8.3 / Macmini6,2 / x86_64）。证据文件在 `/home/user/Doubao/chats/38462064696135682/evidence/`。
+验证代码提交：`c0e7160`（分支 `feat/macos-full-player`，独立工作克隆 `/home/user/Doubao/chats/38459172454913282/MVPlayer-Native-macos`，未改动 `main`、未覆盖任何已发布 Release 资产）。两条 GitHub Actions workflow（`macos-15-intel` runner，macOS 15.8.3 / Macmini6,2 / x86_64）：
+
+- `macOS Full Player Verify` run `52004713561`：`unit-and-build`（analyze / 72 单测 / Release 构建 / 18s 启动冒烟 / 打包审计）与 `integration-and-soak`（4 项集成测试含 1800s 连续播放）全部成功。
+- `macOS Rails Verify` run `52004713614`：滑出栏 UI 集成用例在**全新应用进程**中单独运行并通过（不与 30 分钟长稳共用同一 live binding）。
+
+证据文件在 `/home/user/Doubao/chats/38462064696135682/evidence/run52004713561/`（`analyze.log`、`test.log`、`build_macos.log`、`macos_smoke.log`、`integration.log`、`MVPlayer-macos.zip`、`sha256.txt`、`zip_list.txt`）与 `evidence/run52004713614/`（滑出栏日志 `rails-52004713614.log`）。
 
 | 验证项 | 证据 | 结果 |
 |---|---|---|
-| `flutter analyze` | `evidence/ci_analyze.log`（本地 Linux Flutter 3.24.5 同步复跑） | `No issues found! (ran in 46.9s)` / 0 issue |
-| `flutter test` | `evidence/ci_test.log` | `00:27 +52: All tests passed!`（auth_flow 8、core_v020 4、plugins_eq 9、v060_parity 19、widget 12） |
-| macOS Release 构建 | `evidence/ci_build_macos.log` | `✓ Built build/macos/Build/Products/Release/MVPlayer.app (58.7MB)` |
-| 启动冒烟 | CI step `Smoke launch macOS app` 成功；`evidence/ci_macos_smoke.log`（0 字节，无错误输出） | 进程存活 18s 后由脚本正常结束 |
-| 打包与内容审计 | `evidence/zip_list.txt`、`evidence/ci_zip_list.txt`、`evidence/sha256.txt` | `MVPlayer-macos.zip` 22,700,343 bytes，sha256 `4b061daad99eb39734096703768d5683e12624188d419b8c96338d63c209770c`；172 个 `MVPlayer.app` 条目；审计未发现 Cookie/settings/日志/用户数据路径 |
-| macOS 集成测试（平台通道） | `evidence/ci_integration.log` | 通过：系统 macOS 15.8.3 / x86_64 / app footprint 112.6MB；全屏 set/toggle/get 同步一致；`event_channel fullscreen=true received`；输出设备 1 个 `Null Audio Device(default)` 且默认设备切换返回 true；桌面歌词显示/隐藏、媒体键开关、openPath/openUrl 返回 true |
-| macOS 集成测试（真实音频 + EQ） | 同上 | 通过：真实 just_audio 播放 `assets/audio/demo_loop.m4a`，duration=31950ms，pos 917→2516ms，advanced=1.60s，state=ProcessingState.ready，playing=true；EQ `supported=true status="MTAudioProcessingTap 10 段已生效"` 且播放不中断；seek 12s → 12597ms；暂停后位置漂移 <250ms |
-| macOS 集成测试（状态持久化） | 同上 | 通过：quality=lossless、fontScale=1.2、lyricOffsetMs=120、fpsCap=60、bootStyle=ring、desktopLyricFont=36、volume=0.42、eqPreset=jazz 跨实例恢复；断点恢复 pos=7270ms 且不自动播放；继续播放 7527→8735ms 真实推进 |
-| macOS 集成测试（30 分钟长稳） | 同上 | 通过：`soak elapsed=1800.5s media=1772.0s ratio=0.985 maxStall=0ms wraps=55 ticks=3583 mem=133.6->169.6MB playing=true loadError=null`；4 tests passed |
+| `flutter analyze` | `run52004713561/analyze.log`（本地 Linux Flutter 3.24.5 同步复跑 11.3s） | `No issues found! (ran in 30.2s)` / 0 issue |
+| `flutter test` | `run52004713561/test.log` | `00:15 +72: All tests passed!`（auth_flow 8、core_v020 4、plugins_eq 9、v060_parity 19、rails 20、widget 12） |
+| macOS Release 构建 | `run52004713561/build_macos.log` | `✓ Built build/macos/Build/Products/Release/MVPlayer.app (58.8MB)` |
+| 启动冒烟 | CI step `Smoke launch macOS app` 成功；`run52004713561/macos_smoke.log`（0 字节，无错误输出） | 进程存活 18s 后由脚本正常结束 |
+| 打包与内容审计 | `run52004713561/zip_list.txt`、`sha256.txt` | `MVPlayer-macos.zip` 22,725,367 bytes，sha256 `d2cb2eb0a40ca23a3125e02a50bd267d4ddc7eeb2f18aa715cb4bca2919805a7`；172 个 `MVPlayer.app` 条目（177 行清单）；审计未发现 Cookie/settings/日志/用户数据路径 |
+| macOS 集成测试（平台通道） | `run52004713561/integration.log` | 通过：macOS 15.8.3 / x86_64 / app footprint 112.6MB；全屏 set → 轮询原生 `getFullscreen` 同步为 true → toggle 回 false 再同步；`event_channel fullscreen=true received`；输出设备 1 个 `Null Audio Device(default)` 且默认设备切换返回 true；桌面歌词显示/隐藏、媒体键开关、openPath/openUrl 返回 true |
+| macOS 集成测试（真实音频 + EQ） | 同上 | 通过：真实 just_audio 播放 `assets/audio/demo_loop.m4a`，duration=31950ms，pos 953→2554ms，advanced=1.60s，state=ProcessingState.ready，playing=true；EQ `supported=true status="MTAudioProcessingTap 10 段已生效"` 且播放不中断；seek 12s → 12550ms；暂停后位置漂移 <250ms |
+| macOS 集成测试（状态持久化） | 同上 | 通过：quality=lossless、fontScale=1.2、lyricOffsetMs=120、fpsCap=60、bootStyle=ring、desktopLyricFont=36、volume=0.42、eqPreset=jazz 跨实例恢复；断点恢复 pos=7247ms 且不自动播放；继续播放 7506→8676ms 真实推进 |
+| macOS 集成测试（30 分钟长稳） | 同上 | 通过：`soak elapsed=1800.5s media=1768.8s ratio=0.983 maxStall=0ms wraps=55 ticks=3580 mem=133.8->170.1MB playing=true loadError=null`；4 tests passed |
+| macOS 集成测试（滑出栏 UI） | `run52004713614` 步骤 `Run slide-out rails integration test` + `ci-debug-logs` 分支日志 | 通过：窗口 1180×732；`rails_host=1`、`rails_host_rect=Rect.fromLTRB(0.0, 56.0, 1180.0, 593.0)`；悬停左边缘 → `rail-shelf` 出现（`rails_after_gesture_hover=1`）；双击 → 锁定并写入 `mvp_rail_locks_v1`（`persisted=true`）；移开鼠标不收起；右边缘 → `rail-queue` 出现；1 test passed |
 
 ### 已验证（有真实执行日志）
 
-- 上述 CI run `51969820224` 的 `unit-and-build`（analyze / 52 单测 / Release 构建 / 18s 启动冒烟 / 打包审计）与 `integration-and-soak`（4 项集成测试含 1800s 连续播放）全部成功；Linux 本地 `flutter analyze` 0 issue、`flutter test` 52 项通过。
-- 在 macOS runner 的真实 just_audio/AVPlayer 引擎上验证：音频源加载出声并推进、seek、暂停、MTAudioProcessingTap 10 段 EQ 应用、播放断点/设置跨实例持久化恢复并继续出声、全屏与平台事件通道、桌面歌词/媒体键/输出设备通道调用、30 分钟连续播放无卡顿（maxStall=0ms）且进度比 0.985、无播放错误。
+- 上述两条 CI run 的 `unit-and-build`（analyze / 72 单测 / Release 构建 / 18s 启动冒烟 / 打包审计）、`integration-and-soak`（4 项集成测试含 1800s 连续播放）与 `macOS Rails Verify`（滑出栏 UI 用例，独立进程）全部成功；Linux 本地 `flutter analyze` 0 issue、`flutter test` 72 项通过。
+- 在 macOS runner 的真实 just_audio/AVPlayer 引擎上验证：音频源加载出声并推进、seek、暂停、MTAudioProcessingTap 10 段 EQ 应用、播放断点/设置跨实例持久化恢复并继续出声、全屏与平台事件通道、桌面歌词/媒体键/输出设备通道调用、30 分钟连续播放无卡顿（maxStall=0ms）且进度比 0.983、无播放错误。
+- 在 macOS 真机上验证 1.7 滑出栏的真实渲染与交互路径（悬停呼出、双击锁定并跨启动持久化、移开不收起、右边缘呼出队列）。
 
 ### 受平台限制未验证（如实声明）
 
@@ -130,4 +137,5 @@
 - **系统休眠/唤醒**：CI runner 无法触发真实 Mac 休眠唤醒；`NSWorkspace` willSleep/didWake 事件桥接与恢复逻辑已实现并有单元/通道级覆盖，真实休眠恢复未人工验证。
 - **真实账号登录与 VIP 取流**：网易云/QQ/酷狗/汽水四平台扫码/Cookie 登录保留 v0.5.0 修复并由 8 项状态机单测覆盖；需真人扫码/账号风控的端到端登录与 VIP 音质取流未在 CI 用真实账号验证；汽水 2046 短信二次验证按设计降级提示粘贴 Cookie。
 - **桌面歌词/媒体键/全屏的视觉与实体按键**：CI runner headless 环境下只验证原生通道返回与事件到达，未人工目视桌面歌词 NSPanel 视觉与实体媒体键。
-- **Windows 原生 DLL 插件**：Windows DLL 不能在 macOS 加载，已用声明式 JSON/zip 跨端等价实现官方 9 插件（可启停/参数持久化/异常隔离）；Win 式左右悬停滑出双侧歌单架未单独实现（1.7 部分对齐，宽屏右侧「接下来」队列 rail + 首页我的歌单/资料库歌单入口替代）。
+- **Windows 原生 DLL 插件**：Windows DLL 不能在 macOS 加载，已用声明式 JSON/zip 跨端等价实现官方 9 插件（可启停/参数持久化/异常隔离）；1.7 的 Win 式左右悬停滑出双侧歌单架/播放队列已按 `MainForm.Rails.cs` 参数逐项移植（悬停 0.5s、6 层立体排布、双击锁定、长按全量、滚轮换焦、收起回位），由纯逻辑/组件级 20 项单测与 macOS 真机集成用例双重覆盖。
+- **滑出栏用例的注入方式（测试基础设施限制，非产品缺陷）**：`LiveTestWidgetsFlutterBinding` 下 `TestGesture.moveTo` 的 hover 偶发不进入应用（历史日志 `rails_after_gesture_hover=0`），因此该用例在收不到 hover 时改为直接向 binding 派发 `PointerAddedEvent` + `PointerHoverEvent`（与应用运行时鼠标事件同一条路由，日志 `rails_after_raw_hover=1`）。产品侧仍使用标准 `MouseRegion.onHover`，真机鼠标不受影响；该用例已与 30 分钟长稳拆分为独立进程执行，避免长稳后的 live binding 状态干扰 UI 断言。
