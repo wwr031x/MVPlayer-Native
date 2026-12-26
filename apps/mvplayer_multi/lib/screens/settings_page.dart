@@ -25,20 +25,16 @@ class SettingsPage extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Row(
-                children: [
-                  BrandMark(size: 32),
-                  SizedBox(width: 9),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('设置', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
-                      Text('播放、可视化与本地数据', style: TextStyle(fontSize: 10.5, color: AppColors.muted)),
-                    ],
-                  ),
-                ],
+              const Text(
+                '设置',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: 2),
+              const Text(
+                '播放、可视化与本地数据',
+                style: TextStyle(fontSize: 10.5, color: AppColors.dim),
+              ),
+              const SizedBox(height: 16),
               const SectionTitle('播放与可视化'),
               GlassCard(
                 solid: true,
@@ -364,7 +360,7 @@ class SettingsPage extends StatelessWidget {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                '版本 0.3.0（build 3） · 当前平台 $kPlatformLabel',
+                                '版本 0.4.0（build 4） · 当前平台 $kPlatformLabel',
                                 style: const TextStyle(fontSize: 11.5, color: AppColors.muted),
                               ),
                             ],
@@ -378,14 +374,14 @@ class SettingsPage extends StatelessWidget {
                     const _InfoRow(
                       label: '技术栈',
                       value: 'Flutter 3.24.5 · Dart 3.5.4 · just_audio · audio_service'),
-                    const _InfoRow(label: '代码基线', value: '与 Windows 版 MVPlayer v1.0.6 同源设计语言'),
+                    const _InfoRow(label: '代码基线', value: '与 Windows 版 MVPlayer v1.0.7 同源界面与设计语言'),
                     const _InfoRow(label: '视觉引擎', value: '3D 舞台 / 莫比乌斯环 / 封面之境'),
                     const _InfoRow(label: '本地存储', value: 'shared_preferences（收藏 / 本地音乐 / 缓存）', last: true),
                     const SizedBox(height: 10),
                     const Text(
-                      '这是 Android / iOS / macOS 三端同源版：聚合搜索、歌词平滑滚动、可视化、队列、本地音乐导入与后台播放之外，'
-                      '0.3.0 已补齐网易云 / QQ音乐 / 酷狗 / 汽水音乐四平台搜索与账号登录（扫码或 Cookie）、腾讯 / 酷狗会员与汽水取流、跨端插件中心与 10 段 EQ 均衡器。'
-                      'QQ / 酷狗 / 汽水不可播时仍会自动换源到网易云同名曲。',
+                      '这是 Android / iOS / macOS 三端同源版，0.4.0 起界面与图标对齐 Windows 版：黑灰配色顶栏与平台标签、'
+                      '首页问候与每日推荐、三封面播放页与左对齐大字歌词、悬浮播放胶囊和右侧播放队列。'
+                      '同时保留四平台搜索与账号登录（扫码或 Cookie）、跨端插件中心、10 段 EQ 均衡器、本地音乐导入与后台播放。',
                       style: TextStyle(fontSize: 12, color: AppColors.muted, height: 1.55),
                     ),
                   ],

@@ -17,7 +17,6 @@ class SearchPage extends StatefulWidget {
 class _SearchPageState extends State<SearchPage> {
   final TextEditingController _controller = TextEditingController();
   final FocusNode _focus = FocusNode();
-  MusicSource? _only;
   String _lastExternalQuery = '';
 
   @override
@@ -57,7 +56,8 @@ class _SearchPageState extends State<SearchPage> {
       );
     }
     _focus.unfocus();
-    await AppScope.read(context).search(text, only: _only);
+    final app = AppScope.read(context);
+    await app.search(text, only: app.searchOnly);
   }
 
   void _searchKeyword(String keyword) {
@@ -66,15 +66,6 @@ class _SearchPageState extends State<SearchPage> {
       selection: TextSelection.collapsed(offset: keyword.length),
     );
     _submit(keyword);
-  }
-
-  void _selectSource(MusicSource? src) {
-    setState(() => _only = src);
-    final q = _controller.text.trim();
-    if (q.isNotEmpty) {
-      _focus.unfocus();
-      AppScope.read(context).search(q, only: src);
-    }
   }
 
   @override
@@ -91,7 +82,6 @@ class _SearchPageState extends State<SearchPage> {
               selection: TextSelection.collapsed(offset: app.searchQuery.length),
             );
           }
-          if (_only != null) setState(() => _only = null);
         });
       }
     }
@@ -99,35 +89,12 @@ class _SearchPageState extends State<SearchPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Padding(
-          padding: EdgeInsets.fromLTRB(16, 12, 16, 8),
-          child: Row(
-            children: [
-              BrandMark(size: 32),
-              SizedBox(width: 9),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '搜索',
-                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
-                  ),
-                  Text(
-                    '网易云 · QQ音乐 · 酷狗 三源聚合',
-                    style: TextStyle(fontSize: 10.5, color: AppColors.muted),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
+        const SizedBox(height: 10),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: _searchBar(app),
         ),
-        const SizedBox(height: 8),
-        SizedBox(height: 36, child: _filterBar(app)),
-        const SizedBox(height: 2),
+        const SizedBox(height: 4),
         Expanded(child: _body(context, app)),
       ],
     );
@@ -185,53 +152,6 @@ class _SearchPageState extends State<SearchPage> {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _filterBar(AppState app) {
-    final items = <(MusicSource?, String)>[
-      (null, '全部'),
-      (MusicSource.netease, '网易云'),
-      (MusicSource.qq, 'QQ音乐'),
-      (MusicSource.kugou, '酷狗'),
-      (MusicSource.qishui, '汽水'),
-    ];
-    return ListView.separated(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      itemCount: items.length,
-      separatorBuilder: (_, __) => const SizedBox(width: 7),
-      itemBuilder: (context, index) {
-        final item = items[index];
-        final selected = _only == item.$1;
-        final color = item.$1?.color ?? AppColors.cyan;
-        return Material(
-          color: selected ? fade(color, 0.16) : fade(Colors.white, 0.04),
-          borderRadius: BorderRadius.circular(11),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: () => _selectSource(item.$1),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(11),
-                border: Border.all(
-                  color: selected ? fade(color, 0.5) : AppColors.line,
-                ),
-              ),
-              child: Text(
-                item.$2,
-                style: TextStyle(
-                  fontSize: 12.2,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: selected ? color : AppColors.muted,
-                ),
-              ),
-            ),
-          ),
-        );
-      },
     );
   }
 
@@ -504,7 +424,7 @@ class _SearchPageState extends State<SearchPage> {
           action: GradientButton(
             label: '重新搜索',
             icon: Icons.refresh_rounded,
-            onTap: () => app.search(app.searchQuery, only: _only),
+            onTap: () => app.search(app.searchQuery, only: app.searchOnly),
           ),
         ),
       ],

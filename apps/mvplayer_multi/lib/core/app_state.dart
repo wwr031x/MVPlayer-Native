@@ -25,7 +25,7 @@ import 'platforms.dart';
 import 'playback_service.dart';
 import 'plugin_system.dart';
 
-const Color kDefaultAccent = Color(0xFF46E3FF);
+const Color kDefaultAccent = Color(0xFF00F5D4);
 
 class AppState extends ChangeNotifier {
   AppState({
@@ -107,6 +107,19 @@ class AppState extends ChangeNotifier {
   final List<Song> localSongs = [];
   bool importingLocal = false;
 
+  // 每日推荐（网易云免登录接口）
+  final List<Song> dailySongs = [];
+  bool dailyLoading = false;
+
+  // 顶栏平台筛选（null=全部）
+  MusicSource? searchOnly;
+
+  // 跨页面导航请求（HomeShell 监听，用于从播放页返回并切换页面）
+  final ValueNotifier<int?> shellTabRequest = ValueNotifier<int?>(null);
+
+  // 音量
+  double volume = 1.0;
+
   // 歌词缓存（内存 LRU + 本地持久化），并预取下一首
   final Map<String, List<LyricLine>> _lyricCache = {};
   static const int _lyricCacheLimit = 60;
@@ -154,6 +167,7 @@ class AppState extends ChangeNotifier {
     _initialized = true;
     _syncPlaybackState();
     notifyListeners();
+    if (_audioEnabled) unawaited(loadDailyRecommendations());
   }
 
   /// 统一状态变更出口：同步系统媒体通知 / 锁屏状态后再通知界面刷新。
@@ -1583,6 +1597,52 @@ class AppState extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
+  // 每日推荐 / 顶栏状态 / 音量
+  // ---------------------------------------------------------------------------
+
+  Future<void> loadDailyRecommendations() async {
+    if (dailyLoading) return;
+    dailyLoading = true;
+    _notify();
+    try {
+      final list = await fetchNeteaseDailySongs(limit: 30);
+      if (!_disposed && list.isNotEmpty) {
+        dailySongs
+          ..clear()
+          ..addAll(list);
+      }
+    } catch (_) {
+      // 网络不可用时静默失败，首页隐藏每日推荐区块。
+    } finally {
+      if (!_disposed) {
+        dailyLoading = false;
+        _notify();
+      }
+    }
+  }
+
+  Future<void> setSearchOnly(MusicSource? source) async {
+    if (searchOnly == source) return;
+    searchOnly = source;
+    _notify();
+    if (searchQuery.trim().isNotEmpty) {
+      await search(searchQuery, only: source);
+    }
+  }
+
+  void openShellTab(int index) {
+    shellTabRequest.value = index;
+  }
+
+  Future<void> setVolume(double v) async {
+    volume = v.clamp(0.0, 1.0);
+    try {
+      await _player?.setVolume(volume);
+    } catch (_) {}
+    _notify();
+  }
+
+  // ---------------------------------------------------------------------------
   // 搜索
   // ---------------------------------------------------------------------------
 
@@ -1784,6 +1844,7 @@ class AppState extends ChangeNotifier {
     _player?.dispose();
     positionNotifier.dispose();
     accentNotifier.dispose();
+    shellTabRequest.dispose();
     super.dispose();
   }
 }

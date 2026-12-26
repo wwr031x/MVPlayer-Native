@@ -7,40 +7,57 @@ import '../widgets/common.dart';
 import 'now_playing_page.dart';
 
 /// 我的音乐：收藏夹与最近播放两个标签页，均支持本地持久化与一键播放全部。
-class LibraryPage extends StatelessWidget {
+class LibraryPage extends StatefulWidget {
   final VoidCallback? onGoSearch;
   const LibraryPage({super.key, this.onGoSearch});
 
   @override
+  State<LibraryPage> createState() => LibraryPageState();
+}
+
+class LibraryPageState extends State<LibraryPage> with SingleTickerProviderStateMixin {
+  late final TabController _tabController;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabController = TabController(length: 3, vsync: this);
+  }
+
+  @override
+  void dispose() {
+    _tabController.dispose();
+    super.dispose();
+  }
+
+  /// 供首页卡片跳转到指定标签页（0 收藏 / 1 最近 / 2 本地）。
+  void selectTab(int index) {
+    if (index >= 0 && index < _tabController.length) {
+      _tabController.animateTo(index);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
-    return DefaultTabController(
-      length: 3,
-      child: Column(
+    return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const BrandMark(size: 32),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        '我的音乐',
-                        style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
-                      ),
-                      Text(
-                        '${app.favorites.length} 首收藏 · ${app.recent.length} 条最近播放 · ${app.localSongs.length} 首本地，均保存在本机',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 10.5, color: AppColors.muted),
-                      ),
-                    ],
-                  ),
+                const Text(
+                  '我的音乐',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${app.favorites.length} 首收藏 · ${app.recent.length} 条最近播放 · ${app.localSongs.length} 首本地，均保存在本机',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 10.5, color: AppColors.dim),
                 ),
               ],
             ),
@@ -48,6 +65,10 @@ class LibraryPage extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: TabBar(
+              controller: _tabController,
+              labelColor: AppColors.cyan,
+              unselectedLabelColor: AppColors.dim,
+              indicatorColor: AppColors.cyan,
               labelPadding: const EdgeInsets.symmetric(horizontal: 6),
               labelStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
               unselectedLabelStyle: const TextStyle(fontSize: 13),
@@ -60,6 +81,7 @@ class LibraryPage extends StatelessWidget {
           ),
           Expanded(
             child: TabBarView(
+              controller: _tabController,
               children: [
                 _buildList(
                   context,
@@ -84,8 +106,7 @@ class LibraryPage extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
+      );
   }
 
   Widget _buildList(
@@ -103,11 +124,11 @@ class LibraryPage extends StatelessWidget {
         icon: emptyIcon,
         title: emptyTitle,
         subtitle: emptySubtitle,
-        action: showGoSearch && onGoSearch != null
+        action: showGoSearch && widget.onGoSearch != null
             ? GradientButton(
                 label: '去搜索歌曲',
                 icon: Icons.search_rounded,
-                onTap: onGoSearch,
+                onTap: widget.onGoSearch,
               )
             : null,
       );

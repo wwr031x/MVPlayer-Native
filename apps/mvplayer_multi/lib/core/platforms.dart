@@ -296,6 +296,49 @@ class NeteasePlatform implements MusicPlatform {
   }
 }
 
+/// 网易云「每日推荐」歌曲（/api/v3/discovery/recommend/songs 免登录可用）。
+Future<List<Song>> fetchNeteaseDailySongs({int limit = 30}) async {
+  final cookie = PlatformCookies.of(MusicSource.netease);
+  final res = await httpGet(
+    'https://music.163.com/api/v3/discovery/recommend/songs?limit=$limit',
+    headers: {
+      'User-Agent': kDesktopUserAgent,
+      'Referer': 'https://music.163.com/',
+      if (cookie.isNotEmpty) 'Cookie': cookie,
+    },
+    timeout: const Duration(seconds: 10),
+  );
+  if (res.statusCode != 200) {
+    throw HttpFetchException('网易云每日推荐接口返回 ${res.statusCode}');
+  }
+  final root = _asMap(jsonDecode(_decodeLoose(res.text)));
+  final data = _asMap(root['data']);
+  final list = _asList(data['dailySongs']);
+  final out = <Song>[];
+  for (final raw in list) {
+    final m = _asMap(raw);
+    final id = '${m['id'] ?? ''}';
+    if (id.isEmpty) continue;
+    final album = _asMap(m['al']);
+    var cover = '${album['picUrl'] ?? ''}'.trim();
+    if (cover.startsWith('http://')) cover = 'https://${cover.substring(7)}';
+    final fee = (m['fee'] as num?)?.toInt() ?? 0;
+    out.add(Song(
+      id: id,
+      source: MusicSource.netease,
+      title: '${m['name'] ?? '未知歌曲'}'.trim(),
+      artist: _joinArtists(m['ar']),
+      album: '${album['name'] ?? ''}'.trim(),
+      coverUrl: cover.isEmpty ? null : cover,
+      duration: Duration(milliseconds: (m['dt'] as num?)?.toInt() ?? 0),
+      vip: fee == 1 || fee == 4,
+      playable: true,
+    ));
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 /// QQ 音乐：搜索 / 歌词免登录；取流走 musicu CgiGetVkey，登录后可拿会员档 vkey。
 class QQPlatform implements MusicPlatform {
   QQPlatform();

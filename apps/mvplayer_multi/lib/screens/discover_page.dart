@@ -1,514 +1,583 @@
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
-import '../core/platform_info.dart';
+import '../core/models.dart';
 import '../core/platforms.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import 'now_playing_page.dart';
 
-/// 发现页：品牌头部、主视觉卡片、快速搜索、内置演示音轨、最近播放与跨端能力说明。
+String _greeting(int hour) {
+  if (hour >= 5 && hour < 9) return '早安，来点晨间轻音乐';
+  if (hour >= 9 && hour < 12) return '上午好，今天听点什么';
+  if (hour >= 12 && hour < 14) return '午间小憩，放首慢歌';
+  if (hour >= 14 && hour < 18) return '下午好，继续加油';
+  if (hour >= 18 && hour < 23) return '晚上好，夜深了放点喜欢的';
+  return '夜猫子，注意休息';
+}
+
+String _weekday(int weekday) {
+  const names = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
+  return names[(weekday - 1).clamp(0, 6)];
+}
+
+/// Windows 同款首页：问候语 + 时钟、继续播放、我喜欢、本地音乐、每日推荐 Hero 卡、最近播放。
 class DiscoverPage extends StatelessWidget {
   final ValueChanged<int> onOpenTab;
+  final ValueChanged<int>? onOpenLibraryTab;
 
-  const DiscoverPage({super.key, required this.onOpenTab});
+  const DiscoverPage({super.key, required this.onOpenTab, this.onOpenLibraryTab});
 
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
+    final accent = app.accentColor;
+    final now = DateTime.now();
+    final wide = MediaQuery.sizeOf(context).width >= 760;
+    final side = wide ? 48.0 : 16.0;
+    String who = '访客';
+    for (final acc in app.accounts.values) {
+      if (acc.loggedIn) {
+        who = acc.displayName;
+        break;
+      }
+    }
+    final daily = app.dailySongs;
+    final recent = app.recent;
+    final localCount = app.localSongs.length;
+    final favCount = app.favorites.length;
+
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 26),
-      child: Center(
+      padding: EdgeInsets.fromLTRB(side, wide ? 26 : 16, side, 20),
+      child: Align(
+        alignment: Alignment.topLeft,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1040),
+          constraints: const BoxConstraints(maxWidth: 1280),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _header(context, app),
-              const SizedBox(height: 14),
-              _heroCard(context, app),
-              const SizedBox(height: 24),
-              const SectionTitle('快速搜索', subtitle: '点一下，三源并行聚合搜索'),
-              _quickSearch(app),
-              const SizedBox(height: 24),
-              const SectionTitle('内置演示音轨', subtitle: '免登录 · 原创合成 · 离线可播 · 32 秒'),
-              _demoCard(context, app),
-              if (app.recent.isNotEmpty) ...[
-                const SizedBox(height: 24),
-                SectionTitle(
-                  '最近播放',
-                  subtitle: '共 ${app.recent.length} 首记录',
-                  trailing: TextButton(
-                    onPressed: () => onOpenTab(2),
-                    style: TextButton.styleFrom(foregroundColor: AppColors.cyan),
-                    child: const Text('查看全部'),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _greeting(now.hour),
+                          style: TextStyle(
+                            fontSize: wide ? 25 : 20.5,
+                            fontWeight: FontWeight.w800,
+                            height: 1.2,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '$who · 从四个平台汇成一张歌单',
+                          style: TextStyle(
+                            fontSize: wide ? 12.5 : 11.5,
+                            color: AppColors.soft,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
+                  const SizedBox(width: 12),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}',
+                        style: TextStyle(
+                          fontSize: wide ? 34 : 27,
+                          fontWeight: FontWeight.w800,
+                          height: 1.0,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                          color: fade(Colors.white, 0.88),
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        '${now.month}月${now.day}日 ${_weekday(now.weekday)}',
+                        style: const TextStyle(fontSize: 11.5, color: AppColors.soft),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              if (app.current != null) ...[
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 560),
+                  child: _ContinueCard(app: app, accent: accent, wide: wide),
                 ),
-                ...app.recent.take(3).toList().asMap().entries.map((entry) {
-                  return SongTile(
-                    song: entry.value,
+                const SizedBox(height: 14),
+              ],
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _MiniCard(
+                    width: wide ? 340 : double.infinity,
+                    icon: Icons.favorite_rounded,
+                    iconColor: AppColors.gold,
+                    title: '我喜欢',
+                    subtitle: '$favCount 首 · 本地收藏 · 点播放条 ♥ 加入',
+                    onTap: () => (onOpenLibraryTab ?? onOpenTab)(onOpenLibraryTab != null ? 0 : 2),
+                  ),
+                  const SizedBox(height: 12),
+                  _MiniCard(
+                    width: wide ? 340 : double.infinity,
+                    icon: Icons.music_note_rounded,
+                    iconColor: accent,
+                    title: '本地音乐',
+                    subtitle: localCount > 0
+                        ? '$localCount 首 · 本机文件 · 断网也能播'
+                        : '导入文件夹或音频，离线也能听',
                     onTap: () {
-                      app.playFromList(app.recent, entry.key);
+                      if (localCount > 0) {
+                        (onOpenLibraryTab ?? onOpenTab)(2);
+                      } else {
+                        app.importLocalAudio();
+                      }
+                    },
+                  ),
+                ],
+              ),
+              if (daily.isNotEmpty || app.dailyLoading) ...[
+                const SizedBox(height: 22),
+                const Text(
+                  '每日推荐',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 10),
+                if (daily.isNotEmpty)
+                  _DailyHero(
+                    songs: daily,
+                    accent: accent,
+                    wide: wide,
+                    onTap: () {
+                      app.playFromList(daily, 0);
+                      openNowPlayingPage(context);
+                    },
+                  )
+                else
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 18),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                        SizedBox(width: 9),
+                        Text(
+                          '正在加载每日推荐…',
+                          style: TextStyle(fontSize: 12, color: AppColors.dim),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+              if (recent.isNotEmpty) ...[
+                const SizedBox(height: 24),
+                Row(
+                  children: [
+                    const Text(
+                      '最近播放',
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                    ),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: () => onOpenTab(2),
+                      style: TextButton.styleFrom(
+                        foregroundColor: accent,
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: const Text('查看全部', style: TextStyle(fontSize: 11.5)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                ...recent.take(5).toList().asMap().entries.map((e) {
+                  return SongTile(
+                    song: e.value,
+                    onTap: () {
+                      app.playFromList(recent, e.key);
                       openNowPlayingPage(context);
                     },
                   );
                 }),
               ],
-              const SizedBox(height: 24),
-              const SectionTitle('跨端能力', subtitle: '与 Windows 版 v1.0.6 同源设计语言'),
-              _featureGrid(context),
-              const SizedBox(height: 24),
-              _platformCard(app),
+              if (daily.isEmpty && recent.isEmpty) ...[
+                const SizedBox(height: 28),
+                _QuickStartHint(app: app, accent: accent),
+              ],
             ],
           ),
         ),
       ),
     );
   }
+}
 
-  Widget _header(BuildContext context, AppState app) {
-    return Row(
-      children: [
-        const BrandMark(size: 40),
-        const SizedBox(width: 11),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+class _ContinueCard extends StatelessWidget {
+  final AppState app;
+  final Color accent;
+  final bool wide;
+
+  const _ContinueCard({required this.app, required this.accent, required this.wide});
+
+  @override
+  Widget build(BuildContext context) {
+    final song = app.current!;
+    return Material(
+      color: const Color(0xF014171D),
+      borderRadius: BorderRadius.circular(16),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => openNowPlayingPage(context),
+        child: Container(
+          height: 96,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: fade(accent, 0.20)),
+          ),
+          padding: const EdgeInsets.all(10),
+          child: Row(
             children: [
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
+              CoverArt(song: song, size: 76, radius: 10),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    const Text(
-                      'MVPlayer',
-                      maxLines: 1,
+                    Text(
+                      '继续播放',
                       style: TextStyle(
-                        fontSize: 21,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 0.3,
+                        fontSize: 10.5,
+                        height: 1.0,
+                        fontWeight: FontWeight.w700,
+                        color: accent,
                       ),
                     ),
-                    const SizedBox(width: 7),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: fade(AppColors.cyan, 0.14),
-                        borderRadius: BorderRadius.circular(7),
-                        border: Border.all(color: fade(AppColors.cyan, 0.36), width: 0.7),
-                      ),
-                      child: const Text(
-                        'v0.3.0 测试版',
-                        maxLines: 1,
-                        style: TextStyle(
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.cyan,
-                        ),
-                      ),
+                    const SizedBox(height: 4),
+                    Text(
+                      song.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 15, height: 1.05, fontWeight: FontWeight.w700),
                     ),
+                    const SizedBox(height: 4),
+                    Text(
+                      song.artist,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11.5, height: 1.0, color: AppColors.soft),
+                    ),
+                    if (wide) ...[
+                      const SizedBox(height: 2),
+                      const Text(
+                        '点这里回到播放页',
+                        style: TextStyle(fontSize: 10, height: 1.0, color: AppColors.dim),
+                      ),
+                    ],
                   ],
                 ),
               ),
-              const SizedBox(height: 2),
-              const Text(
-                '跨端音乐播放器 · Android / iOS / macOS',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11.5, color: AppColors.muted),
-              ),
+              const SizedBox(width: 8),
+              if (wide)
+                Icon(Icons.chevron_right_rounded, size: 20, color: fade(accent, 0.8)),
             ],
           ),
         ),
-        IconButton(
-          tooltip: '设置',
-          onPressed: () => onOpenTab(3),
-          icon: const Icon(Icons.tune_rounded, color: AppColors.muted),
-        ),
-      ],
+      ),
     );
   }
+}
 
-  Widget _heroCard(BuildContext context, AppState app) {
-    return Container(
-      decoration: BoxDecoration(
-        gradient: kBrandGradient,
-        borderRadius: BorderRadius.circular(26),
-        boxShadow: [
-          BoxShadow(
-            color: fade(AppColors.violet, 0.24),
-            blurRadius: 34,
-            offset: const Offset(0, 14),
-          ),
-        ],
-      ),
-      padding: const EdgeInsets.all(1.3),
-      child: Container(
-        decoration: BoxDecoration(
-          color: const Color(0xFF0A1026),
-          borderRadius: BorderRadius.circular(24.7),
-        ),
+class _MiniCard extends StatelessWidget {
+  final double width;
+  final IconData icon;
+  final Color iconColor;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  const _MiniCard({
+    required this.width,
+    required this.icon,
+    required this.iconColor,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: width,
+      child: Material(
+        color: const Color(0xEC14171D),
+        borderRadius: BorderRadius.circular(14),
         clipBehavior: Clip.antiAlias,
-        child: Stack(
-          children: [
-            Positioned(
-              right: -60,
-              top: -70,
-              child: IgnorePointer(
-                child: Container(
-                  width: 220,
-                  height: 220,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: RadialGradient(
-                      colors: [fade(AppColors.cyan, 0.24), fade(AppColors.cyan, 0.0)],
-                    ),
+        child: InkWell(
+          onTap: onTap,
+          child: Container(
+            height: 68,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: fade(iconColor, 0.26)),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Icon(icon, size: 21, color: iconColor),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(title, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 4),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 10.5, color: AppColors.soft),
+                      ),
+                    ],
                   ),
                 ),
-              ),
+              ],
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DailyHero extends StatelessWidget {
+  final List<Song> songs;
+  final Color accent;
+  final bool wide;
+  final VoidCallback onTap;
+
+  const _DailyHero({
+    required this.songs,
+    required this.accent,
+    required this.wide,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 660),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final w = constraints.maxWidth;
+            final big = w >= 520 ? 172.0 : (w >= 380 ? 122.0 : 104.0);
+            final thumbN = (songs.length - 1).clamp(0, 6);
+            const cols = 3;
+            const gap = 8.0;
+            final avail = w - big - 36;
+            final tcw = ((avail - gap * (cols - 1)) / cols).clamp(24.0, 120.0);
+            final tch = (tcw * 0.52).clamp(26.0, 46.0);
+            final rows = thumbN == 0 ? 0 : ((thumbN + cols - 1) / cols).ceil();
+            final thumbBottom = rows == 0 ? (big < 150 ? 48.0 : 58.0) : rows * tch + (rows - 1) * gap;
+            final rightH = thumbBottom + 46;
+            final innerH = rightH > big ? rightH : big;
+            final height = innerH + 24;
+            return Material(
+              color: const Color(0xF214171D),
+              borderRadius: BorderRadius.circular(18),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: onTap,
+                child: Container(
+                  height: height,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: fade(accent, 0.24)),
+                  ),
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      TagPill('跨端测试版', color: AppColors.cyan),
-                      TagPill('Flutter 同源', color: AppColors.violet),
-                      TagPill('三端开发中', color: AppColors.green),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  const Text(
-                    '把音乐可视化\n装进口袋',
-                    style: TextStyle(
-                      fontSize: 27,
-                      height: 1.22,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 0.4,
-                    ),
-                  ),
-                  const SizedBox(height: 9),
-                  const Text(
-                    '聚合网易云 / QQ音乐 / 酷狗搜索，平滑滚动歌词、封面主色调驱动的可视化舞台、可拖拽队列与无限连播。',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: AppColors.muted,
-                      height: 1.55,
-                    ),
-                  ),
-                  const SizedBox(height: 17),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: [
-                      GradientButton(
-                        label: '播放演示音轨',
-                        icon: Icons.play_arrow_rounded,
-                        onTap: () async {
-                          await app.playSingle(DemoPlatform.demoSong);
-                          if (context.mounted) openNowPlayingPage(context);
-                        },
-                      ),
-                      GhostButton(
-                        label: '搜索歌曲',
-                        icon: Icons.search_rounded,
-                        onTap: () => onOpenTab(1),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      const Icon(Icons.verified_rounded, size: 14, color: AppColors.green),
-                      const SizedBox(width: 6),
+                      CoverArt(song: songs.first, size: big, radius: 12),
+                      const SizedBox(width: 12),
                       Expanded(
-                        child: Text(
-                          '免登录即可试听内置演示音轨与网易云部分免费曲目',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: fade(AppColors.text, 0.72),
+                        child: SizedBox(
+                          height: innerH,
+                          child: Stack(
+                            children: [
+                              if (thumbN > 0)
+                                Wrap(
+                                  spacing: gap,
+                                  runSpacing: gap,
+                                  children: List.generate(
+                                    thumbN,
+                                    (i) => _Thumb(
+                                      song: songs[i + 1],
+                                      width: tcw,
+                                      height: tch,
+                                    ),
+                                  ),
+                                ),
+                              Positioned(
+                                left: 0,
+                                right: 0,
+                                top: thumbBottom + (big >= 150 ? 8 : 4),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        const Flexible(
+                                          child: Text(
+                                            '每日推荐',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: fade(accent, 0.18),
+                                            borderRadius: BorderRadius.circular(8),
+                                          ),
+                                          child: Text(
+                                            '每日',
+                                            style: TextStyle(
+                                              fontSize: 9,
+                                              fontWeight: FontWeight.w700,
+                                              color: accent,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      '${songs.length} 首 · 根据你的口味生成',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 11.2, color: AppColors.soft),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
                     ],
                   ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _quickSearch(AppState app) {
-    const keywords = ['起风了', '晴天', '孤勇者', 'Faded', 'phonk', '夜曲'];
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: keywords.map((k) {
-        return Material(
-          color: fade(Colors.white, 0.045),
-          borderRadius: BorderRadius.circular(12),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: () {
-              app.search(k);
-              onOpenTab(1);
-            },
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppColors.line),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.north_west_rounded, size: 12, color: AppColors.muted),
-                  const SizedBox(width: 5),
-                  Text(
-                    k,
-                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      }).toList(),
-    );
-  }
-
-  Widget _demoCard(BuildContext context, AppState app) {
-    const demo = DemoPlatform.demoSong;
-    final isCurrent = app.current?.key == demo.key;
-    final isPlaying = isCurrent && app.playing;
-    return GlassCard(
-      accent: AppColors.violet,
-      solid: true,
-      padding: const EdgeInsets.all(13),
-      onTap: () async {
-        if (isCurrent) {
-          await app.togglePlay();
-          if (context.mounted) openNowPlayingPage(context);
-        } else {
-          await app.playSingle(demo);
-          if (context.mounted) openNowPlayingPage(context);
-        }
-      },
-      child: Row(
-        children: [
-          const CoverArt(song: demo, size: 58, radius: 16),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  demo.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w800,
-                    color: isCurrent ? app.accentColor : AppColors.text,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  '${demo.artist} · ${demo.album}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 11.8, color: AppColors.muted),
-                ),
-                const SizedBox(height: 7),
-                const Wrap(
-                  spacing: 5,
-                  runSpacing: 4,
-                  children: [
-                    TagPill('32 秒', color: AppColors.cyan),
-                    TagPill('120 BPM', color: AppColors.violet),
-                    TagPill('原创合成', color: AppColors.green),
-                    TagPill('中英歌词', color: AppColors.amber),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: kBrandGradient,
-              boxShadow: [
-                BoxShadow(
-                  color: fade(AppColors.violet, 0.35),
-                  blurRadius: 16,
-                  offset: const Offset(0, 6),
-                ),
-              ],
-            ),
-            child: Icon(
-              isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-              color: const Color(0xFF06101F),
-              size: 26,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _featureGrid(BuildContext context) {
-    const features = [
-      (
-        Icons.travel_explore_rounded,
-        AppColors.cyan,
-        '三源聚合搜索',
-        '网易云、QQ音乐、酷狗、汽水音乐四平台并行检索，同名曲跨源软去重合并，优先保留可免登录播放的网易云音源。',
-      ),
-      (
-        Icons.auto_awesome_rounded,
-        AppColors.violet,
-        '歌词与 3 种可视化',
-        '3D 舞台、莫比乌斯环、封面之境随节拍与封面主色调实时呼吸；歌词 460ms 平滑滚动居中。',
-      ),
-      (
-        Icons.queue_music_rounded,
-        AppColors.pink,
-        '队列与四种播放模式',
-        '顺序 / 单曲循环 / 随机 / 无限播放；队列可拖拽排序，无限模式播完自动按当前歌手补充相似曲目。',
-      ),
-      (
-        Icons.swap_horiz_rounded,
-        AppColors.green,
-        '失败自动换源',
-        '任一平台暂不可播时自动到网易云匹配同名曲切换播放；登录后 QQ / 酷狗 / 汽水可直接走会员取流。',
-      ),
-    ];
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final w = constraints.maxWidth;
-        final columns = w >= 760 ? 3 : (w >= 520 ? 2 : 1);
-        final itemW = (w - (columns - 1) * 10) / columns;
-        return Wrap(
-          spacing: 10,
-          runSpacing: 10,
-          children: features.map((f) {
-            return SizedBox(
-              width: itemW,
-              child: GlassCard(
-                solid: true,
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        color: fade(f.$2, 0.14),
-                        borderRadius: BorderRadius.circular(11),
-                        border: Border.all(color: fade(f.$2, 0.32), width: 0.8),
-                      ),
-                      child: Icon(f.$1, size: 18, color: f.$2),
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      f.$3,
-                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
-                      f.$4,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: AppColors.muted,
-                        height: 1.55,
-                      ),
-                    ),
-                  ],
                 ),
               ),
             );
-          }).toList(),
-        );
-      },
-    );
-  }
-
-  Widget _platformCard(AppState app) {
-    return GlassCard(
-      solid: true,
-      padding: const EdgeInsets.all(15),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const BrandMark(size: 34),
-              const SizedBox(width: 11),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '当前平台：$kPlatformLabel',
-                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '$kTargetBadge · Flutter 3.24.5 · 同一套代码覆盖 Android / iOS / macOS',
-                      style: const TextStyle(fontSize: 11.5, color: AppColors.muted),
-                    ),
-                  ],
-                ),
-              ),
-              const TagPill('在线', color: AppColors.green),
-            ],
-          ),
-          const SizedBox(height: 13),
-          const Divider(height: 1),
-          const SizedBox(height: 12),
-          const Text(
-            '跨端路线图',
-            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppColors.cyan),
-          ),
-          const SizedBox(height: 8),
-          _roadRow(Icons.check_circle_rounded, AppColors.green, '已完成：四平台聚合搜索、歌词、3 种可视化、队列、收藏与最近播放、本地持久化'),
-          const SizedBox(height: 6),
-          _roadRow(Icons.check_circle_rounded, AppColors.green, '0.3.0：四平台登录（扫码 / Cookie）、会员取流、汽水音乐接入、跨端插件中心与 10 段 EQ 均衡器'),
-          const SizedBox(height: 6),
-          _roadRow(Icons.info_outline_rounded, AppColors.muted, 'QQ / 酷狗 / 汽水暂不可播时仍会自动换源到网易云同名曲'),
-        ],
+          },
+        ),
       ),
     );
   }
+}
 
-  Widget _roadRow(IconData icon, Color color, String text) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 1.5),
-          child: Icon(icon, size: 14, color: color),
-        ),
-        const SizedBox(width: 7),
-        Expanded(
-          child: Text(
-            text,
-            style: const TextStyle(fontSize: 11.8, color: AppColors.muted, height: 1.5),
+class _Thumb extends StatelessWidget {
+  final Song song;
+  final double width;
+  final double height;
+
+  const _Thumb({required this.song, required this.width, required this.height});
+
+  @override
+  Widget build(BuildContext context) {
+    var url = song.coverUrl?.trim();
+    if (url != null && url.startsWith('http://')) url = 'https://${url.substring(7)}';
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: SizedBox(
+        width: width,
+        height: height,
+        child: url == null || url.isEmpty
+            ? const ColoredBox(color: AppColors.card2)
+            : Image.network(
+                url,
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+                errorBuilder: (_, __, ___) => const ColoredBox(
+                  color: AppColors.card2,
+                  child: Icon(Icons.music_note_rounded, size: 16, color: AppColors.faint),
+                ),
+              ),
+      ),
+    );
+  }
+}
+
+class _QuickStartHint extends StatelessWidget {
+  final AppState app;
+  final Color accent;
+  const _QuickStartHint({required this.app, required this.accent});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 22),
+      decoration: BoxDecoration(
+        color: const Color(0xB814171D),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.explore_outlined, size: 18, color: AppColors.soft),
+              SizedBox(width: 8),
+              Text('还没开始听歌', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+            ],
           ),
-        ),
-      ],
+          const SizedBox(height: 8),
+          const Text(
+            '点顶栏的搜索框找歌，或直接播放内置演示音轨；每日推荐会自动加载。',
+            style: TextStyle(fontSize: 12, color: AppColors.dim, height: 1.5),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              GradientButton(
+                label: '播放演示音轨',
+                icon: Icons.play_arrow_rounded,
+                color: accent,
+                onTap: () {
+                  app.playSingle(DemoPlatform.demoSong);
+                  openNowPlayingPage(context);
+                },
+              ),
+              GhostButton(
+                label: '导入本地音乐',
+                icon: Icons.folder_open_rounded,
+                onTap: app.importLocalAudio,
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

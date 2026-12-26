@@ -1,16 +1,22 @@
 import 'package:flutter/material.dart';
 
+import '../core/accounts.dart';
 import '../core/app_state.dart';
-import '../core/platform_info.dart';
+import '../core/models.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import '../widgets/mini_player.dart';
+import '../widgets/top_bar.dart';
+import 'account_login_page.dart';
 import 'discover_page.dart';
 import 'library_page.dart';
+import 'plugin_center_page.dart';
+import 'queue_sheet.dart';
 import 'search_page.dart';
 import 'settings_page.dart';
 
-/// 应用主壳：宽屏左侧导航 / 窄屏底部导航 + 底部迷你播放条 + 保活四页。
+/// 应用主壳：Windows 同款顶栏（平台标签 + 搜索 + 工具图标 + 头像）+
+/// 保活四页（首页 / 搜索 / 我的音乐 / 设置）+ 底部悬浮播放胶囊。
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
 
@@ -20,22 +26,98 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
+  AppState? _app;
+  final GlobalKey<LibraryPageState> _libraryKey = GlobalKey<LibraryPageState>();
   late final List<Widget> _pages;
 
   @override
   void initState() {
     super.initState();
     _pages = [
-      DiscoverPage(onOpenTab: _goTab),
+      DiscoverPage(onOpenTab: _goTab, onOpenLibraryTab: _openLibraryTab),
       const SearchPage(),
-      LibraryPage(onGoSearch: () => _goTab(1)),
+      LibraryPage(key: _libraryKey, onGoSearch: () => _goTab(1)),
       const SettingsPage(),
     ];
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final app = AppScope.of(context);
+    if (!identical(app, _app)) {
+      _app?.shellTabRequest.removeListener(_onTabRequest);
+      _app = app;
+      app.shellTabRequest.addListener(_onTabRequest);
+    }
+  }
+
+  void _onTabRequest() {
+    final req = _app?.shellTabRequest.value;
+    if (req != null && mounted) {
+      _goTab(req);
+      _app?.shellTabRequest.value = null;
+    }
+  }
+
+  void _openLibraryTab(int tab) {
+    _libraryKey.currentState?.selectTab(tab);
+    _goTab(2);
+  }
+
   void _goTab(int index) {
+    if (index < 0 || index >= _pages.length) return;
     if (index == _index) return;
     setState(() => _index = index);
+  }
+
+  void _showAccountSheet(BuildContext context) {
+    final app = AppScope.read(context);
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.card,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('账号', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 4),
+                const Text(
+                  '登录态只保存在本机，不会写入安装包或上传。',
+                  style: TextStyle(fontSize: 11.5, color: AppColors.dim),
+                ),
+                const SizedBox(height: 10),
+                for (final source in MusicSource.values)
+                  _AccountRow(
+                    source: source,
+                    account: app.accounts[source],
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      Navigator.of(context).push(
+                        fadeSlideRoute(AccountLoginPage(source: source)),
+                      );
+                    },
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _app?.shellTabRequest.removeListener(_onTabRequest);
+    super.dispose();
   }
 
   @override
@@ -44,52 +126,25 @@ class _HomeShellState extends State<HomeShell> {
     final content = IndexedStack(index: _index, children: _pages);
     return Scaffold(
       backgroundColor: AppColors.bg,
-      body: NeonBackground(
+      body: AppBackground(
+        coverUrl: app.current?.coverUrl,
+        accent: app.accentColor,
         child: SafeArea(
           bottom: false,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final wide = constraints.maxWidth >= 900;
-              if (wide) {
-                return Row(
-                  children: [
-                    _SideNav(
-                      index: _index,
-                      onSelect: _goTab,
-                      accent: app.accentColor,
-                    ),
-                    const VerticalDivider(width: 1, color: AppColors.line),
-                    Expanded(
-                      child: SafeArea(
-                        top: false,
-                        left: false,
-                        child: Column(
-                          children: [
-                            Expanded(child: content),
-                            const MiniPlayer(),
-                            const SizedBox(height: 4),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                );
-              }
-              return Column(
-                children: [
-                  Expanded(child: content),
-                  const MiniPlayer(),
-                  SafeArea(
-                    top: false,
-                    child: _BottomNav(
-                      index: _index,
-                      onSelect: _goTab,
-                      accent: app.accentColor,
-                    ),
-                  ),
-                ],
-              );
-            },
+          child: Column(
+            children: [
+              WindowsTopBar(
+                activeTab: _index,
+                onOpenTab: _goTab,
+                onQueue: () => showQueuePanel(context),
+                onAvatar: () => _showAccountSheet(context),
+                onPlugins: () => Navigator.of(context).push(
+                  fadeSlideRoute(const PluginCenterPage()),
+                ),
+              ),
+              Expanded(child: content),
+              const MiniPlayer(),
+            ],
           ),
         ),
       ),
@@ -97,182 +152,47 @@ class _HomeShellState extends State<HomeShell> {
   }
 }
 
-class _NavItemData {
-  final IconData icon;
-  final String label;
-  const _NavItemData(this.icon, this.label);
-}
+class _AccountRow extends StatelessWidget {
+  final MusicSource source;
+  final PlatformAccount? account;
+  final VoidCallback onTap;
 
-const List<_NavItemData> _navItems = [
-  _NavItemData(Icons.explore_rounded, '发现'),
-  _NavItemData(Icons.search_rounded, '搜索'),
-  _NavItemData(Icons.library_music_rounded, '我的音乐'),
-  _NavItemData(Icons.tune_rounded, '设置'),
-];
-
-class _SideNav extends StatelessWidget {
-  final int index;
-  final ValueChanged<int> onSelect;
-  final Color accent;
-
-  const _SideNav({required this.index, required this.onSelect, required this.accent});
+  const _AccountRow({required this.source, required this.account, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: 196,
-      color: fade(const Color(0xFF080D1F), 0.55),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Padding(
-            padding: EdgeInsets.fromLTRB(16, 20, 12, 18),
-            child: Row(
-              children: [
-                BrandMark(size: 34),
-                SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'MVPlayer',
-                        style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w900, letterSpacing: 0.3),
-                      ),
-                      SizedBox(height: 1),
-                      Text(
-                        '跨端测试版',
-                        style: TextStyle(fontSize: 10, color: AppColors.muted),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          for (var i = 0; i < _navItems.length; i++) _navButton(i),
-          const Spacer(),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(18, 0, 14, 18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'v0.3.0 · $kPlatformLabel',
-                  style: const TextStyle(fontSize: 10.5, color: AppColors.muted),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  'Android / iOS / macOS 同源',
-                  style: TextStyle(fontSize: 9.5, color: fade(AppColors.muted, 0.75)),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _navButton(int i) {
-    final item = _navItems[i];
-    final selected = index == i;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2.5),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(14),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: () => onSelect(i),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-            decoration: BoxDecoration(
-              color: selected ? fade(accent, 0.14) : Colors.transparent,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: selected ? fade(accent, 0.32) : Colors.transparent,
+    final logged = account?.loggedIn ?? false;
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+          child: Row(
+            children: [
+              Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(shape: BoxShape.circle, color: source.color),
               ),
-            ),
-            child: Row(
-              children: [
-                Icon(item.icon, size: 21, color: selected ? accent : AppColors.muted),
-                const SizedBox(width: 11),
-                Text(
-                  item.label,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
-                    color: selected ? AppColors.text : AppColors.muted,
-                  ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(source.label, style: const TextStyle(fontSize: 13.5)),
+              ),
+              Text(
+                logged ? account!.displayName : '未登录',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: logged ? AppColors.soft : AppColors.dim,
                 ),
-              ],
-            ),
+              ),
+              const SizedBox(width: 4),
+              const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.faint),
+            ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _BottomNav extends StatelessWidget {
-  final int index;
-  final ValueChanged<int> onSelect;
-  final Color accent;
-
-  const _BottomNav({required this.index, required this.onSelect, required this.accent});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: fade(const Color(0xFF080D1F), 0.94),
-        border: const Border(top: BorderSide(color: AppColors.line)),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: List.generate(_navItems.length, (i) {
-          final item = _navItems[i];
-          final selected = index == i;
-          return Expanded(
-            child: InkWell(
-              borderRadius: BorderRadius.circular(14),
-              onTap: () => onSelect(i),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 3),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    AnimatedContainer(
-                      duration: const Duration(milliseconds: 200),
-                      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: selected ? fade(accent, 0.16) : Colors.transparent,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Icon(
-                        item.icon,
-                        size: 23,
-                        color: selected ? accent : AppColors.muted,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      item.label,
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                        color: selected ? accent : AppColors.muted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        }),
       ),
     );
   }

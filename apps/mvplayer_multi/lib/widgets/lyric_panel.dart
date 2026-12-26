@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/models.dart';
 import '../theme.dart';
 
-/// 平滑滚动歌词面板：当前句高亮放大，前后句淡出，译文跟随当前句移动。
+/// Windows 同款左对齐歌词：当前句白色加粗放大，上下句随距离渐隐，译文跟随当前句。
 class LyricPanel extends StatefulWidget {
   final List<LyricLine> lyrics;
   final int currentIndex;
@@ -33,7 +33,7 @@ class LyricPanel extends StatefulWidget {
 }
 
 class _LyricPanelState extends State<LyricPanel> {
-  static const double _itemHeight = 84;
+  static const double _itemHeight = 78;
   final ScrollController _controller = ScrollController();
   int _lastScrolledIndex = -99;
   String _lastSongKey = '';
@@ -64,14 +64,11 @@ class _LyricPanelState extends State<LyricPanel> {
     if (idx == _lastScrolledIndex) return;
     _lastScrolledIndex = idx;
     final position = _controller.position;
-    // 列表上下各有 (viewport - itemHeight)/2 的留白，因此第 idx 句居中对应偏移 idx * itemHeight。
-    final target = (idx * _itemHeight)
-        .clamp(0.0, position.maxScrollExtent)
-        .toDouble();
+    final target = (idx * _itemHeight).clamp(0.0, position.maxScrollExtent).toDouble();
     if ((position.pixels - target).abs() < 0.5) return;
     _controller.animateTo(
       target,
-      duration: const Duration(milliseconds: 460),
+      duration: const Duration(milliseconds: 420),
       curve: Curves.easeOutCubic,
     );
   }
@@ -85,37 +82,28 @@ class _LyricPanelState extends State<LyricPanel> {
   @override
   Widget build(BuildContext context) {
     if (widget.lyrics.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (widget.loading)
-              const SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            else
-              Icon(Icons.lyrics_outlined, size: 30, color: fade(AppColors.muted, 0.7)),
-            const SizedBox(height: 10),
-            Text(
-              widget.loading ? '歌词加载中…' : '暂无歌词',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 14.5,
-                fontWeight: FontWeight.w600,
-                color: fade(AppColors.text, 0.82),
-              ),
-            ),
-            if (!widget.loading) ...[
-              const SizedBox(height: 4),
-              const Text(
-                '纯音乐，或该歌曲暂未收录歌词',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12, color: AppColors.muted),
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: Padding(
+          padding: const EdgeInsets.only(left: 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.loading)
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else
+                const Icon(Icons.lyrics_outlined, size: 18, color: AppColors.faint),
+              const SizedBox(width: 8),
+              Text(
+                widget.loading ? '歌词加载中…' : '暂无歌词',
+                style: const TextStyle(fontSize: 14, color: AppColors.muted),
               ),
             ],
-          ],
+          ),
         ),
       );
     }
@@ -123,22 +111,18 @@ class _LyricPanelState extends State<LyricPanel> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final viewport = constraints.maxHeight;
-        final pad = ((viewport - _itemHeight) / 2).clamp(0.0, 400.0).toDouble();
+        final pad = ((viewport - _itemHeight) / 2).clamp(0.0, 420.0).toDouble();
+        final narrow = constraints.maxWidth < 460;
+        final curSize = (narrow ? 21.0 : 28.0) * widget.scale;
+        final otherSize = (narrow ? 14.2 : 16.5) * (0.7 + 0.3 * widget.scale);
         return ShaderMask(
           blendMode: BlendMode.dstIn,
-          shaderCallback: (rect) {
-            return const LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Colors.transparent,
-                Colors.white,
-                Colors.white,
-                Colors.transparent,
-              ],
-              stops: [0.0, 0.14, 0.86, 1.0],
-            ).createShader(rect);
-          },
+          shaderCallback: (rect) => const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Colors.transparent, Colors.white, Colors.white, Colors.transparent],
+            stops: [0.0, 0.10, 0.90, 1.0],
+          ).createShader(rect),
           child: ListView.builder(
             controller: _controller,
             physics: const BouncingScrollPhysics(),
@@ -148,66 +132,54 @@ class _LyricPanelState extends State<LyricPanel> {
             itemBuilder: (context, index) {
               final line = widget.lyrics[index];
               final current = index == widget.currentIndex;
-              final accent = widget.accent;
-              final textColor = current
-                  ? accent
-                  : fade(AppColors.text, index < widget.currentIndex ? 0.42 : 0.66);
+              final dist = (index - widget.currentIndex).abs();
+              final alpha = current ? 1.0 : (0.62 - dist * 0.075).clamp(0.16, 0.62);
               return GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: widget.onSeek == null ? null : () => widget.onSeek!(line.time),
-                child: Center(
+                child: Align(
+                  alignment: Alignment.centerLeft,
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    padding: const EdgeInsets.only(left: 8, right: 8),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        AnimatedDefaultTextStyle(
-                          duration: const Duration(milliseconds: 280),
-                          curve: Curves.easeOutCubic,
+                        Text(
+                          line.text,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: current
-                                ? 18.5 * widget.scale
-                                : 13.6 * (0.55 + 0.45 * widget.scale),
+                            fontSize: current ? curSize : otherSize,
                             fontWeight: current ? FontWeight.w800 : FontWeight.w500,
-                            color: textColor,
-                            height: 1.28,
+                            color: current
+                                ? Colors.white
+                                : fade(AppColors.soft, alpha),
+                            height: 1.2,
                             letterSpacing: current ? 0.2 : 0,
                             shadows: current
                                 ? [
                                     Shadow(
-                                      color: fade(accent, (0.45 * widget.glow).clamp(0.0, 0.95)),
-                                      blurRadius: 16 * widget.glow,
+                                      color: fade(widget.accent, (0.34 * widget.glow).clamp(0.0, 0.8)),
+                                      blurRadius: 18 * widget.glow,
                                     ),
                                   ]
                                 : null,
                           ),
-                          child: Text(
-                            line.text,
-                            textAlign: TextAlign.center,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
                         ),
-                        if (widget.showTranslation && line.translation != null) ...[
-                          const SizedBox(height: 3),
-                          AnimatedOpacity(
-                            duration: const Duration(milliseconds: 280),
-                            opacity: current ? 0.92 : 0.34,
-                            child: Text(
-                              line.translation!,
-                              textAlign: TextAlign.center,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: current
-                                    ? 12.2 * (0.75 + 0.25 * widget.scale)
-                                    : 10.8,
-                                fontWeight: current ? FontWeight.w600 : FontWeight.w400,
-                                color: current
-                                    ? Color.lerp(accent, Colors.white, 0.55)
-                                    : AppColors.muted,
-                                height: 1.2,
-                              ),
+                        if (widget.showTranslation &&
+                            line.translation != null &&
+                            line.translation!.trim().isNotEmpty) ...[
+                          SizedBox(height: current ? 5 : 2),
+                          Text(
+                            line.translation!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: current ? (narrow ? 11.5 : 13.0) : 10.5,
+                              fontWeight: current ? FontWeight.w600 : FontWeight.w400,
+                              color: current ? AppColors.soft : fade(AppColors.dim, alpha),
+                              height: 1.2,
                             ),
                           ),
                         ],

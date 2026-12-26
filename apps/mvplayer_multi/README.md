@@ -1,14 +1,15 @@
 # MVPlayer 跨端版（Android / iOS / macOS）
 
-> 版本：`0.3.0 (build 3)` · Flutter 3.24.5 / Dart 3.5.4
-> 与 Windows 端 **MVPlayer v1.0.6** 同源设计语言：深空霓虹配色、Logo 图标、3D 舞台与莫比乌斯环可视化。
+> 版本：`0.4.0 (build 4)` · Flutter 3.24.5 / Dart 3.5.4
+> 与 Windows 端 **MVPlayer v1.0.7** 对齐：黑灰配色、同款顶栏与平台标签、首页每日推荐、三封面播放页、悬浮播放胶囊、右侧播放队列，以及 Windows 同款黑底白 M 应用图标。
 
 一套 Flutter 代码覆盖 **Android、iOS、macOS** 三个平台。
 
 ---
 
-## 一、0.3.0 功能清单
+## 一、0.4.0 功能清单
 
+- **界面与图标对齐 Windows**：黑灰配色与同款顶栏（平台标签：全部 / 网易云 / QQ / 酷狗 / 汽水、搜索框、主页 / 歌词 / 队列 / 设置 / 头像）；首页按时段问候与时钟、继续播放、我喜欢、本地音乐、网易云每日推荐 Hero 卡与最近播放；播放页三张斜放封面、左对齐大字歌词（译文可切换）、底部悬浮播放胶囊；右侧滑出播放队列抽屉；Android / iOS / macOS 图标统一为 Windows 同款黑底白 M。
 - **四平台聚合搜索**：网易云、QQ 音乐、酷狗、汽水音乐并行检索，round-robin 交错展示；同名曲按「歌名 + 主歌手」软去重合并，优先保留免登录可播的网易云音源；支持来源筛选、搜索历史（本机 12 条）、骨架屏、空态与错误提示。
 - **多平台账号登录（设置 → 账号登录）**：
   - 网易云：扫码（`unikey` → `client/login` 轮询，累积 Set-Cookie）或粘贴 Cookie；登录后 `resolvePlayback` 优先走 eapi `/eapi/api/song/enhance/player/url/v1`（exhigh → higher → standard），失败回落外链。
@@ -35,7 +36,7 @@
   - 原生返回 `{supported, engine, message}`，设置页实时展示状态；如果设备不支持会显示黄色提示而非静默失败。
 - **四种播放模式**：顺序 / 单曲循环 / 随机 / 无限播放（自动扩池）。
 - **本地资料库**：收藏、最近播放（最多 60 条）、本地音乐、搜索历史、可视化模式、歌词译文、播放模式全部本机持久化。
-- **适配**：390×844、844×390、1366×900 三种尺寸组件测试无溢出；离线逻辑与插件/EQ 单测共 24 项。
+- **适配**：390×844、844×390、1366×900 三种尺寸组件测试无溢出；离线逻辑与插件/EQ 单测共 25 项。
 
 ### 已知限制
 
@@ -97,7 +98,7 @@ flutter test
 # Android
 flutter build apk --release
 
-# Apple（需要 macOS + Xcode；CI 使用 .github/workflows/apple-build.yml 的 macos-15-intel runner）
+# Apple（需要 macOS + Xcode；CI 使用 .github/workflows/apple-release-040.yml 的 macos-15-intel runner）
 flutter build macos --release
 flutter build ios --release --no-codesign
 flutter build ios --simulator --debug   # 验证模拟器架构编译
