@@ -109,23 +109,20 @@ void main() {
     expect(await ps.openUrl('https://github.com/wwr031x/MVPlayer-Native'), isTrue);
 
     // 事件通道：全屏切换应触发 fullscreen 事件。
-    ps.attach();
     final gotEvent = Completer<bool>();
     final sub = ps.events.listen((e) {
       if (e.type == 'fullscreen' && !gotEvent.isCompleted) {
         gotEvent.complete(e.data == true);
       }
     });
+    ps.attach();
+    // 等待原生 EventChannel 的 onListen 建立后再触发事件。
+    await Future<void>.delayed(const Duration(milliseconds: 250));
     await ps.setFullscreen(true);
-    try {
-      final value = await gotEvent.future.timeout(const Duration(seconds: 4));
-      expect(value, isTrue);
-      // ignore: avoid_print
-      print('MACOS_EVIDENCE event_channel fullscreen=true received');
-    } on TimeoutException {
-      // ignore: avoid_print
-      print('MACOS_EVIDENCE event_channel timeout (headless?), continue');
-    }
+    final value = await gotEvent.future.timeout(const Duration(seconds: 4));
+    expect(value, isTrue);
+    // ignore: avoid_print
+    print('MACOS_EVIDENCE event_channel fullscreen=true received');
     await ps.setFullscreen(false);
     await sub.cancel();
     await Future<void>.delayed(const Duration(milliseconds: 300));

@@ -10,9 +10,16 @@ import Darwin
 /// `{"event": "sleep" | "wake" | "deviceChanged" | "fullscreen", "data": ...}`。
 private final class PlatformEventBridge: NSObject, FlutterStreamHandler {
   private var sink: FlutterEventSink?
+  private var pending: [(String, Any?)] = []
 
   func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
     sink = events
+    // 补发首帧监听建立之前发生的事件（启动阶段设备变化 / 全屏状态等）。
+    let queued = pending
+    pending.removeAll()
+    for item in queued {
+      send(item.0, data: item.1)
+    }
     return nil
   }
 
@@ -22,7 +29,12 @@ private final class PlatformEventBridge: NSObject, FlutterStreamHandler {
   }
 
   func send(_ event: String, data: Any? = nil) {
-    guard let sink = sink else { return }
+    guard let sink = sink else {
+      if pending.count < 32 {
+        pending.append((event, data))
+      }
+      return
+    }
     DispatchQueue.main.async {
       var payload: [String: Any] = ["event": event]
       if let data = data { payload["data"] = data }
@@ -376,7 +388,7 @@ class MainFlutterWindow: NSWindow {
 
   private func deviceName(_ device: AudioDeviceID) -> String {
     var addr = AudioObjectPropertyAddress(
-      mSelector: kAudioDevicePropertyDeviceNameCFString,
+      mSelector: kAudioObjectPropertyDeviceNameCFString,
       mScope: kAudioObjectPropertyScopeGlobal,
       mElement: AudioObjectPropertyElement(0)
     )
