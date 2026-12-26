@@ -161,7 +161,7 @@ namespace MVPlayerNative.UI
             int safeBottom = stage.Bottom;
             if (!_fullScreen)
             {
-                int barTop = ClientSize.Height - Theme.PlayerH - Theme.PlayerBottomGap;
+                int barTop = VH - Theme.PlayerH - Theme.PlayerBottomGap;
                 safeBottom = Math.Min(safeBottom, barTop - RailBarTopGap);
             }
 

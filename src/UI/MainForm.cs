@@ -114,6 +114,49 @@ namespace MVPlayerNative.UI
         // ---------------- 输入 ----------------
         public Point MousePos = new Point(-9999, -9999);
         public bool MouseIn;
+        // ---- 整窗等比缩放（窗口多大，界面和字体就按同一比例放大/缩小）----
+        // 设计基准 1024×640：窗口比它大时整个界面（含字体）等比放大，
+        // 比它小时等比缩小；默认 1180×720 会得到约 1.125 倍，1366×728 约 1.14 倍。
+        private const float UiDesignW = 1024f;
+        private const float UiDesignH = 640f;
+        private float _uiScale = 1f;
+        private int _vw = 1024, _vh = 640;
+        private float _searchBoxFontScale;
+        public int VW { get { return _vw; } }
+        public int VH { get { return _vh; } }
+        public float UiScale { get { return _uiScale; } }
+
+        private void UpdateUiScale()
+        {
+            int cw = ClientSize.Width, ch = ClientSize.Height;
+            if (cw <= 0 || ch <= 0) return;
+            float s = Math.Min(cw / UiDesignW, ch / UiDesignH);
+            if (s < 0.5f) s = 0.5f;
+            if (s > 4f) s = 4f;
+            s = (float)Math.Round(s, 3);
+            if (s < 0.5f) s = 0.5f;
+            int nw = (int)Math.Round(cw / s);
+            int nh = (int)Math.Round(ch / s);
+            if (nw < 1) nw = 1;
+            if (nh < 1) nh = 1;
+            if (Math.Abs(s - _uiScale) > 0.0001f || nw != _vw || nh != _vh)
+            {
+                _uiScale = s;
+                _vw = nw;
+                _vh = nh;
+                _paintSig = null;
+            }
+        }
+
+        private Point ToLogical(Point p)
+        {
+            // 用向下取整而不是四舍五入：像素→逻辑坐标与命中的半开区间 [x, x+w) 一致，
+            // 贴边点击不会因为进位跑到矩形外面。
+            return new Point((int)Math.Floor(p.X / _uiScale), (int)Math.Floor(p.Y / _uiScale));
+        }
+
+        private float ToLogicalX(float x) { return x / _uiScale; }
+        private float ToLogicalY(float y) { return y / _uiScale; }
         public readonly List<Hit> Hits = new List<Hit>();
         // 主舞台（首页/播放页/歌单页）的屏幕矩形。点空白处时用它把「关面板 / 回播放页」抢回主舞台：
         // 右侧抽屉和左侧歌单架就悬在舞台边上，只靠 z 序永远压不过这两块浮层走。
@@ -164,6 +207,7 @@ namespace MVPlayerNative.UI
             int h = St.WinH > 0 ? St.WinH : 720;
             ClientSize = new Size(Math.Max(960, w), Math.Max(620, h));
             MinimumSize = new Size(960, 620);
+            UpdateUiScale();
             DoubleBuffered = true;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
                      | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
@@ -661,6 +705,15 @@ namespace MVPlayerNative.UI
 
         // ================= 窗口行为 =================
 
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            UpdateUiScale();
+            if (_searchBox != null) LayoutSearchBox();
+            _paintSig = null;
+            Invalidate();
+        }
+
         protected override void WndProc(ref Message m)
         {
             const int WM_NCHITTEST = 0x84;
@@ -672,6 +725,13 @@ namespace MVPlayerNative.UI
                 Point p = PointToClient(new Point(sx, sy));
                 int b = 5;
                 int W = ClientSize.Width, H = ClientSize.Height;
+                // 右下角留一块 16px 的缩放握把（对应界面上画的三道斜线），
+                // 拖动它和拖动窗口边缘一样触发系统缩放，整个界面与字体等比变化。
+                if (!_fullScreen && p.X <= W && p.X > W - 16 && p.Y <= H && p.Y > H - 16)
+                {
+                    m.Result = (IntPtr)17;   // HTBOTTOMRIGHT
+                    return;
+                }
                 bool l = p.X >= 0 && p.X < b;
                 bool r = p.X <= W && p.X > W - b;
                 bool t = p.Y >= 0 && p.Y < b;
@@ -935,7 +995,8 @@ namespace MVPlayerNative.UI
         {
             
             base.OnMouseMove(e);
-            MousePos = e.Location;
+            Point lp = ToLogical(e.Location);
+            MousePos = lp;
             MouseIn = true;
             _mouseMoveTick = Environment.TickCount;
 
@@ -945,19 +1006,19 @@ namespace MVPlayerNative.UI
                 if ((Control.MouseButtons & MouseButtons.Left) == 0)
                 {
                     _pluginVizDrag = false;
-                    if (Viz != null) Viz.PluginVizPointerUp(e.Location);
+                    if (Viz != null) Viz.PluginVizPointerUp(lp);
                     Invalidate();
                 }
                 else
                 {
-                    if (Viz != null) Viz.PluginVizPointerMove(e.Location);
+                    if (Viz != null) Viz.PluginVizPointerMove(lp);
                     Invalidate();
                     return;
                 }
             }
 
             // 3D 舞台只在自己的预设中接管转盘拖动，不影响插件模式。
-            if (Stage3DView.CarouselDragMove(e.Location))
+            if (Stage3DView.CarouselDragMove(lp))
             {
                 Invalidate();
                 return;
@@ -979,26 +1040,26 @@ namespace MVPlayerNative.UI
             }
             if (_dragSeek)
             {
-                ApplySeekFromX(e.X);
+                ApplySeekFromX(lp.X);
                 return;
             }
             if (_dragVol)
             {
-                ApplyVolumeFromX(e.X);
+                ApplyVolumeFromX(lp.X);
                 return;
             }
             if (EqDragIndex >= 0)
             {
-                ApplyEqAt(EqDragIndex, e.Y);
+                ApplyEqAt(EqDragIndex, lp.Y);
                 return;
             }
             if (DragLyricSize)
             {
-                ApplyLyricSizeFromX(e.X);
+                ApplyLyricSizeFromX(lp.X);
                 return;
             }
 
-            var h = FindHit(e.Location);
+            var h = FindHit(lp);
             CursorKind k = h.Tip != null || h.Click != null ? h.Cursor : CursorKind.Default;
             if (k == CursorKind.Default && _cursorNow != CursorKind.Default) { _cursorNow = k; ApplyCursor(); }
             else if (k != _cursorNow) { _cursorNow = k; ApplyCursor(); }
@@ -1032,7 +1093,7 @@ namespace MVPlayerNative.UI
         /// </summary>
         private bool MasterStageClick(Point p)
         {
-            if (p.Y < Theme.TopBarH || p.Y > ClientSize.Height - Theme.PlayerH) return false;
+            if (p.Y < Theme.TopBarH || p.Y > VH - Theme.PlayerH) return false;
             // 歌单架/播放队列只在播放页滑出，它们自己会拦点击（RailClick），那两块交给侧栏处理
             if (View == ViewMode.Now && RailLeftRect.Contains(p)) return false;
             if (View == ViewMode.Now && RailRightRect.Contains(p)) return false;
@@ -1055,34 +1116,35 @@ namespace MVPlayerNative.UI
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
+            Point lp = ToLogical(e.Location);
 
             // 3D 舞台封面转盘：按下、横向拖动切歌。
             if (View == ViewMode.Now && Panel == PanelKind.None
-                && Stage3DView.CarouselTryDown(e.Location))
+                && Stage3DView.CarouselTryDown(lp))
                 return;
             if (e.Button == MouseButtons.Left && _searchBox.Focused)
             {
-                var h0 = FindHit(e.Location);
+                var h0 = FindHit(lp);
                 if (h0.Click == null) _searchBox.Visible = true;
             }
-            var h = FindHit(e.Location);
+            var h = FindHit(lp);
             if (e.Button == MouseButtons.Left)
             {
                 // 侧栏上盖了一层抽屉/滑出栏时，这两块的命中区纯属"压住"：
                 // 落在主舞台空白处应该 关面板 / 回播放页，而不是被侧栏吃掉。
-                if (MasterStageClick(e.Location)) return;
-                if (Panel == PanelKind.None && RailClick(e.X, e.Y)) return;
+                if (MasterStageClick(lp)) return;
+                if (Panel == PanelKind.None && RailClick(lp.X, lp.Y)) return;
                 if (h.Click != null) { h.Click(); return; }
                 // 可视化模式自己的鼠标拖拽（莫比乌斯环旋转等），放在按钮/侧栏命中之后。
                 if (View == ViewMode.Now && Panel == PanelKind.None && Viz != null
-                    && Viz.PluginVizPointerDown(e.Location))
+                    && Viz.PluginVizPointerDown(lp))
                 {
                     _pluginVizDrag = true;
                     Invalidate();
                     return;
                 }
                 // 空白处按住拖动窗口
-                if (e.Y < 58 || e.Y > ClientSize.Height - 108)
+                if (lp.Y < 58 || lp.Y > VH - 108)
                 {
                     _dragWindow = true;
                     _dragOrigin = PointToScreen(e.Location);
@@ -1095,11 +1157,12 @@ namespace MVPlayerNative.UI
         {
             
             base.OnMouseUp(e);
+            Point lp = ToLogical(e.Location);
 
             if (_pluginVizDrag)
             {
                 _pluginVizDrag = false;
-                if (Viz != null) Viz.PluginVizPointerUp(e.Location);
+                if (Viz != null) Viz.PluginVizPointerUp(lp);
                 Invalidate();
             }
             Stage3DView.CarouselDragUp();
@@ -1125,20 +1188,21 @@ namespace MVPlayerNative.UI
         protected override void OnMouseDoubleClick(MouseEventArgs e)
         {
             base.OnMouseDoubleClick(e);
+            Point lp = ToLogical(e.Location);
 
             // 插件可视化（Mineradio 封面 / 莫比乌斯环）：双击复位视角与缩放。
             // 双击的第二次 MouseDown 已启动过一次拖动，这里取消拖动并交给插件回正。
             if (View == ViewMode.Now && Panel == PanelKind.None && Viz != null
-                && e.Button == MouseButtons.Left && Viz.PluginVizPointerDoubleClick(e.Location))
+                && e.Button == MouseButtons.Left && Viz.PluginVizPointerDoubleClick(lp))
             {
                 _pluginVizDrag = false;
                 Invalidate();
                 return;
             }
 
-            if (e.Y < 58)
+            if (lp.Y < 58)
             {
-                var h = FindHit(e.Location);
+                var h = FindHit(lp);
                 if (h.Click == null) MaximizeApp();
             }
         }
@@ -1150,6 +1214,7 @@ namespace MVPlayerNative.UI
             // 封面模式下滚轮缩放视角（用户要求），不参与页面滚动
 
             base.OnMouseWheel(e);
+            Point lp = ToLogical(e.Location);
 
             // 抽屉/搜索下拉优先滚动各自列表（设置面板走 MouseWheel 事件订阅，不在此处理）。
             // wd：向下滚为正（与 Scroll* 行偏移方向一致）。
@@ -1174,7 +1239,7 @@ namespace MVPlayerNative.UI
 
             // 可视化模式滚轮缩放（如莫比乌斯环），优先于 3D 舞台转盘切歌和页面滚动。
             if (View == ViewMode.Now && Panel == PanelKind.None && Viz != null
-                && Viz.PluginVizPointerWheel(e.Location, e.Delta))
+                && Viz.PluginVizPointerWheel(lp, e.Delta))
             {
                 Invalidate();
                 return;
@@ -1182,13 +1247,13 @@ namespace MVPlayerNative.UI
 
             // 3D 舞台封面/邻封面上滚动切歌。
             if (View == ViewMode.Now && Panel == PanelKind.None
-                && Stage3DView.CarouselWheel(e.Location, e.Delta))
+                && Stage3DView.CarouselWheel(lp, e.Delta))
                 return;
 
             // 悬停在底部上一首/下一首按钮上时，滚轮直接切歌（滚轮式切歌），
             // 优先级高于底部条的音量滚轮与歌词滚动。
             if (View == ViewMode.Now && Panel == PanelKind.None
-                && (_prevBtnRect.Contains(e.Location) || _nextBtnRect.Contains(e.Location)))
+                && (_prevBtnRect.Contains(lp) || _nextBtnRect.Contains(lp)))
             {
                 if (e.Delta > 0) Prev();
                 else Next();
@@ -1205,7 +1270,7 @@ namespace MVPlayerNative.UI
             }
             if (Panel != PanelKind.None) return;
 
-            if (View == ViewMode.Now && RailWheel(e.X, e.Y, d)) return;
+            if (View == ViewMode.Now && RailWheel(lp.X, lp.Y, d)) return;
             if (View == ViewMode.Home)
             {
                 // 直接在这里夹紧（以前只在 Paint 里夹）：Paint 若提前 return 就不会纠正，
@@ -1231,7 +1296,7 @@ namespace MVPlayerNative.UI
                 return;
             }
             // Now 视图：滚轮改歌词偏移或音量
-            if (MouseIn && MousePos.Y > ClientSize.Height - 108)
+            if (MouseIn && MousePos.Y > VH - 108)
             {
                 // 上滚增大、下滚减小（与主流播放器一致）；d 向下为正，所以用 -d。
                 SetVolume(Volume - d * 0.03);

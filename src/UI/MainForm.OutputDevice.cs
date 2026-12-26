@@ -743,7 +743,9 @@ namespace MVPlayerNative.UI
 
         public void ShowOutputDeviceMenuAtControl(RectangleF anchor)
         {
-            Point screen = PointToScreen(new Point((int)anchor.Left, (int)anchor.Bottom + 4));
+            // anchor 是逻辑坐标，PointToScreen 需要真实客户区像素坐标
+            Point screen = PointToScreen(new Point((int)Math.Round(anchor.Left * _uiScale),
+                (int)Math.Round((anchor.Bottom + 4) * _uiScale)));
             ShowOutputDeviceMenu(screen);
         }
 

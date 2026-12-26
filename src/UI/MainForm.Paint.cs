@@ -72,7 +72,7 @@ namespace MVPlayerNative.UI
             // 强调色跟着封面走，封面一换颜色就变 —— 也要进签名，否则贴旧帧看不到变化
             sb.Append(MVPlayerNative.Core.Theme.Version).Append('|').Append(AccentSig).Append('|');
             // 窗口尺寸必须进签名：缩放窗口时若命中缓存就会贴一张旧尺寸的位图，整屏错位
-            sb.Append(ClientSize.Width).Append('x').Append(ClientSize.Height).Append('|');
+            sb.Append(ClientSize.Width).Append('x').Append(ClientSize.Height).Append('@').Append(_uiScale.ToString("0.###")).Append('|');
             sb.Append((int)View).Append('|').Append((int)Panel).Append('|').Append(PanelT.ToString("0.00")).Append('|');
             // 列表只比 Count 不够：换一次搜索词条目数常常一样，得把首条 Id 也带上
             sb.Append(SrcTab).Append('|').Append(Query).Append('|').Append(Tracks.Count).Append('|').Append(FirstId(Tracks)).Append('|');
@@ -132,15 +132,19 @@ namespace MVPlayerNative.UI
             var g = eG;
             Pen2.SetQuality(g);
 
-            var full = new Rectangle(0, 0, ClientSize.Width, ClientSize.Height);
+            var full = new Rectangle(0, 0, VW, VH);
             if (full.Width <= 0 || full.Height <= 0) return;
             Bitmap bmp = null;
             try
             {
-                if (_backBuf == null || _backBuf.Width != full.Width || _backBuf.Height != full.Height)
+                // 后台位图按真实客户区像素分配，绘制时用 ScaleTransform 把逻辑坐标放大到像素，
+                // 这样上屏 DrawImageUnscaled 是 1:1 拷贝，且放大后的字体直接按目标像素光栅化（不发虚）。
+                int bw = Math.Max(1, ClientSize.Width);
+                int bh = Math.Max(1, ClientSize.Height);
+                if (_backBuf == null || _backBuf.Width != bw || _backBuf.Height != bh)
                 {
                     if (_backBuf != null) _backBuf.Dispose();
-                    _backBuf = new Bitmap(full.Width, full.Height);
+                    _backBuf = new Bitmap(bw, bh);
                 }
                 bmp = _backBuf;
             }
@@ -158,6 +162,9 @@ namespace MVPlayerNative.UI
                 using (var gg = Graphics.FromImage(bmp))
                 {
                     Pen2.SetQuality(gg);
+                    // 整窗等比缩放：所有排版继续使用 1180×720 基准附近的逻辑坐标，
+                    // 在这里统一放大到真实像素，文字/图标/面板随窗口一起变大。
+                    gg.ScaleTransform(_uiScale, _uiScale);
                     var sw = System.Diagnostics.Stopwatch.StartNew();
                     // viz 也必须包 Guard：它在 OnPaint 最前面，一旦抛异常整帧就断在这里，
                     // 后面所有 AddHit 都注册不上 —— 表现是"全软件点击都没反应"。
@@ -341,8 +348,18 @@ namespace MVPlayerNative.UI
             catch (Exception ex)
             {
                 // 某一块画到一半抛异常时，它可能已经改过 clip / transform 却没来得及还原，
-                // 后续几块就会画到错位置（例如顶栏跑到画面中间）。这里强制复位。
-                try { if (g != null) { g.ResetClip(); g.ResetTransform(); } } catch { }
+                // 后续几块就会画到错位置（例如顶栏跑到画面中间）。这里强制复位，
+                // 并恢复整窗缩放矩阵，不能直接 ResetTransform 成 1:1。
+                try
+                {
+                    if (g != null)
+                    {
+                        g.ResetClip();
+                        g.ResetTransform();
+                        if (_uiScale != 1f) g.ScaleTransform(_uiScale, _uiScale);
+                    }
+                }
+                catch { }
                 string k = "g:" + name;
                 if (!_guardLog.ContainsKey(k)) _guardLog[k] = 0;
                 _guardLog[k]++;
@@ -405,7 +422,7 @@ namespace MVPlayerNative.UI
         private void PaintTopBar(Graphics g)
         {
             var swT = System.Diagnostics.Stopwatch.StartNew();
-            int W = ClientSize.Width;
+            int W = VW;
             const int H = Theme.TopBarH;
 
             // Mineradio 式弱化顶栏：只留一层很淡的下沉渐变 + 一根极细的分隔线
@@ -553,7 +570,7 @@ namespace MVPlayerNative.UI
             // ---- 用户菜单（已登录时点头像弹出） ----
             if (UserMenu && acc != null && acc.Logged)
             {
-                var full = new Rectangle(0, 0, W, ClientSize.Height);
+                var full = new Rectangle(0, 0, W, VH);
                 AddDismissHit(full, delegate { UserMenu = false; });
                 int mw = 188;
                 var mr = new Rectangle(av.Right - mw, av.Bottom + 6, mw, 24 + 3 * 34);
@@ -656,7 +673,7 @@ namespace MVPlayerNative.UI
 
         private void PaintSearchBox(Graphics g)
         {
-            int W = ClientSize.Width;
+            int W = VW;
             int rightEdge = W - Theme.WinBtnW * 3 - 8;
             float startX = rightEdge - (6 * 34 + 5 * 2) - 6 - 44;
             // 搜索框右边界要让开用户头像（头像在 startX-44，宽 32）。
@@ -710,7 +727,7 @@ namespace MVPlayerNative.UI
             const int rowH = 30;
             const int headH = 30;                 // .sr-history-head
             int w = Math.Max(box.Width, 420);     // 和搜索面板同宽
-            if (box.X + w > ClientSize.Width - 16) w = ClientSize.Width - 16 - box.X;
+            if (box.X + w > VW - 16) w = VW - 16 - box.X;
             var panel = new Rectangle(box.X, box.Bottom + 6, w, headH + n * rowH + 8);
 
             Pen2.Shadow(g, panel, 14, 120, 5);
@@ -738,7 +755,7 @@ namespace MVPlayerNative.UI
                 var row = new Rectangle(panel.X + 4, panel.Y + 4 + headH + i * rowH, panel.Width - 8, rowH);
 
                 // 悬停高亮
-                bool hot = row.Contains(Cursor.Position.X - Left, Cursor.Position.Y - Top);
+                bool hot = row.Contains(MousePos);
                 if (hot) Pen2.FillRound(g, row, 7, Theme.Alpha(Theme.AccentNow, 26));
 
                 Pen2.Text(g, "🕘", Pen2.Icon(12f), Color.FromArgb(140, 200, 210, 225), row.X + 10, row.Y + 7);   // .sr-history-item 的 🕘
@@ -831,17 +848,29 @@ namespace MVPlayerNative.UI
             var r = SearchBoxRect;
             if (r.Width < 60) { _searchBox.Visible = false; return; }
             _searchBox.Visible = true;
-            _searchBox.SetBounds(r.X + 32, r.Y + 7, r.Width - 44, 20);
+            // 搜索框是 WinForms 真实子控件，不跟随 Graphics 的缩放矩阵，
+            // 所以位置/尺寸/字号都要按 UiScale 手动放大，和外面自绘的搜索框对齐。
+            float s = _uiScale;
+            if (Math.Abs(_searchBoxFontScale - s) > 0.0001f)
+            {
+                _searchBoxFontScale = s;
+                _searchBox.Font = Pen2.Ui(13f * s);
+            }
+            int bx = (int)Math.Round((r.X + 32) * s);
+            int by = (int)Math.Round((r.Y + 8) * s);
+            int bw = Math.Max(1, (int)Math.Round((r.Width - 44) * s));
+            int bh = Math.Max(1, (int)Math.Round(20 * s));
+            _searchBox.SetBounds(bx, by, bw, bh);
         }
 
         // ================= 主舞台 =================
 
         private void PaintStage(Graphics g)
         {
-            int W = ClientSize.Width;
+            int W = VW;
             // 全屏时顶栏和播放条都不画，舞台区域占满整块屏幕
             int top = _fullScreen ? 0 : Theme.TopBarH;
-            int bottom = _fullScreen ? ClientSize.Height : ClientSize.Height - Theme.PlayerH;
+            int bottom = _fullScreen ? VH : VH - Theme.PlayerH;
             var r = new Rectangle(0, top, W, Math.Max(10, bottom - top));
             // 记下舞台的屏幕坐标，OnMouseDown 用它判断「点空白处更要紧的是关面板/回播放页」
             StageScreenRect = RectangleToScreen(r);
@@ -1804,15 +1833,16 @@ namespace MVPlayerNative.UI
             _shelfDownPl = null;
             if (e.Button != MouseButtons.Left) return;
             if (View != ViewMode.Home || Panel != PanelKind.None) return;
+            Point lp = ToLogical(e.Location);
 
             ShelfCardRef hit;
-            if (!ShelfHitAt(e.Location, out hit)) return;
+            if (!ShelfHitAt(lp, out hit)) return;
 
             _shelfDragging = true;
             _shelfMoved = false;
             _shelfDragGroup = hit.Group;
-            _shelfDownX = e.X;
-            _shelfStartX = e.X;
+            _shelfDownX = lp.X;
+            _shelfStartX = lp.X;
             _shelfDownPl = hit.Pl;
         }
 
@@ -1825,9 +1855,10 @@ namespace MVPlayerNative.UI
                 _shelfDownPl = null;
                 return;
             }
-            int dx = e.X - _shelfDownX;
-            _shelfDownX = e.X;
-            if (Math.Abs(e.X - _shelfStartX) > 3) _shelfMoved = true;
+            int lx = ToLogical(e.Location).X;
+            int dx = lx - _shelfDownX;
+            _shelfDownX = lx;
+            if (Math.Abs(lx - _shelfStartX) > 3) _shelfMoved = true;
             if (dx != 0 && _shelfDragGroup >= 0 && _shelfDragGroup < _shelfRot.Length)
                 _shelfRot[_shelfDragGroup] = NormDeg(_shelfRot[_shelfDragGroup] + dx * ShelfDragDeg);
         }
@@ -2025,7 +2056,7 @@ namespace MVPlayerNative.UI
 
         private void PaintNow(Graphics g, Rectangle r)
         {
-            int W = ClientSize.Width;
+            int W = VW;
             bool isClassic = Viz == null || Viz.Preset == "classic" || Viz.Preset.Length == 0;
 
             // 「经典」是标准播放器样式：左边封面卡 + 歌名歌手，右边歌词。
@@ -2607,7 +2638,7 @@ namespace MVPlayerNative.UI
 
         private void PaintPlayerBar(Graphics g)
         {
-            int W = ClientSize.Width, H = ClientSize.Height;
+            int W = VW, H = VH;
             Color accent = AccentColor();
 
             // Mineradio 式悬浮胶囊：离底 16px、左右内缩、圆角 46、玻璃 + 双内发光
@@ -2808,6 +2839,18 @@ namespace MVPlayerNative.UI
                 if (loadW > 30f)
                     Pen2.Text(g, Pen2.Ellipsis(g, LoadText, Pen2.Ui(11f), loadW), Pen2.Ui(11f), Theme.TextDim, ax + 14, ay - 8);
             }
+            PaintResizeGrip(g);
+        }
+
+        /// <summary>右下角缩放握把：提示可以拖住这里等比例放大/缩小整个界面（含字体）。</summary>
+        private void PaintResizeGrip(Graphics g)
+        {
+            if (_fullScreen) return;
+            float x = VW - 7f, y = VH - 7f;
+            Color c = Theme.Alpha(Theme.TextSub, 170);
+            Pen2.Line(g, x - 10f, y, x, y - 10f, c, 1.2f);
+            Pen2.Line(g, x - 6f, y, x, y - 6f, c, 1.2f);
+            Pen2.Line(g, x - 2f, y, x, y - 2f, c, 1.2f);
         }
 
         // ================= 播放模式菜单 =================
@@ -2819,7 +2862,7 @@ namespace MVPlayerNative.UI
             if (_fullScreen || _modeBtnRect.Width <= 0) { ModeMenuOpen = false; return; }
 
             // 全屏拦截底层点击：点菜单外任意位置只关闭菜单
-            AddHit(new Rectangle(0, 0, ClientSize.Width, ClientSize.Height),
+            AddHit(new Rectangle(0, 0, VW, VH),
                 delegate { ModeMenuOpen = false; }, null, CursorKind.Default);
 
             PlayMode[] modes = { PlayMode.List, PlayMode.Single, PlayMode.Shuffle, PlayMode.Sequential };
@@ -2833,7 +2876,7 @@ namespace MVPlayerNative.UI
             int h = headH + modes.Length * rowH + pad;
             int x = _modeBtnRect.Right - w + 10;
             if (x < 16) x = 16;
-            if (x + w > ClientSize.Width - 16) x = ClientSize.Width - w - 16;
+            if (x + w > VW - 16) x = VW - w - 16;
             int y = _modeBtnRect.Y - h - 12;
             if (y < 64) y = _modeBtnRect.Bottom + 10;
             var box = new Rectangle(x, y, w, h);
@@ -2885,8 +2928,8 @@ namespace MVPlayerNative.UI
             float a = (float)Math.Min(1, ToastT / 0.35);
             var f = Pen2.Ui(12.5f);
             float tw = g.MeasureString(ToastText, f).Width + 36;
-            float x = ClientSize.Width / 2f - tw / 2f;
-            float y = ClientSize.Height - Theme.PlayerH - Theme.PlayerBottomGap - 96;
+            float x = VW / 2f - tw / 2f;
+            float y = VH - Theme.PlayerH - Theme.PlayerBottomGap - 96;
             var r = new RectangleF(x, y, tw, 40);
             Pen2.FillRound(g, r, 20, Color.FromArgb((int)(236 * a), 22, 28, 40));
             Pen2.StrokeRound(g, r, 20, Color.FromArgb((int)(70 * a), 255, 255, 255), 1f);
@@ -2930,7 +2973,7 @@ namespace MVPlayerNative.UI
             // 结果启动 2 秒后遮罩不但没消失，还把整个界面永久盖住。
             // 墙钟硬超时双保险：即使主循环没跑到，启动遮罩也不会永久盖住界面
             if (BootT <= 0 || Environment.TickCount - _bootStartTick > 6000) return;
-            int W = ClientSize.Width, H = ClientSize.Height;
+            int W = VW, H = VH;
             float outT = (float)Math.Max(0, Math.Min(1, (0.65 - BootT) / 0.65));
             float inT = (float)Math.Max(0, Math.Min(1, (1.7 - BootT) / 0.30));
             int a = (int)(255 * (1 - Ease.InOutCubic(outT)));

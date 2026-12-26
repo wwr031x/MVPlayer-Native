@@ -101,6 +101,8 @@ namespace MVPlayerNative.UI
         private Font _fSmall;
 
         private RectangleF _card;
+        private float _uiScale = 1f;
+        private int _vw = 1024, _vh = 640;
 
         public GuideForm()
         {
@@ -159,9 +161,19 @@ namespace MVPlayerNative.UI
                 Bounds = wa;
             }
 
+            float cwPx = ClientSize.Width, chPx = ClientSize.Height;
+            float s = Math.Min(cwPx / 1024f, chPx / 640f);
+            if (s < 0.5f) s = 0.5f;
+            if (s > 4f) s = 4f;
+            s = (float)Math.Round(s, 3);
+            if (s < 0.5f) s = 0.5f;
+            _uiScale = s;
+            _vw = Math.Max(1, (int)Math.Round(cwPx / s));
+            _vh = Math.Max(1, (int)Math.Round(chPx / s));
+
             float w = 580f;
             float h = 330f;
-            _card = new RectangleF((ClientSize.Width - w) / 2f, (ClientSize.Height - h) / 2f, w, h);
+            _card = new RectangleF((_vw - w) / 2f, (_vh - h) / 2f, w, h);
 
             _fTitle = Pen2.Ui(23f, FontStyle.Bold);
             _fBody = Pen2.Ui(14f, FontStyle.Regular);
@@ -221,11 +233,22 @@ namespace MVPlayerNative.UI
 
         private void LayoutButtons()
         {
+            // 按钮是真实 WinForms 子控件，不跟随 Graphics 缩放矩阵：位置/尺寸/字号手动按 _uiScale 放大。
+            float s = _uiScale;
+            int bw = Math.Max(1, (int)Math.Round(96f * s));
+            int bh = Math.Max(1, (int)Math.Round(36f * s));
+            Font bf = Pen2.Ui(13f * s, FontStyle.Bold);
+            Button[] bs = { _btnSkip, _btnPrev, _btnNext };
+            for (int i = 0; i < bs.Length; i++)
+            {
+                bs[i].Size = new Size(bw, bh);
+                bs[i].Font = bf;
+            }
             float right = _card.Right - 30f;
             float y = _card.Bottom - 58f;
-            _btnNext.Location = new Point((int)(right - _btnNext.Width), (int)y);
-            _btnPrev.Location = new Point((int)(right - _btnNext.Width - 12 - _btnPrev.Width), (int)y);
-            _btnSkip.Location = new Point((int)(_card.Left + 30), (int)y);
+            _btnNext.Location = new Point((int)Math.Round((right - 96f) * s), (int)Math.Round(y * s));
+            _btnPrev.Location = new Point((int)Math.Round((right - 96f - 12f - 96f) * s), (int)Math.Round(y * s));
+            _btnSkip.Location = new Point((int)Math.Round((_card.Left + 30f) * s), (int)Math.Round(y * s));
         }
 
         private void UpdateStep()
@@ -253,6 +276,7 @@ namespace MVPlayerNative.UI
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            if (_uiScale != 1f) g.ScaleTransform(_uiScale, _uiScale);
 
             // 卡片投影（几层低透明度圆角矩形）
             for (int i = 8; i >= 1; i--)

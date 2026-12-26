@@ -48,6 +48,17 @@ namespace MVPlayerNative.UI
         private Font _fSmall;
         private Font _fClose;
 
+        // 与主窗一致的整窗等比缩放：本窗体覆盖主窗大小，因此也按 1024×640 基准缩放卡片与字体。
+        private const float UiDesignW = 1024f;
+        private const float UiDesignH = 640f;
+        private float _uiScale = 1f;
+        private int _vw = 1024, _vh = 640;
+
+        private Point ToLogical(Point p)
+        {
+            return new Point((int)Math.Round(p.X / _uiScale), (int)Math.Round(p.Y / _uiScale));
+        }
+
         public UpdateLogAction Action = UpdateLogAction.None;
 
         private UpdateLogForm(string pendingVersion, string statusLine, string preloadedVersion, string preloadedNotes)
@@ -66,6 +77,8 @@ namespace MVPlayerNative.UI
             BackColor = Color.FromArgb(8, 10, 15);
             Opacity = 0.94;
             DoubleBuffered = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                     | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             ClientSize = new Size(900, 650);
         }
 
@@ -105,8 +118,18 @@ namespace MVPlayerNative.UI
             else
                 Bounds = Screen.FromControl(this).WorkingArea;
 
-            float cw = ClientSize.Width;
-            float ch = ClientSize.Height;
+            float cwPx = ClientSize.Width;
+            float chPx = ClientSize.Height;
+            float s = Math.Min(cwPx / UiDesignW, chPx / UiDesignH);
+            if (s < 0.5f) s = 0.5f;
+            if (s > 4f) s = 4f;
+            s = (float)Math.Round(s, 3);
+            if (s < 0.5f) s = 0.5f;
+            _uiScale = s;
+            _vw = Math.Max(1, (int)Math.Round(cwPx / s));
+            _vh = Math.Max(1, (int)Math.Round(chPx / s));
+            float cw = _vw;
+            float ch = _vh;
             float w = Math.Min(780f, Math.Max(480f, cw - 56f));
             float h = Math.Min(620f, Math.Max(380f, ch - 44f));
             if (w > cw) w = cw;
@@ -388,6 +411,7 @@ namespace MVPlayerNative.UI
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            if (_uiScale != 1f) g.ScaleTransform(_uiScale, _uiScale);
 
             // 卡片投影
             for (int i = 8; i >= 1; i--)
@@ -607,7 +631,7 @@ namespace MVPlayerNative.UI
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            int hov = HitButton(e.Location);
+            int hov = HitButton(ToLogical(e.Location));
             if (hov != _hover)
             {
                 _hover = hov;
@@ -629,24 +653,25 @@ namespace MVPlayerNative.UI
         {
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
-            if (_btnClose.Contains(e.X, e.Y))
+            Point lp = ToLogical(e.Location);
+            if (_btnClose.Contains(lp.X, lp.Y))
             {
                 Action = UpdateLogAction.None;
                 Close();
                 return;
             }
-            if (_btnPrimary.Contains(e.X, e.Y))
+            if (_btnPrimary.Contains(lp.X, lp.Y))
             {
                 TriggerPrimary();
                 return;
             }
-            if (_btnSecondary.Contains(e.X, e.Y))
+            if (_btnSecondary.Contains(lp.X, lp.Y))
             {
                 Action = UpdateLogAction.None;
                 Close();
                 return;
             }
-            if (!_card.Contains(e.X, e.Y))
+            if (!_card.Contains(lp.X, lp.Y))
             {
                 Action = UpdateLogAction.None;
                 Close();

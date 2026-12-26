@@ -57,17 +57,17 @@ namespace MVPlayerNative.UI
             if (sr.Width < 60) return;
             int w = Math.Max(sr.Width, 420);   // 太窄的话缩略图/文本/徽标挤不下
             int x = sr.X;
-            if (x + w > ClientSize.Width - 16) x = ClientSize.Width - w - 16;
+            if (x + w > VW - 16) x = VW - w - 16;
 
             const float rowH = 52f;      // .sr-item: padding 8 + img 36 + padding 8
             int shown = Math.Min(Results.Count, 8);
             float h = 12 + (Searching ? 44 : 0) + (Results.Count == 0 && !Searching ? 46 : shown * rowH) + 12;
             if (h > 420) h = 420;       // max-height: 420px
             var box = new Rectangle(x, sr.Bottom + 6, w, (int)h);
-            if (box.Bottom > ClientSize.Height - 20) box.Y = ClientSize.Height - 20 - box.Height;
+            if (box.Bottom > VH - 20) box.Y = VH - 20 - box.Height;
 
             // 拦截底层点击（面板外）：只关结果浮层，不改变当前页面
-            AddHit(new Rectangle(0, 0, ClientSize.Width, ClientSize.Height),
+            AddHit(new Rectangle(0, 0, VW, VH),
                 delegate { Panel = PanelKind.None; }, null, CursorKind.Default);
 
             Pen2.Shadow(g, box, 14, 120, 5);
@@ -242,11 +242,11 @@ namespace MVPlayerNative.UI
         {
             float t = (float)Ease.OutCubic(Math.Max(0, Math.Min(1, (float)PanelT)));
             int drawerW = 380;
-            float x = ClientSize.Width - drawerW * t;
-            var r = new Rectangle((int)x, 0, drawerW, ClientSize.Height);
+            float x = VW - drawerW * t;
+            var r = new Rectangle((int)x, 0, drawerW, VH);
 
             // 遮罩：点击空白关闭
-            AddDismissHit(new Rectangle(0, 0, (int)x, ClientSize.Height), delegate { Panel = PanelKind.None; });
+            AddDismissHit(new Rectangle(0, 0, (int)x, VH), delegate { Panel = PanelKind.None; });
 
             if (t < 0.02) return;
 
@@ -261,7 +261,7 @@ namespace MVPlayerNative.UI
             {
                 g.FillRectangle(lg, r);
             }
-            Pen2.Line(g, r.X + 0.5f, 0, r.X + 0.5f, ClientSize.Height, Theme.Line);
+            Pen2.Line(g, r.X + 0.5f, 0, r.X + 0.5f, VH, Theme.Line);
 
             string title = "";
             switch (Panel)
@@ -581,7 +581,8 @@ namespace MVPlayerNative.UI
         private void OnSettingsWheel(object sender, MouseEventArgs e)
         {
             if (Panel != PanelKind.Settings || PanelT < 0.55f) return;
-            if (!_setBody.Contains(e.X, e.Y)) return;
+            Point lp = ToLogical(e.Location);
+            if (!_setBody.Contains(lp.X, lp.Y)) return;
             float max = Math.Max(0f, _setContentH - _setBody.Height);
             _setScroll -= e.Delta / 120f * 56f;
             if (_setScroll < 0f) _setScroll = 0f;
@@ -592,7 +593,7 @@ namespace MVPlayerNative.UI
         {
             if (_setDragApply == null) return;
             if ((Control.MouseButtons & MouseButtons.Left) == 0) { OnSettingsDragEnd(sender, e); return; }
-            ApplySettingsDrag(e.X);
+            ApplySettingsDrag(ToLogicalX(e.X));
         }
 
         private void OnSettingsDragEnd(object sender, MouseEventArgs e)
@@ -635,7 +636,8 @@ namespace MVPlayerNative.UI
         private void OnPluginWheel(object sender, MouseEventArgs e)
         {
             if (Panel != PanelKind.Plugins || PanelT < 0.55f) return;
-            if (!_pluginBody.Contains(e.X, e.Y)) return;
+            Point lp = ToLogical(e.Location);
+            if (!_pluginBody.Contains(lp.X, lp.Y)) return;
             float max = Math.Max(0f, _pluginContentH - _pluginBody.Height);
             _pluginScroll -= e.Delta / 120f * 56f;
             if (_pluginScroll < 0f) _pluginScroll = 0f;
@@ -1508,7 +1510,7 @@ namespace MVPlayerNative.UI
         private void PaintLoginModal(Graphics g)
         {
             float t = (float)Ease.OutBack((float)Math.Max(0, Math.Min(1, PanelT)));
-            int W = ClientSize.Width, H = ClientSize.Height;
+            int W = VW, H = VH;
             int mw = Math.Min(1040, W - 80), mh = 516;
             float mx = W / 2f - mw / 2f;
             float my = H / 2f - mh / 2f;
