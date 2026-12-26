@@ -1,0 +1,216 @@
+name: Cross-platform Release v0.5.0
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/apple-release-050.yml'
+      - 'apps/mvplayer_multi/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    name: Build, test & smoke launch macOS
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+      - name: Analyze, test & build macOS
+        working-directory: apps/mvplayer_multi
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build macos --release
+      - name: Smoke launch macOS app
+        run: |
+          BIN="apps/mvplayer_multi/build/macos/Build/Products/Release/MVPlayer.app/Contents/MacOS/MVPlayer"
+          NSUnbufferedIO=YES "$BIN" > /tmp/macos_smoke.log 2>&1 &
+          PID=$!
+          sleep 15
+          if kill -0 "$PID" 2>/dev/null; then
+            echo "macOS app stayed alive 15s pid=$PID"
+            head -c 2000 /tmp/macos_smoke.log || true
+            kill "$PID" || true
+            wait "$PID" || true
+          else
+            echo "macOS app exited before 15s"
+            cat /tmp/macos_smoke.log || true
+            exit 1
+          fi
+      - name: Package macOS zip
+        run: |
+          mkdir -p dist
+          rm -f dist/MVPlayer-0.5.0-macos.zip
+          ditto -c -k --sequesterRsrc --keepParent apps/mvplayer_multi/build/macos/Build/Products/Release/MVPlayer.app dist/MVPlayer-0.5.0-macos.zip
+          ls -lh dist/MVPlayer-0.5.0-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mvplayer-macos
+          path: dist/MVPlayer-0.5.0-macos.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  ios:
+    name: Build, simulator smoke test & package iOS
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+      - name: Pub get & iOS simulator build
+        working-directory: apps/mvplayer_multi
+        run: |
+          flutter pub get
+          flutter build ios --simulator --debug
+      - name: Smoke launch iOS simulator app
+        working-directory: apps/mvplayer_multi
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; devs=[x for arr in d.values() for x in arr if x.get('isAvailable') and 'iPhone' in x.get('name','')]; print(devs[0]['udid'])")
+          echo "using simulator $UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          APP_PATH="build/ios/iphonesimulator/Runner.app"
+          APP_ID="com.mvplayer.mvplayer"
+          xcrun simctl install "$UDID" "$APP_PATH"
+          LAUNCH_OUT=$(xcrun simctl launch "$UDID" "$APP_ID" 2>&1)
+          echo "$LAUNCH_OUT"
+          APP_PID=$(echo "$LAUNCH_OUT" | awk '{print $2}')
+          sleep 10
+          if [ -n "$APP_PID" ] && kill -0 "$APP_PID" 2>/dev/null; then
+            echo "iOS simulator app stayed alive 10s pid=$APP_PID"
+          else
+            echo "iOS simulator app exited before 10s"
+            xcrun simctl spawn "$UDID" log show --last 20s --style compact --predicate 'process == "Runner"' | tail -100 || true
+            exit 1
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/ios-smoke-evidence"
+          xcrun simctl io "$UDID" screenshot "$GITHUB_WORKSPACE/ios-smoke-evidence/ios_smoke.png" || true
+          xcrun simctl terminate "$UDID" "$APP_ID" >/dev/null 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-smoke-evidence
+          path: ios-smoke-evidence
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Build iOS release (no codesign)
+        working-directory: apps/mvplayer_multi
+        run: flutter build ios --release --no-codesign
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p dist
+          rm -rf Payload dist/MVPlayer-0.5.0-ios-unsigned.ipa
+          mkdir -p Payload
+          cp -R apps/mvplayer_multi/build/ios/iphoneos/Runner.app Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload dist/MVPlayer-0.5.0-ios-unsigned.ipa
+          ls -lh dist/MVPlayer-0.5.0-ios-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mvplayer-ios
+          path: dist/MVPlayer-0.5.0-ios-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+  android:
+    name: Build Android release APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+      - name: Pub get, tests & APK
+        working-directory: apps/mvplayer_multi
+        run: |
+          flutter pub get
+          flutter test
+          flutter build apk --release
+      - name: Collect APK
+        run: |
+          mkdir -p dist
+          cp apps/mvplayer_multi/build/app/outputs/flutter-apk/app-release.apk dist/MVPlayer-0.5.0-android.apk
+          ls -lh dist/MVPlayer-0.5.0-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mvplayer-android
+          path: dist/MVPlayer-0.5.0-android.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release v0.5.0
+    needs: [macos, ios, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mvplayer-macos
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: mvplayer-ios
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: mvplayer-android
+          path: dist
+      - name: Checksums & publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: wwr031x/MVPlayer-Native
+        run: |
+          ls -lh dist/
+          sha256sum dist/MVPlayer-0.5.0-macos.zip dist/MVPlayer-0.5.0-ios-unsigned.ipa dist/MVPlayer-0.5.0-android.apk > dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
+          cat > /tmp/notes.md <<'EOF'
+          MVPlayer 跨端测试版 v0.5.0（Android / iOS / macOS）
+
+          本次跨端更新重点：四平台登录全链路修复
+          - 网易云：扫码轮询带上 unikey 下发的 NMTID 会话 Cookie，803 成功后合并 MUSIC_U 与 __csrf 并校验账号
+          - QQ 音乐：新增应用内扫码登录（ptqrshow 服务端二维码 PNG + qrsig，ptqrtoken = hash33(qrsig) 轮询，扫码成功后带同一 Cookie 会话走 QQ 互联 OAuth 换 code，再用 QQConnectLogin.LoginServer/QQLogin 换 musickey 拼 y.qq.com Cookie）；同时保留粘贴 Cookie
+          - 酷狗：修复二维码内容缺少 qrcode= 参数导致手机扫码无法登录；status=4 直接取 token/userid
+          - 汽水音乐：二维码改用服务端下发的 qrcode_index_url 与原图（不再改写成无效的 light/invoke/scan_login 深链）；轮询带上 passport_csrf_token 等会话 Cookie；确认后合并 session_cookie / Set-Cookie，必要时跟随 redirect_url 收会话；遇 2046 短信二次验证明确提示改用粘贴 Cookie
+          - 统一持久 Cookie 会话与手动重定向，解决多步登录跨请求 Cookie 丢失；四平台登录状态机新增单元测试
+          - 设置页与登录页文案同步更新：四平台均支持扫码与粘贴 Cookie
+
+          验证方式：
+          - 跨端 Flutter 工程 flutter analyze 0 issue、flutter test 全部通过（含四平台登录状态机假响应测试与三尺寸界面测试）
+          - 四平台出码与首轮轮询在 Linux 云主机联网实测通过（网易云 801 等待、QQ 66 等待、酷狗 status 1、汽水 status new）
+          - macOS runner 真实构建并启动存活 15 秒；iOS 模拟器安装并启动成功（保留截图与日志 artifact）；Android Release APK 构建校验
+          - 发布包均不包含任何用户登录态、Cookie、settings 文件或日志
+
+          安装提示：
+          - macOS：解压后打开 MVPlayer.app（首次打开如被 Gatekeeper 拦截，请右键打开或在系统设置中允许）
+          - iOS：未签名 IPA，需要自备签名工具（如 AltStore / Sideloadly / 开发者证书重签）后安装
+          - Android：直接安装 APK，需允许「安装未知来源应用」
+          EOF
+          if gh release view v0.5.0 >/dev/null 2>&1; then
+            gh release edit v0.5.0 --title "MVPlayer 跨端测试版 v0.5.0" --notes-file /tmp/notes.md --prerelease
+          else
+            gh release create v0.5.0 --target main --title "MVPlayer 跨端测试版 v0.5.0" --notes-file /tmp/notes.md --prerelease
+          fi
+          gh release upload v0.5.0 dist/MVPlayer-0.5.0-macos.zip dist/MVPlayer-0.5.0-ios-unsigned.ipa dist/MVPlayer-0.5.0-android.apk dist/SHA256SUMS.txt --clobber
+          gh release view v0.5.0 --json url,assets --jq '.url, (.assets[] | .name + " " + (.size|tostring))'
