@@ -23,15 +23,13 @@ jobs:
           flutter-version: '3.24.5'
           channel: stable
           cache: true
-      - name: Run rails integration test only
+      - name: Run slide-out rails integration test
         working-directory: apps/mvplayer_multi
         run: |
           set -o pipefail
           flutter config --enable-macos-desktop
           flutter pub get
-          flutter test integration_test/macos_full_player_test.dart -d macos \
-            --dart-define=MVP_SOAK_SECONDS=1 \
-            --plain-name "macOS 播放页滑出栏" 2>&1 | tee /tmp/rails.log
+          flutter test integration_test/macos_rails_test.dart -d macos 2>&1 | tee /tmp/rails.log
       - name: Publish rails log to ci-debug-logs branch
         if: always()
         env:
