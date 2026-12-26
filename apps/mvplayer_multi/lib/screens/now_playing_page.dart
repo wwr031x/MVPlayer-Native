@@ -7,10 +7,12 @@ import 'package:flutter/scheduler.dart';
 import '../core/app_state.dart';
 import '../core/models.dart';
 import '../core/platform_services.dart';
+import '../core/rail_deck.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import '../widgets/lyric_panel.dart';
 import '../widgets/mini_player.dart';
+import '../widgets/stage_rails.dart';
 import '../widgets/top_bar.dart';
 import '../widgets/visualizers.dart';
 import 'changelog_page.dart';
@@ -114,7 +116,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> with SingleTickerProvid
                           subtitle: '回到首页挑一首歌开始播放',
                         )
                       : _showVisual
-                          ? _buildVisual(app, accent)
+                          ? _withRails(app, accent, _buildVisual(app, accent), fullHeightEdges: true)
                           : _buildStage(app, song, accent),
                 ),
                 const MiniPlayer(),
@@ -123,6 +125,33 @@ class _NowPlayingPageState extends State<NowPlayingPage> with SingleTickerProvid
           ),
         ],
       ),
+    );
+  }
+
+  /// 歌单架内容：各平台「我的歌单」在前、本机自建歌单在后（Win: HomeCards → Shelf）。
+  List<ShelfEntry> _shelfEntries(AppState app) => [
+        for (final pl in app.myPlaylists) ShelfEntry.fromPlaylist(pl),
+        for (final lp in app.localPlaylists) ShelfEntry.fromLocal(lp),
+      ];
+
+  /// 只在桌面宽窗启用两侧滑出栏，窄窗（手机/小窗）保持原布局，不影响 iOS / Android。
+  Widget _withRails(
+    AppState app,
+    Color accent,
+    Widget child, {
+    bool fullHeightEdges = false,
+  }) {
+    return LayoutBuilder(
+      builder: (context, box) {
+        if (box.maxWidth < 900 || box.maxHeight < 460) return child;
+        return StageRails(
+          app: app,
+          accent: accent,
+          shelf: _shelfEntries(app),
+          fullHeightEdges: fullHeightEdges,
+          child: child,
+        );
+      },
     );
   }
 
@@ -262,9 +291,12 @@ class _NowPlayingPageState extends State<NowPlayingPage> with SingleTickerProvid
           );
         }
         if (wide) {
-          final showRail = constraints.maxWidth >= 1080 && constraints.maxHeight >= 480;
-          return Padding(
-            padding: EdgeInsets.fromLTRB(46, 10, showRail ? 18 : 40, 6),
+          const leftPad = 46.0;
+          // 与 Win 一致：窗口够宽时两侧边缘可悬停呼出歌单架 / 播放队列，
+          // 收起态不占版面，收起后歌词区可用宽度与 Win 的 960×640 最小窗一致。
+          final rails = constraints.maxWidth >= 900 && constraints.maxHeight >= 460;
+          final stage = Padding(
+            padding: EdgeInsets.fromLTRB(leftPad, 10, rails ? 18 : 40, 6),
             child: Row(
               children: [
                 SizedBox(
@@ -284,12 +316,16 @@ class _NowPlayingPageState extends State<NowPlayingPage> with SingleTickerProvid
                     ),
                   ),
                 ),
-                if (showRail) ...[
-                  const SizedBox(width: 12),
-                  SizedBox(width: 190, child: _QueueRail(app: app, accent: accent)),
-                ],
               ],
             ),
+          );
+          if (!rails) return stage;
+          return StageRails(
+            app: app,
+            accent: accent,
+            shelf: _shelfEntries(app),
+            shelfEdgeWidth: math.min(kRailEdgeMaxWidth, leftPad - kRailCoverSafetyGap),
+            child: stage,
           );
         }
         final tiny = constraints.maxHeight < 420;
@@ -813,103 +849,6 @@ class _OverlayClockState extends State<_OverlayClock> {
           ),
           const SizedBox(width: 6),
           const Text('Overlay', style: TextStyle(fontSize: 10, color: AppColors.muted)),
-        ],
-      ),
-    );
-  }
-}
-
-class _QueueRail extends StatelessWidget {
-  final AppState app;
-  final Color accent;
-
-  const _QueueRail({required this.app, required this.accent});
-
-  @override
-  Widget build(BuildContext context) {
-    final q = app.queue;
-    final cur = app.queueIndex;
-    final upcoming = <MapEntry<int, Song>>[];
-    for (var step = 1; step <= q.length && upcoming.length < 8; step++) {
-      final i = (cur + step) % q.length;
-      if (i == cur && q.length > 1) continue;
-      if (i < 0 || i >= q.length) continue;
-      upcoming.add(MapEntry(i, q[i]));
-    }
-    return Container(
-      padding: const EdgeInsets.fromLTRB(11, 10, 11, 6),
-      decoration: BoxDecoration(
-        color: fade(AppColors.card, 0.72),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: AppColors.line),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.queue_music_rounded, size: 15, color: accent),
-              const SizedBox(width: 5),
-              const Text('接下来播放', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppColors.soft)),
-              const Spacer(),
-              Text('${q.length} 首', style: const TextStyle(fontSize: 10.5, color: AppColors.muted)),
-            ],
-          ),
-          const SizedBox(height: 7),
-          Expanded(
-            child: upcoming.isEmpty
-                ? const Center(
-                    child: Text('播放队列为空', style: TextStyle(fontSize: 11, color: AppColors.muted)),
-                  )
-                : ListView.builder(
-                    padding: EdgeInsets.zero,
-                    itemCount: upcoming.length,
-                    itemBuilder: (_, i) {
-                      final e = upcoming[i];
-                      final s = e.value;
-                      return InkWell(
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: () => app.playQueueIndex(e.key),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 2),
-                          child: Row(
-                            children: [
-                              CoverArt(song: s, size: 30, radius: 8),
-                              const SizedBox(width: 7),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      s.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
-                                    ),
-                                    Text(
-                                      s.artist,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 10, color: AppColors.muted),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-          ),
-          TextButton(
-            style: TextButton.styleFrom(
-              minimumSize: const Size.fromHeight(28),
-              padding: EdgeInsets.zero,
-            ),
-            onPressed: () => showQueuePanel(context),
-            child: Text('打开完整队列', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: accent)),
-          ),
         ],
       ),
     );
