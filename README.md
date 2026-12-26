@@ -1,8 +1,8 @@
 # MVPlayer Native
 
-> 当前版本：**v1.0.7 测试版** · Windows 10/11 · macOS / iOS / Android 跨端版 v0.2.0 · MIT License
+> 当前版本：**v1.0.7 测试版** · Windows 10/11 · macOS / iOS / Android 跨端测试版 v0.3.0 · MIT License
 
-Windows 端使用纯 .NET Framework 4.8 / WinForms 原生编写，通过 `csc.exe` 单文件编译，**不依赖 Electron / Node / WebView2 运行时**。界面全部由 GDI+ 即时模式自绘，音频走 WPF `MediaPlayer` / waveOut 双后端与本地代理。macOS / iOS / Android 使用同源 Flutter 工程（`apps/mvplayer_multi`），支持本地音乐、后台播放与锁屏控制。
+Windows 端使用纯 .NET Framework 4.8 / WinForms 原生编写，通过 `csc.exe` 单文件编译，**不依赖 Electron / Node / WebView2 运行时**。界面全部由 GDI+ 即时模式自绘，音频走 WPF `MediaPlayer` / waveOut 双后端与本地代理。macOS / iOS / Android 使用同源 Flutter 工程（`apps/mvplayer_multi`），支持本地音乐、后台播放、锁屏控制、汽水音乐、跨端多平台账号登录、插件中心与 10 段均衡器。
 
 > ⚠️ **免责声明**
 > 本项目仅用于个人学习、研究与界面/音频技术交流，**不提供、不存储、不传播任何音乐音频资源**。
@@ -40,13 +40,17 @@ Windows 端使用纯 .NET Framework 4.8 / WinForms 原生编写，通过 `csc.ex
 
 系统要求：Windows 10 及以上（自带 .NET Framework 4.8 与 WPF 程序集），无需额外安装运行时。
 
-### 跨端版本（v0.2.0）
+### 跨端版本（v0.3.0 测试版）
 
-到 [Releases](../../releases) 或官网「多端下载」查看对应安装包：
+新增汽水音乐搜索/歌词/取流、跨端多平台账号登录（网易云 / QQ / 酷狗 / 汽水，扫码或 Cookie 导入，Cookie 仅保存在本机）、跨端插件中心（按类型浏览、启停、移除与 JSON/zip 导入）和 10 段均衡器；同时保留本地音乐扫描播放、后台播放与锁屏控制。
 
-- **macOS**：下载 `MVPlayer-0.2.0-macos.zip`，解压得到 `MVPlayer.app`；首次打开若被 Gatekeeper 拦截，请右键选择「打开」，或执行 `xattr -dr com.apple.quarantine MVPlayer.app`。
-- **iOS**：下载 `MVPlayer-0.2.0-ios-unsigned.ipa`（未签名构建），需要借助 AltStore / Sideloadly 等工具使用自己的 Apple ID 自签安装。
-- **Android**：下载 `MVPlayer-0.2.0-android.apk`，允许「安装未知来源应用」后直接安装（最低 Android 6.0）。
+到 [Releases](../../releases) 或官网「多端下载」查看对应安装包（发布在 `v0.3.0` 标签下，Windows 用户请继续使用 `v1.0.7`）：
+
+- **macOS**：下载 `MVPlayer-0.3.0-macos.zip`，解压得到 `MVPlayer.app`；首次打开若被 Gatekeeper 拦截，请右键选择「打开」，或执行 `xattr -dr com.apple.quarantine MVPlayer.app`。
+- **iOS**：下载 `MVPlayer-0.3.0-ios-unsigned.ipa`（未签名构建），需要借助 AltStore / Sideloadly 等工具使用自己的 Apple ID 自签安装。
+- **Android**：下载 `MVPlayer-0.3.0-android.apk`，允许「安装未知来源应用」后直接安装（最低 Android 6.0）。
+
+> 跨端版为测试版，部分平台接口可能随官方调整而变化；所有发布包均不包含用户登录态、Cookie 或本地设置文件。
 
 > 程序未做代码签名，首次运行 SmartScreen 可能提示「未知发布者」，选择「更多信息 → 仍要运行」即可。
 
