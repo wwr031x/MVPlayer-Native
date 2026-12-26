@@ -89,3 +89,29 @@ jobs:
             /tmp/macos_smoke.log
           if-no-files-found: warn
           retention-days: 14
+
+  integration-and-soak:
+    name: macOS integration tests (real audio / platform channels / 30min soak)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+      - name: Run macOS integration tests with 30 minute continuous playback soak
+        working-directory: apps/mvplayer_multi
+        run: |
+          set -o pipefail
+          flutter config --enable-macos-desktop
+          flutter pub get
+          flutter test integration_test/macos_full_player_test.dart -d macos --dart-define=MVP_SOAK_SECONDS=1800 2>&1 | tee /tmp/integration.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-integration-evidence
+          path: /tmp/integration.log
+          if-no-files-found: error
+          retention-days: 14
