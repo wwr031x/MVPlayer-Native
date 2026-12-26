@@ -9,6 +9,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -17,6 +19,9 @@ import 'package:mvplayer/core/app_log.dart';
 import 'package:mvplayer/core/app_state.dart';
 import 'package:mvplayer/core/platform_services.dart';
 import 'package:mvplayer/core/platforms.dart';
+import 'package:mvplayer/core/rail_deck.dart';
+import 'package:mvplayer/screens/now_playing_page.dart';
+import 'package:mvplayer/theme.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -335,4 +340,76 @@ void main() {
       s.dispose();
     }
   }, timeout: const Timeout(Duration(hours: 1)));
+
+  testWidgets('macOS 播放页滑出栏：贴边悬停呼出歌单架 / 播放队列，双击锁定', (tester) async {
+    // ignore: avoid_print
+    print('MACOS_EVIDENCE test_start rails');
+    SharedPreferences.setMockInitialValues({});
+    final s = AppState(audioEnabled: false);
+    await s.init();
+    await s.completeOnboarding();
+    await s.createLocalPlaylist('集成测试歌单 A');
+    await s.createLocalPlaylist('集成测试歌单 B');
+    await s.playSingle(DemoPlatform.demoSong);
+
+    await tester.pumpWidget(AppScope(
+      state: s,
+      child: MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildAppTheme(),
+        home: const NowPlayingPage(),
+      ),
+    ));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final size = tester.view.physicalSize / tester.view.devicePixelRatio;
+    expect(size.width, greaterThanOrEqualTo(900), reason: '滑出栏只在桌面宽窗启用');
+    // ignore: avoid_print
+    print('MACOS_EVIDENCE rails_window ${size.width.toStringAsFixed(0)}x'
+        '${size.height.toStringAsFixed(0)}');
+
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset(4, size.height * 0.5));
+    await mouse.moveTo(Offset(5, size.height * 0.5 + 1));
+    addTearDown(mouse.removePointer);
+
+    final sw = Stopwatch()..start();
+    while (sw.elapsedMilliseconds < 1400) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    final shelfRail = find.byKey(const ValueKey('rail-shelf'));
+    expect(shelfRail, findsOneWidget, reason: '悬停左边缘应呼出歌单架');
+    // ignore: avoid_print
+    print('MACOS_EVIDENCE rails shelf_visible=true');
+
+    // 双击锁定：鼠标移开后仍常显，并写入设置。
+    final rect = tester.getRect(shelfRail);
+    await tester.tapAt(rect.center);
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.tapAt(rect.center);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect((await const RailLockStore().load()).$1, isTrue, reason: '双击应锁定歌单架');
+    await mouse.moveTo(Offset(size.width * 0.5, size.height * 0.5));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.byKey(const ValueKey('rail-shelf')), findsOneWidget, reason: '锁定后移开鼠标不收起');
+    // ignore: avoid_print
+    print('MACOS_EVIDENCE rails shelf_locked=true persisted='
+        '${(await const RailLockStore().load()).$1}');
+
+    // 右边缘呼出播放队列
+    await mouse.moveTo(Offset(size.width - 4, size.height * 0.5));
+    final sw2 = Stopwatch()..start();
+    while (sw2.elapsedMilliseconds < 1400) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.byKey(const ValueKey('rail-queue')), findsOneWidget, reason: '悬停右边缘应呼出播放队列');
+    // ignore: avoid_print
+    print('MACOS_EVIDENCE rails queue_visible=true');
+
+    await const RailLockStore().save(left: false, right: false);
+    s.dispose();
+    await tester.pump();
+  }, timeout: const Timeout(Duration(minutes: 5)));
 }
