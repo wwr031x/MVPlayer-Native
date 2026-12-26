@@ -47,6 +47,23 @@ Future<AppState> _newState({bool audio = true}) async {
   return s;
 }
 
+Future<void> _waitNativeFullscreen(
+  MethodChannel platform,
+  bool expected, {
+  required String label,
+  Duration timeout = const Duration(seconds: 6),
+}) async {
+  final sw = Stopwatch()..start();
+  while (true) {
+    final cur = await platform.invokeMethod<bool>('getFullscreen');
+    if (cur == expected) return;
+    if (sw.elapsed > timeout) {
+      fail('原生全屏状态未在 ${timeout.inSeconds}s 内变为 $expected（当前 $cur）：$label');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+  }
+}
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -74,13 +91,17 @@ void main() {
     await ps.setMinSize(960, 640);
 
     const platform = MethodChannel('com.mvplayer/platform');
+    // runner 会复用窗口，上一次运行可能残留全屏状态：先归位再验证，避免误判。
+    if (await platform.invokeMethod<bool>('getFullscreen') == true) {
+      await ps.setFullscreen(false);
+      await _waitNativeFullscreen(platform, false, label: '归一化退出全屏');
+    }
     expect(await platform.invokeMethod<bool>('getFullscreen'), isFalse);
     expect(await ps.setFullscreen(true), isTrue);
-    await Future<void>.delayed(const Duration(milliseconds: 350));
-    expect(await platform.invokeMethod<bool>('getFullscreen'), isTrue);
+    // macOS 全屏切换带系统动画，固定 350ms 在慢 runner 上会读到旧状态，改为轮询原生值。
+    await _waitNativeFullscreen(platform, true, label: '进入全屏后原生状态同步');
     expect(await ps.toggleFullscreen(), isFalse);
-    await Future<void>.delayed(const Duration(milliseconds: 350));
-    expect(await platform.invokeMethod<bool>('getFullscreen'), isFalse);
+    await _waitNativeFullscreen(platform, false, label: '退出全屏后原生状态同步');
 
     final devices = await ps.audioDevices();
     // ignore: avoid_print
@@ -130,6 +151,7 @@ void main() {
     // ignore: avoid_print
     print('MACOS_EVIDENCE event_channel fullscreen=true received');
     await ps.setFullscreen(false);
+    await _waitNativeFullscreen(platform, false, label: '事件通道验证后退出全屏');
     await sub.cancel();
     await Future<void>.delayed(const Duration(milliseconds: 300));
   });
@@ -389,6 +411,9 @@ void main() {
       }
     }
 
+    // live binding 下 TestGesture 的 hover 不进入应用（实测 API 层收不到），
+    // 因此第一段仍先试 TestGesture，收不到时改用直接向 binding 派发 mouse 的
+    // Added + Hover 事件（与应用运行时鼠标事件同一条路由）。
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(location: Offset(4, size.height * 0.5));
     await mouse.moveTo(Offset(5, size.height * 0.5 + 1));
@@ -399,7 +424,6 @@ void main() {
         '${shelfRail.evaluate().length}');
 
     if (shelfRail.evaluate().isEmpty) {
-      // 兜底诊断：直接向绑定派发 mouse 的 Added + Hover 事件，绕开 TestGesture。
       tester.binding.handlePointerEvent(PointerAddedEvent(
         position: Offset(6, size.height * 0.5),
         kind: PointerDeviceKind.mouse,
