@@ -453,5 +453,5 @@ void main() {
     s.dispose();
     // ignore: avoid_print
     print('MACOS_EVIDENCE rails_done ok');
-  }, timeout: const Timeout(minutes: 5));
+  }, timeout: const Timeout(Duration(minutes: 5)));
 }
