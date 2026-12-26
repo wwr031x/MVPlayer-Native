@@ -45,6 +45,8 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   test('macOS 平台通道：系统信息 / 窗口全屏 / 输出设备 / 桌面歌词 / 媒体键 / 内存', () async {
+    // ignore: avoid_print
+    print('MACOS_EVIDENCE test_start platform_channels');
     final ps = PlatformServices.instance;
     expect(ps.isSupported, isTrue, reason: '集成测试必须运行在 macOS 桌面端');
     expect(ps.supportsDesktopLyric, isTrue);
@@ -130,6 +132,8 @@ void main() {
   });
 
   test('真实音频引擎：播放演示音轨输出声音并推进进度，10 段 EQ 真实接入', () async {
+    // ignore: avoid_print
+    print('MACOS_EVIDENCE test_start real_audio');
     final s = await _newState();
     try {
       await s.playSingle(DemoPlatform.demoSong);
@@ -195,6 +199,8 @@ void main() {
   });
 
   test('状态持久化：设置 / EQ / 播放断点在“重启”后恢复并继续真实播放', () async {
+    // ignore: avoid_print
+    print('MACOS_EVIDENCE test_start restore');
     SharedPreferences.setMockInitialValues({});
     final s1 = await _newState();
     await s1.setQuality('lossless');
@@ -253,6 +259,8 @@ void main() {
   });
 
   test('连续播放稳定性（默认 45 秒；MVP_SOAK_SECONDS=1800 即 30 分钟长稳）', () async {
+    // ignore: avoid_print
+    print('MACOS_EVIDENCE test_start soak');
     const soakSeconds = int.fromEnvironment('MVP_SOAK_SECONDS', defaultValue: 45);
     final s = await _newState();
     final ps = PlatformServices.instance;
@@ -263,6 +271,8 @@ void main() {
       await s.playSingle(demo);
       await _waitFor(() => s.playing && s.position > const Duration(milliseconds: 500),
           label: '长稳播放开始');
+      // ignore: avoid_print
+      print('MACOS_EVIDENCE soak_start soakSeconds=$soakSeconds');
       final sw = Stopwatch()..start();
       var lastPos = s.position;
       var maxStallMs = 0;
@@ -290,12 +300,27 @@ void main() {
           // 曲目播放完毕自动循环回到开头。
           totalAdvanceMs += pos.inMilliseconds;
           stallStart = DateTime.now();
-        } else {
+        } else if (delta == Duration.zero) {
+          // 正常的短暂停顿（如循环换源）允许，但超过 8 秒视为停滞。
           final stall = DateTime.now().difference(stallStart).inMilliseconds;
           if (stall > maxStallMs) maxStallMs = stall;
+          if (stall > 8000) {
+            // ignore: avoid_print
+            print('MACOS_EVIDENCE soak_stall pos=${pos.inMilliseconds}ms playing=${s.playing} '
+                'processingState=${s.player?.processingState} stall=${stall}ms '
+                'elapsed=${(sw.elapsedMilliseconds / 1000).toStringAsFixed(1)}s');
+            fail('长稳期间进度停滞超过 8 秒：pos=${pos.inMilliseconds}ms '
+                'playing=${s.playing} state=${s.player?.processingState}');
+          }
         }
         lastPos = pos;
         ticks++;
+        if (ticks % 120 == 0) {
+          // ignore: avoid_print
+          print('MACOS_EVIDENCE soak_progress elapsed=${(sw.elapsedMilliseconds / 1000).toStringAsFixed(0)}s '
+              'pos=${pos.inMilliseconds}ms media=${(totalAdvanceMs / 1000).toStringAsFixed(1)}s '
+              'wraps=$wraps maxStall=${maxStallMs}ms playing=${s.playing}');
+        }
       }
       final elapsedMs = sw.elapsed.inMilliseconds;
       final ratio = totalAdvanceMs / (elapsedMs - 600).clamp(1, 1 << 62);

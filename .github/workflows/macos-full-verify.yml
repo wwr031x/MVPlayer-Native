@@ -98,6 +98,8 @@ jobs:
     if: ${{ !contains(github.event.head_commit.message || '', '[docs-only]') && !contains(github.event.head_commit.message || '', '[skip-integration]') }}
     runs-on: macos-15-intel
     timeout-minutes: 90
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -109,9 +111,14 @@ jobs:
         working-directory: apps/mvplayer_multi
         run: |
           set -o pipefail
+          COMMIT_MSG="$(git log -1 --pretty=%B)"
+          SOAK_SECONDS=1800
+          MARK="$(printf '%s' "$COMMIT_MSG" | sed -n 's/.*\[soak-\([0-9]\{1,4\}\)\].*/\1/p')"
+          if [ -n "$MARK" ]; then SOAK_SECONDS="$MARK"; fi
+          echo "Soak seconds: $SOAK_SECONDS"
           flutter config --enable-macos-desktop
           flutter pub get
-          flutter test integration_test/macos_full_player_test.dart -d macos --dart-define=MVP_SOAK_SECONDS=1800 2>&1 | tee /tmp/integration.log
+          flutter test integration_test/macos_full_player_test.dart -d macos --dart-define=MVP_SOAK_SECONDS="$SOAK_SECONDS" 2>&1 | tee /tmp/integration.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -119,3 +126,15 @@ jobs:
           path: /tmp/integration.log
           if-no-files-found: error
           retention-days: 14
+      - name: Publish integration log to ci-debug-logs on failure
+        if: failure()
+        run: |
+          set -e
+          mkdir -p /tmp/dbg && cp /tmp/integration.log "/tmp/dbg/integration-${GITHUB_RUN_ID}.log" || true
+          cd /tmp/dbg
+          git init -q -b ci-debug-logs
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -qm "ci: integration log for run ${GITHUB_RUN_ID}" || true
+          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/ci-debug-logs
