@@ -19,6 +19,9 @@ class WindowsTopBar extends StatelessWidget {
   final VoidCallback? onHomeOverride;
   final VoidCallback? onSearchOverride;
   final VoidCallback? onSettingsOverride;
+  final VoidCallback? onFullscreen;
+  final bool isFullscreen;
+  final VoidCallback? onChangelog;
 
   const WindowsTopBar({
     super.key,
@@ -32,6 +35,9 @@ class WindowsTopBar extends StatelessWidget {
     this.onHomeOverride,
     this.onSearchOverride,
     this.onSettingsOverride,
+    this.onFullscreen,
+    this.isFullscreen = false,
+    this.onChangelog,
   });
 
   @override
@@ -81,6 +87,43 @@ class WindowsTopBar extends StatelessWidget {
                 WinIconButton(icon: Icons.queue_music_rounded, tooltip: '播放队列', onTap: onQueue),
                 if (constraints.maxWidth >= 1060 && onPlugins != null)
                   WinIconButton(icon: Icons.extension_outlined, tooltip: '插件', onTap: onPlugins),
+                if (onFullscreen != null)
+                  WinIconButton(
+                    icon: isFullscreen
+                        ? Icons.fullscreen_exit_rounded
+                        : Icons.fullscreen_rounded,
+                    tooltip: isFullscreen ? '退出全屏' : '全屏',
+                    active: isFullscreen,
+                    color: isFullscreen ? app.accentColor : null,
+                    onTap: onFullscreen,
+                  ),
+                if (onChangelog != null)
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      WinIconButton(
+                        icon: Icons.campaign_outlined,
+                        tooltip: '更新日志与公告',
+                        active: app.updateNoticeVisible,
+                        color: app.updateNoticeVisible ? app.accentColor : null,
+                        onTap: onChangelog,
+                      ),
+                      if (app.updateNoticeVisible)
+                        Positioned(
+                          right: 6,
+                          top: 6,
+                          child: Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              color: AppColors.pink,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: AppColors.bg, width: 1),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 WinIconButton(
                   icon: Icons.settings_outlined,
                   tooltip: '设置',
@@ -117,6 +160,14 @@ class WindowsTopBar extends StatelessWidget {
                         onTap: onSearchOverride ?? () => onOpenTab(1),
                       ),
                       WinIconButton(icon: Icons.queue_music_rounded, tooltip: '播放队列', onTap: onQueue),
+                      if (onChangelog != null)
+                        WinIconButton(
+                          icon: Icons.campaign_outlined,
+                          tooltip: '更新日志与公告',
+                          active: app.updateNoticeVisible,
+                          color: app.updateNoticeVisible ? app.accentColor : null,
+                          onTap: onChangelog,
+                        ),
                       WinIconButton(
                         icon: Icons.settings_outlined,
                         tooltip: '设置',

@@ -1,13 +1,15 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../core/models.dart';
 import '../theme.dart';
 import 'common.dart';
 
-/// 可视化舞台：3D 舞台 / 莫比乌斯环 / 封面之境（由封面主色调与节拍驱动）。
-class VisualizerPanel extends StatelessWidget {
+/// 可视化舞台：3D 舞台 / Mineradio 封面 / 群唱舞台 / 莫比乌斯环（由封面主色调与节拍驱动）。
+/// 支持拖动旋转、滚轮缩放、双指缩放与双击复位视角。
+class VisualizerPanel extends StatefulWidget {
   final VisualMode mode;
   final ValueNotifier<double> beat;
   final ValueNotifier<double> phase;
@@ -32,17 +34,51 @@ class VisualizerPanel extends StatelessWidget {
   });
 
   @override
+  State<VisualizerPanel> createState() => _VisualizerPanelState();
+}
+
+class _VisualizerPanelState extends State<VisualizerPanel> {
+  double _zoom = 1.0;
+  double _rotation = 0.0;
+  double _baseZoom = 1.0;
+  double _baseRotation = 0.0;
+
+  @override
+  void didUpdateWidget(covariant VisualizerPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.mode != widget.mode) {
+      _zoom = 1.0;
+      _rotation = 0.0;
+    }
+  }
+
+  void _resetView() {
+    if (_zoom == 1.0 && _rotation == 0.0) return;
+    setState(() {
+      _zoom = 1.0;
+      _rotation = 0.0;
+    });
+  }
+
+  void _applyZoomDelta(double factor) {
+    setState(() {
+      _zoom = (_zoom * factor).clamp(0.6, 2.4).toDouble();
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final mode = widget.mode;
     Widget canvas;
     switch (mode) {
       case VisualMode.stage:
         canvas = CustomPaint(
           painter: StagePainter(
-            beat: beat,
-            phase: phase,
-            accent: accent,
-            intensity: intensity,
-            palette: palette,
+            beat: widget.beat,
+            phase: widget.phase,
+            accent: widget.accent,
+            intensity: widget.intensity,
+            palette: widget.palette,
           ),
           size: Size.infinite,
         );
@@ -50,11 +86,11 @@ class VisualizerPanel extends StatelessWidget {
       case VisualMode.mobius:
         canvas = CustomPaint(
           painter: MobiusPainter(
-            beat: beat,
-            phase: phase,
-            accent: accent,
-            intensity: intensity,
-            palette: palette,
+            beat: widget.beat,
+            phase: widget.phase,
+            accent: widget.accent,
+            intensity: widget.intensity,
+            palette: widget.palette,
           ),
           size: Size.infinite,
         );
@@ -62,19 +98,31 @@ class VisualizerPanel extends StatelessWidget {
       case VisualMode.cover:
         canvas = CoverHalo(
           mode: mode,
-          beat: beat,
-          phase: phase,
-          accent: accent,
-          song: song,
-          playing: playing,
-          intensity: intensity,
-          palette: palette,
+          beat: widget.beat,
+          phase: widget.phase,
+          accent: widget.accent,
+          song: widget.song,
+          playing: widget.playing,
+          intensity: widget.intensity,
+          palette: widget.palette,
+        );
+        break;
+      case VisualMode.chorus:
+        canvas = ChorusStage(
+          beat: widget.beat,
+          phase: widget.phase,
+          accent: widget.accent,
+          song: widget.song,
+          playing: widget.playing,
+          intensity: widget.intensity,
+          palette: widget.palette,
         );
         break;
     }
     return ValueListenableBuilder<Color>(
-      valueListenable: accent,
+      valueListenable: widget.accent,
       builder: (_, color, __) {
+        final transformed = mode != VisualMode.chorus;
         return Container(
           decoration: BoxDecoration(
             color: const Color(0xFF070B1E),
@@ -92,7 +140,39 @@ class VisualizerPanel extends StatelessWidget {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              RepaintBoundary(child: canvas),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onDoubleTap: transformed ? _resetView : null,
+                onScaleStart: (_) {
+                  if (!transformed) return;
+                  _baseZoom = _zoom;
+                  _baseRotation = _rotation;
+                },
+                onScaleUpdate: (d) {
+                  if (!transformed) return;
+                  setState(() {
+                    _zoom = (_baseZoom * d.scale).clamp(0.6, 2.4).toDouble();
+                    _rotation = _baseRotation + d.rotation;
+                  });
+                },
+                child: Listener(
+                  onPointerSignal: (event) {
+                    if (!transformed || event is! PointerScrollEvent) return;
+                    if (event.scrollDelta.dy == 0) return;
+                    _applyZoomDelta(event.scrollDelta.dy > 0 ? 0.92 : 1.08);
+                  },
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(23),
+                    child: Transform.rotate(
+                      angle: _rotation,
+                      child: Transform.scale(
+                        scale: _zoom,
+                        child: RepaintBoundary(child: canvas),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
               Positioned(
                 left: 12,
                 top: 12,
@@ -111,13 +191,13 @@ class VisualizerPanel extends StatelessWidget {
                       ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 210),
                         child: Text(
-                          pluginLabel == null
+                          widget.pluginLabel == null
                               ? '${mode.label} · 节拍驱动'
-                              : '${mode.label} · $pluginLabel',
+                              : '${mode.label} · ${widget.pluginLabel}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                          fontSize: 10.5,
+                            fontSize: 10.5,
                             color: fade(Colors.white, 0.86),
                             fontWeight: FontWeight.w600,
                           ),
@@ -127,12 +207,313 @@ class VisualizerPanel extends StatelessWidget {
                   ),
                 ),
               ),
+              if (transformed && (_zoom != 1.0 || _rotation != 0.0))
+                Positioned(
+                  right: 10,
+                  top: 10,
+                  child: Tooltip(
+                    message: '复位视角',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(16),
+                      onTap: _resetView,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: fade(Colors.black, 0.42),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: fade(Colors.white, 0.14)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.center_focus_strong_rounded, size: 12, color: color),
+                            const SizedBox(width: 4),
+                            const Text(
+                              '复位',
+                              style: TextStyle(fontSize: 10.5, color: Colors.white),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
             ],
           ),
         );
       },
     );
   }
+}
+
+/// 群唱舞台：中心主唱封面 + 四位和声头像随节拍摇摆，聚光灯与声浪环联动。
+class ChorusStage extends StatelessWidget {
+  final ValueNotifier<double> beat;
+  final ValueNotifier<double> phase;
+  final ValueNotifier<Color> accent;
+  final Song? song;
+  final bool playing;
+  final double intensity;
+  final List<Color>? palette;
+
+  const ChorusStage({
+    super.key,
+    required this.beat,
+    required this.phase,
+    required this.accent,
+    required this.song,
+    required this.playing,
+    this.intensity = 1.0,
+    this.palette,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (_, constraints) {
+        final w = constraints.maxWidth;
+        final h = constraints.maxHeight;
+        final compact = w < 420 || h < 260;
+        final mainSize = (math.min(w, h) * 0.30).clamp(64.0, 128.0).toDouble();
+        final sideSize = mainSize * 0.66;
+        final gap = compact ? 6.0 : 12.0;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            CustomPaint(
+              painter: _ChorusPainter(
+                beat: beat,
+                phase: phase,
+                accent: accent,
+                palette: palette,
+                intensity: intensity,
+                playing: playing,
+              ),
+            ),
+            Center(
+              child: ValueListenableBuilder<double>(
+                valueListenable: beat,
+                builder: (_, b, __) {
+                  final pulse = playing ? (1.0 + 0.05 * b * intensity) : 1.0;
+                  Widget singer(int slot, double size) {
+                    final base = (palette != null && palette!.isNotEmpty)
+                        ? palette![slot % palette!.length]
+                        : accent.value;
+                    return Transform.rotate(
+                      angle: math.sin(phase.value * math.pi * 2 + slot * 1.3) *
+                          0.07 *
+                          (playing ? 1 : 0.3),
+                      child: Container(
+                        width: size,
+                        height: size,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: RadialGradient(
+                            colors: [
+                              fade(Color.lerp(base, Colors.white, 0.25)!, 0.95),
+                              fade(base, 0.55),
+                            ],
+                          ),
+                          border: Border.all(color: fade(Colors.white, 0.35), width: 1.2),
+                          boxShadow: [
+                            BoxShadow(color: fade(base, 0.5), blurRadius: 16 * pulse),
+                          ],
+                        ),
+                        child: Icon(
+                          slot.isEven ? Icons.mic_external_on_rounded : Icons.person_rounded,
+                          color: fade(Colors.white, 0.9),
+                          size: size * 0.46,
+                        ),
+                      ),
+                    );
+                  }
+
+                  return Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      if (!compact) ...[singer(0, sideSize), SizedBox(width: gap)],
+                      singer(1, sideSize * 0.86),
+                      SizedBox(width: gap),
+                      Transform.scale(
+                        scale: pulse,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            boxShadow: [
+                              BoxShadow(
+                                color: fade(accent.value, 0.55),
+                                blurRadius: 34,
+                                spreadRadius: 2,
+                              ),
+                            ],
+                          ),
+                          child: CoverArt(song: song, size: mainSize, circle: true),
+                        ),
+                      ),
+                      SizedBox(width: gap),
+                      singer(3, sideSize * 0.86),
+                      if (!compact) ...[SizedBox(width: gap), singer(2, sideSize)],
+                    ],
+                  );
+                },
+              ),
+            ),
+            if (!compact)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 28,
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: fade(Colors.black, 0.36),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: fade(Colors.white, 0.12)),
+                    ),
+                    child: Text(
+                      song == null ? '群唱舞台 · 等待开唱' : '群唱舞台 · ${song!.title}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: Colors.white,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _ChorusPainter extends CustomPainter {
+  final ValueNotifier<double> beat;
+  final ValueNotifier<double> phase;
+  final ValueNotifier<Color> accent;
+  final List<Color>? palette;
+  final double intensity;
+  final bool playing;
+
+  _ChorusPainter({
+    required this.beat,
+    required this.phase,
+    required this.accent,
+    this.palette,
+    this.intensity = 1.0,
+    required this.playing,
+  }) : super(repaint: Listenable.merge([beat, phase, accent]));
+
+  Color _pal(int index, Color fallback) {
+    if (palette == null || palette!.isEmpty) return fallback;
+    return palette![index % palette!.length];
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = accent.value;
+    final b = ((playing ? beat.value : 0.15) * intensity).clamp(0.0, 1.4);
+    final ph = phase.value;
+    final w = size.width;
+    final h = size.height;
+    final rect = Offset.zero & size;
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = RadialGradient(
+          center: const Alignment(0, -0.15),
+          radius: 1.0,
+          colors: [
+            fade(Color.lerp(c, const Color(0xFF1B2250), 0.55)!, 0.95),
+            const Color(0xFF070B20),
+            const Color(0xFF04050E),
+          ],
+          stops: const [0.0, 0.58, 1.0],
+        ).createShader(rect),
+    );
+
+    // 舞台顶部聚光灯
+    final center = Offset(w / 2, h * 0.44);
+    for (var i = -2; i <= 2; i++) {
+      final bx = w / 2 + i * w * 0.16;
+      final beam = Path()
+        ..moveTo(w / 2 + i * 10, -10)
+        ..lineTo(bx - w * 0.08, h * 0.86)
+        ..lineTo(bx + w * 0.08, h * 0.86)
+        ..close();
+      final col = _pal(i + 2, c);
+      canvas.drawPath(
+        beam,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [fade(col, 0.18 + 0.16 * b), fade(col, 0.03), fade(col, 0.0)],
+          ).createShader(rect)
+          ..blendMode = BlendMode.plus,
+      );
+    }
+
+    // 声浪环
+    for (var i = 0; i < 4; i++) {
+      final t = (ph + i / 4) % 1.0;
+      final r = math.min(w, h) * (0.22 + t * 0.34);
+      final col = _pal(i, c);
+      canvas.drawCircle(
+        center,
+        r,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2 + 2.2 * (1 - t)
+          ..color = fade(col, (1 - t) * (0.16 + 0.30 * b))
+          ..blendMode = BlendMode.plus,
+      );
+    }
+
+    // 舞台地板弧光
+    final floor = Path()
+      ..moveTo(0, h * 0.82)
+      ..quadraticBezierTo(w / 2, h * 0.70 - 12 * b, w, h * 0.82)
+      ..lineTo(w, h)
+      ..lineTo(0, h)
+      ..close();
+    canvas.drawPath(
+      floor,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [fade(c, 0.22 + 0.12 * b), fade(c, 0.02)],
+        ).createShader(Rect.fromLTWH(0, h * 0.70, w, h * 0.30)),
+    );
+
+    // 观众席荧光点
+    for (var i = 0; i < 34; i++) {
+      final seed = (i * 0.6180339) % 1.0;
+      final seed2 = (i * 0.4142135) % 1.0;
+      final y = h * (0.84 + seed2 * 0.13);
+      final x = w * seed + math.sin(ph * math.pi * 2 + i) * 6;
+      final tw = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(ph * math.pi * 4 + i * 1.7));
+      canvas.drawCircle(
+        Offset(x, y),
+        1.5 + seed * 1.6,
+        Paint()
+          ..color = fade(_pal(i, c), 0.22 + 0.55 * tw * (0.4 + 0.6 * b))
+          ..blendMode = BlendMode.plus,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ChorusPainter oldDelegate) =>
+      oldDelegate.palette != palette ||
+      oldDelegate.intensity != intensity ||
+      oldDelegate.playing != playing;
 }
 
 class CoverHalo extends StatelessWidget {

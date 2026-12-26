@@ -55,11 +55,38 @@ class PlatformCookies {
   static void clear() => _cookies.clear();
 }
 
+/// 当前登录会话的附加信息（UID / 音质偏好），由 AppState 随账号状态同步。
+/// Cookie 本身仍只存放在 PlatformCookies 中，本类不落盘。
+class PlatformSession {
+  PlatformSession._();
+  static final Map<MusicSource, String> _uids = {};
+  static String quality = 'auto';
+
+  static String uidOf(MusicSource source) => _uids[source] ?? '';
+
+  static void setUid(MusicSource source, String? uid) {
+    final v = (uid ?? '').trim();
+    if (v.isEmpty) {
+      _uids.remove(source);
+    } else {
+      _uids[source] = v;
+    }
+  }
+
+  static void clear() => _uids.clear();
+}
+
 abstract class MusicPlatform {
   MusicSource get source;
   Future<List<Song>> search(String keyword, {int limit = 12});
   Future<PlaybackTarget> resolvePlayback(Song song);
   Future<List<LyricLine>> fetchLyrics(Song song);
+
+  /// 登录后的「我的歌单」（默认无歌单能力）。
+  Future<List<Playlist>> fetchMyPlaylists() async => const [];
+
+  /// 歌单详情曲目。
+  Future<List<Song>> fetchPlaylistTracks(Playlist playlist) async => const [];
 }
 
 /// 内置原创演示音轨（离线可用，用于验证播放器与可视化，无需登录）。
@@ -98,6 +125,12 @@ class DemoPlatform implements MusicPlatform {
 
   @override
   Future<List<LyricLine>> fetchLyrics(Song song) async => demoLyrics();
+
+  @override
+  Future<List<Playlist>> fetchMyPlaylists() async => const [];
+
+  @override
+  Future<List<Song>> fetchPlaylistTracks(Playlist playlist) async => const [];
 }
 
 /// 网易云音乐：搜索 / 歌曲详情补封面 / 歌词 / 免登录外链或登录后 eapi 取流。
@@ -206,7 +239,12 @@ class NeteasePlatform implements MusicPlatform {
     if (cookie.isEmpty) return null;
     final device = randomHex(16);
     final csrf = cookieValue(cookie, const ['__csrf']);
-    const levels = ['exhigh', 'higher', 'standard'];
+    final levels = switch (PlatformSession.quality) {
+      'standard' => const ['standard'],
+      'higher' => const ['higher', 'standard'],
+      'lossless' => const ['lossless', 'exhigh', 'higher', 'standard'],
+      _ => const ['exhigh', 'higher', 'standard'],
+    };
     for (final level in levels) {
       try {
         final payload = <String, dynamic>{
@@ -279,6 +317,137 @@ class NeteasePlatform implements MusicPlatform {
       return _targetFor(outer);
     }
     throw const PlaybackUnavailable('该歌曲需要 VIP 或版权受限，请在设置中登录网易云音乐后重试');
+  }
+
+  Future<Map<String, dynamic>> _weapiJson(
+    String path,
+    Map<String, dynamic> payload, {
+    String? cookieOverride,
+  }) async {
+    final cookie = cookieOverride ?? PlatformCookies.of(MusicSource.netease);
+    if (cookie.trim().isEmpty) {
+      throw const PlaybackUnavailable('请先在「设置 → 账号登录」登录网易云音乐后重试');
+    }
+    final csrf = cookieValue(cookie, const ['__csrf']);
+    final built = buildWeapiPayload(payload, csrfToken: csrf);
+    final res = await httpPost(
+      'https://music.163.com$path',
+      headers: {
+        ..._baseHeaders,
+        'Origin': 'https://music.163.com',
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'Cookie': cookie,
+      },
+      body: 'params=${Uri.encodeQueryComponent(built.params)}'
+          '&encSecKey=${Uri.encodeQueryComponent(built.encSecKey)}',
+      timeout: const Duration(seconds: 12),
+    );
+    if (res.statusCode != 200) {
+      throw HttpFetchException('网易云接口返回 ${res.statusCode}');
+    }
+    final root = _asMap(jsonDecode(_decodeLoose(res.text)));
+    final code = (root['code'] as num?)?.toInt() ?? 0;
+    if (code == 301 || code == 401) {
+      throw const PlaybackUnavailable('网易云登录态已失效，请重新登录网易云音乐');
+    }
+    return root;
+  }
+
+  Song? _songFromTrackRaw(Object? raw) {
+    final m = _asMap(raw);
+    final id = '${m['id'] ?? ''}'.trim();
+    if (id.isEmpty) return null;
+    final album = _asMap(m['al'] ?? m['album']);
+    final artists = m['ar'] ?? m['artists'];
+    var cover = '${album['picUrl'] ?? ''}'.trim();
+    if (cover.startsWith('http://')) cover = 'https://${cover.substring(7)}';
+    final fee = (m['fee'] as num?)?.toInt() ?? 0;
+    var durMs = (m['dt'] as num?)?.toInt() ?? 0;
+    if (durMs == 0) durMs = (m['duration'] as num?)?.toInt() ?? 0;
+    return Song(
+      id: id,
+      source: MusicSource.netease,
+      title: '${m['name'] ?? '未知歌曲'}'.trim(),
+      artist: _joinArtists(artists),
+      album: '${album['name'] ?? ''}'.trim(),
+      coverUrl: cover.isEmpty ? null : cover,
+      duration: Duration(milliseconds: durMs),
+      vip: fee == 1 || fee == 4,
+      playable: true,
+    );
+  }
+
+  Future<String> _ensureUid() async {
+    var uid = PlatformSession.uidOf(MusicSource.netease);
+    if (uid.isNotEmpty) return uid;
+    try {
+      final root = await _weapiJson('/weapi/w/nuser/account/get', {});
+      final account = _asMap(root['account']);
+      final profile = _asMap(root['profile']);
+      uid = '${account['id'] ?? profile['userId'] ?? ''}'.trim();
+      if (uid.isNotEmpty) PlatformSession.setUid(MusicSource.netease, uid);
+    } catch (_) {}
+    if (uid.isEmpty) {
+      throw const PlaybackUnavailable('未能获取网易云 UID，请重新登录网易云音乐');
+    }
+    return uid;
+  }
+
+  @override
+  Future<List<Playlist>> fetchMyPlaylists() async {
+    final uid = await _ensureUid();
+    final root = await _weapiJson('/weapi/user/playlist', {
+      'uid': uid,
+      'limit': 100,
+      'offset': 0,
+      'includeVideo': true,
+    });
+    final out = <Playlist>[];
+    final favs = <Playlist>[];
+    for (final raw in _asList(root['playlist'])) {
+      final m = _asMap(raw);
+      final id = '${m['id'] ?? ''}'.trim();
+      if (id.isEmpty) continue;
+      var cover = '${m['coverImgUrl'] ?? ''}'.trim();
+      if (cover.startsWith('http://')) cover = 'https://${cover.substring(7)}';
+      final creator = '${_asMap(m['creator'])['nickname'] ?? ''}'.trim();
+      final isFav = (m['specialType'] as num?)?.toInt() == 5;
+      var name = '${m['name'] ?? ''}'.trim();
+      if (name.isEmpty) name = isFav ? '我喜欢的音乐' : '未命名歌单';
+      final pl = Playlist(
+        id: id,
+        source: MusicSource.netease,
+        name: name,
+        coverUrl: cover.isEmpty ? null : cover,
+        trackCount: (m['trackCount'] as num?)?.toInt() ?? 0,
+        creator: creator,
+        kind: 'mine',
+        sub: isFav ? '喜欢' : '',
+      );
+      if (isFav) {
+        favs.add(pl);
+      } else {
+        out.add(pl);
+      }
+    }
+    return [...favs, ...out];
+  }
+
+  @override
+  Future<List<Song>> fetchPlaylistTracks(Playlist playlist) async {
+    if (playlist.id.trim().isEmpty) return const [];
+    final root = await _weapiJson('/weapi/v6/playlist/detail', {
+      'id': playlist.id,
+      'n': 1000,
+      's': 8,
+    });
+    final pl = _asMap(root['playlist']);
+    final out = <Song>[];
+    for (final raw in _asList(pl['tracks'])) {
+      final song = _songFromTrackRaw(raw);
+      if (song != null) out.add(song);
+    }
+    return out;
   }
 
   @override
@@ -433,7 +602,12 @@ class QQPlatform implements MusicPlatform {
     final mid = song.mediaMid ?? song.id;
     final songmid = song.id;
     final guid = '${1000000000 + (DateTime.now().microsecondsSinceEpoch % 900000000)}';
-    const formats = ['M800', 'F000', 'RS01', 'C400', 'M500'];
+    final formats = switch (PlatformSession.quality) {
+      'standard' => const ['C400', 'M500', 'M800', 'F000', 'RS01'],
+      'higher' => const ['M800', 'F000', 'RS01', 'C400', 'M500'],
+      'lossless' => const ['F000', 'RS01', 'M800', 'C400', 'M500'],
+      _ => const ['M800', 'F000', 'RS01', 'C400', 'M500'],
+    };
     const exts = ['.mp3', '.flac', '.flac', '.m4a', '.mp3'];
     final filenames = <String>[];
     final mids = <String>[];
@@ -499,6 +673,206 @@ class QQPlatform implements MusicPlatform {
         : 'QQ 音乐：未返回可用播放地址（可能是版权受限或登录态已过期）';
     throw PlaybackUnavailable(
         logged ? '$base，请检查会员或重新登录 QQ 音乐' : '$base，请在设置中登录 QQ 音乐后重试');
+  }
+
+  static String _hash33(String key) {
+    var hash = 5381;
+    for (final code in key.codeUnits) {
+      hash = ((hash << 5) + hash + code) & 0x7FFFFFFF;
+    }
+    return '$hash';
+  }
+
+  String _uinFromCookie(String cookie) => cookieValue(
+        cookie,
+        const ['uin', 'qqmusic_uin', 'p_uin', 'wxuin'],
+      ).replaceAll(RegExp(r'[^0-9]'), '');
+
+  String _keyFromCookie(String cookie) => cookieValue(
+        cookie,
+        const ['qm_keyst', 'qqmusic_key', 'music_key', 'wxskey'],
+      );
+
+  Map<String, dynamic> _comm(String uin, String key, int ct) => {
+        'ct': ct,
+        'cv': 0,
+        'format': 'json',
+        'uin': uin,
+        'tmeLoginType': uin.length >= 19 ? '1' : '0',
+        'g_tk': _hash33(key),
+        'authst': key,
+      };
+
+  Song? _songFromPlaylistRaw(Object? raw) {
+    final m = _asMap(raw);
+    final mid = '${m['mid'] ?? ''}'.trim();
+    if (mid.isEmpty) return null;
+    final album = _asMap(m['album']);
+    final albumMid = '${album['mid'] ?? ''}'.trim();
+    final pay = _asMap(m['pay']);
+    final payPlay =
+        (pay['payplay'] as num?)?.toInt() ?? (pay['pay_play'] as num?)?.toInt() ?? 0;
+    final fileInfo = _asMap(m['file']);
+    final mediaMid =
+        '${m['media_mid'] ?? fileInfo['media_mid'] ?? fileInfo['strMediaMid'] ?? ''}'.trim();
+    var title = '${m['name'] ?? m['title'] ?? ''}'.trim();
+    if (title.isEmpty) title = '未知歌曲';
+    return Song(
+      id: mid,
+      source: MusicSource.qq,
+      title: title,
+      artist: _joinArtists(m['singer']),
+      album: '${album['name'] ?? ''}'.trim(),
+      coverUrl: albumMid.isEmpty
+          ? null
+          : 'https://y.gtimg.cn/music/photo_new/T002R300x300M000$albumMid.jpg',
+      duration: Duration(seconds: (m['interval'] as num?)?.toInt() ?? 0),
+      vip: payPlay != 0,
+      playable: true,
+      mediaMid: mediaMid.isEmpty ? null : mediaMid,
+    );
+  }
+
+  @override
+  Future<List<Playlist>> fetchMyPlaylists() async {
+    final cookie = PlatformCookies.of(MusicSource.qq);
+    final uin = _uinFromCookie(cookie);
+    final key = _keyFromCookie(cookie);
+    if (uin.isEmpty || key.isEmpty) {
+      throw const PlaybackUnavailable('请先在「设置 → 账号登录」登录 QQ 音乐后查看我的歌单');
+    }
+    final body = jsonEncode({
+      'comm': _comm(uin, key, 24),
+      'req_0': {
+        'module': 'music.musicasset.PlaylistBaseRead',
+        'method': 'GetPlaylistByUin',
+        'param': {'uin': uin},
+      },
+    });
+    final text = await _musicUPost(body, cookieOverride: cookie);
+    final root = _asMap(jsonDecode(_decodeLoose(text)));
+    final req0 = _asMap(root['req_0']);
+    final code = (req0['code'] as num?)?.toInt() ?? -1;
+    if (code != 0) {
+      throw PlaybackUnavailable('QQ 音乐歌单接口返回 code=$code，请检查登录态是否过期');
+    }
+    final data = _asMap(req0['data']);
+    final list = <Playlist>[];
+    final seen = <String>{};
+    for (final raw in _asList(data['v_playlist'])) {
+      final m = _asMap(raw);
+      var id = '${m['tid'] ?? ''}'.trim();
+      if (id.isEmpty) id = '${m['disstid'] ?? ''}'.trim();
+      final isLiked = '${m['dirId'] ?? ''}' == '201';
+      var name = '${m['dirName'] ?? m['title'] ?? ''}'.trim();
+      if (isLiked) {
+        if (id.isEmpty) id = 'liked-$uin';
+        if (name.isEmpty) name = '我喜欢';
+      }
+      if (id.isEmpty || !seen.add(id)) continue;
+      var cover = '${m['picUrl'] ?? m['cover'] ?? ''}'.trim();
+      if (cover.startsWith('http://')) cover = 'https://${cover.substring(7)}';
+      var creator = '${m['nickname'] ?? m['creator'] ?? ''}'.trim();
+      if (creator.isEmpty) creator = 'QQ $uin';
+      list.add(Playlist(
+        id: id,
+        source: MusicSource.qq,
+        name: name.isEmpty ? '未命名歌单' : name,
+        coverUrl: cover.isEmpty ? null : cover,
+        trackCount: (m['songNum'] as num?)?.toInt() ?? 0,
+        creator: creator,
+        kind: 'mine',
+        meta: isLiked ? 'liked' : '',
+        sub: isLiked ? '喜欢' : '',
+      ));
+    }
+    if (!list.any((p) => p.meta == 'liked')) {
+      list.insert(
+        0,
+        Playlist(
+          id: 'liked-$uin',
+          source: MusicSource.qq,
+          name: '我喜欢',
+          creator: 'QQ $uin',
+          kind: 'mine',
+          meta: 'liked',
+          sub: '喜欢',
+        ),
+      );
+    }
+    return list;
+  }
+
+  @override
+  Future<List<Song>> fetchPlaylistTracks(Playlist playlist) async {
+    final cookie = PlatformCookies.of(MusicSource.qq);
+    final uin = _uinFromCookie(cookie);
+    final key = _keyFromCookie(cookie);
+    if (uin.isEmpty || key.isEmpty) {
+      throw const PlaybackUnavailable('请先在「设置 → 账号登录」登录 QQ 音乐后查看歌单');
+    }
+    final out = <Song>[];
+    if (playlist.meta == 'liked') {
+      for (var page = 0; page < 20; page++) {
+        final body = jsonEncode({
+          'comm': _comm(uin, key, 24),
+          'req_0': {
+            'module': 'music.srfDissInfo.SpecialSong',
+            'method': 'GetSongList',
+            'param': {'uin': uin, 'dirid': 201, 'page': page, 'num': 100},
+          },
+        });
+        final text = await _musicUPost(body, cookieOverride: cookie);
+        final root = _asMap(jsonDecode(_decodeLoose(text)));
+        final data = _asMap(_asMap(root['req_0'])['data']);
+        if (data.isEmpty) break;
+        var got = 0;
+        for (final raw in _asList(data['songlist'])) {
+          final s = _songFromPlaylistRaw(raw);
+          if (s != null) {
+            out.add(s);
+            got++;
+          }
+        }
+        final total = (data['total'] as num?)?.toInt() ?? 0;
+        if (got == 0 || (total > 0 && out.length >= total)) break;
+      }
+      return out;
+    }
+    if (playlist.id.trim().isEmpty) return out;
+    var begin = 0;
+    for (var page = 0; page < 20; page++) {
+      final body = jsonEncode({
+        'comm': _comm(uin, key, 24),
+        'req_0': {
+          'module': 'music.srfDissInfo.DissInfo',
+          'method': 'CgiGetDiss',
+          'param': {
+            'disstid': int.tryParse(playlist.id) ?? playlist.id,
+            'dirid': 0,
+            'tag': 1,
+            'song_begin': begin,
+            'song_num': 100,
+            'userinfo': 1,
+          },
+        },
+      });
+      final text = await _musicUPost(body, cookieOverride: cookie);
+      final root = _asMap(jsonDecode(_decodeLoose(text)));
+      final data = _asMap(_asMap(root['req_0'])['data']);
+      if (data.isEmpty) break;
+      var got = 0;
+      for (final raw in _asList(data['songlist'])) {
+        final s = _songFromPlaylistRaw(raw);
+        if (s != null) {
+          out.add(s);
+          got++;
+        }
+      }
+      if (got < 100) break;
+      begin += 100;
+    }
+    return out;
   }
 
   @override
@@ -613,6 +987,138 @@ class KugouPlatform implements MusicPlatform {
       url: stream,
       headers: {..._headers, 'Referer': 'https://m.kugou.com/', 'Cookie': cookie},
     );
+  }
+
+  @override
+  Future<List<Playlist>> fetchMyPlaylists() async {
+    final cookie = PlatformCookies.of(MusicSource.kugou);
+    var uid = PlatformSession.uidOf(MusicSource.kugou);
+    if (uid.isEmpty) {
+      uid = cookieValue(
+        cookie,
+        const ['userid', 'KugooID', 'kugouID', 'UserId', 'uid', 'kg_uid'],
+      );
+    }
+    if (uid.isEmpty || uid == '0') {
+      throw const PlaybackUnavailable('请先在「设置 → 账号登录」登录酷狗音乐后查看我的歌单');
+    }
+    final res = await httpGet(
+      'https://m.kugou.com/plist/index/$uid?json=true',
+      headers: {..._headers, 'Referer': 'https://m.kugou.com/', if (cookie.isNotEmpty) 'Cookie': cookie},
+      timeout: const Duration(seconds: 10),
+    );
+    if (res.statusCode != 200) {
+      throw HttpFetchException('酷狗歌单接口返回 ${res.statusCode}');
+    }
+    final root = _asMap(jsonDecode(_decodeLoose(res.text)));
+    List<dynamic> arr = _asList(_asMap(_asMap(_asMap(root['list'])['list'])['info']));
+    if (arr.isEmpty) {
+      arr = _asList(_asMap(_asMap(_asMap(root['plist'])['list'])['info']));
+    }
+    if (arr.isEmpty) arr = _asList(_asMap(root['data'])['info']);
+    var total = (_asMap(_asMap(root['list'])['list'])['total'] as num?)?.toInt() ?? 0;
+    if (total == 0) {
+      total = (_asMap(_asMap(root['plist'])['list'])['total'] as num?)?.toInt() ?? 0;
+    }
+    String pickStr(Map<String, dynamic> m, List<String> keys) {
+      for (final k in keys) {
+        final v = '${m[k] ?? ''}'.trim();
+        if (v.isNotEmpty) return v;
+      }
+      return '';
+    }
+    String pickId(Map<String, dynamic> m) => pickStr(m, const [
+          'specialid', 'special_id', 'global_collection_id', 'gcid', 'listid', 'plistid', 'id',
+        ]);
+    if (total == 600 && arr.isNotEmpty) {
+      final firstId = pickId(_asMap(arr.first));
+      if (firstId == '3900117') {
+        throw const PlaybackUnavailable('酷狗登录态无效或账号没有公开歌单，请重新登录酷狗音乐');
+      }
+    }
+    final out = <Playlist>[];
+    for (final raw in arr) {
+      final m = _asMap(raw);
+      final id = pickId(m);
+      if (id.isEmpty) continue;
+      var img = pickStr(m, const ['imgurl', 'img_url', 'img', 'cover', 'banner_url', 'pic']);
+      if (img.contains('{size}')) img = img.replaceAll('{size}', '240');
+      if (img.startsWith('http://')) img = 'https://${img.substring(7)}';
+      var count = 0;
+      for (final k in const ['songcount', 'song_count', 'total_count', 'total', 'songnum', 'count']) {
+        final v = (m[k] as num?)?.toInt() ?? 0;
+        if (v != 0) {
+          count = v;
+          break;
+        }
+      }
+      out.add(Playlist(
+        id: id,
+        source: MusicSource.kugou,
+        name: pickStr(m, const ['specialname', 'special_name', 'listname', 'playlistname', 'name', 'title']),
+        coverUrl: img.isEmpty ? null : img,
+        trackCount: count,
+        creator: pickStr(m, const ['username', 'nickname', 'singername']),
+        kind: 'mine',
+      ));
+    }
+    return out;
+  }
+
+  @override
+  Future<List<Song>> fetchPlaylistTracks(Playlist playlist) async {
+    if (playlist.id.trim().isEmpty) return const [];
+    final cookie = PlatformCookies.of(MusicSource.kugou);
+    final out = <Song>[];
+    var total = 0x7fffffff;
+    for (var page = 1; page <= 20 && out.length < total; page++) {
+      final url = 'https://mobiles.kugou.com/api/v3/special/song'
+          '?specialid=${Uri.encodeQueryComponent(playlist.id)}'
+          '&page=$page&pagesize=100&plat=0&version=8000&area_code=1&mid=1';
+      final res = await httpGet(
+        url,
+        headers: {..._headers, if (cookie.isNotEmpty) 'Cookie': cookie},
+        timeout: const Duration(seconds: 12),
+      );
+      if (res.statusCode != 200) {
+        throw HttpFetchException('酷狗歌单曲目接口返回 ${res.statusCode}');
+      }
+      final root = _asMap(jsonDecode(_decodeLoose(res.text)));
+      final data = _asMap(root['data']);
+      final t = (data['total'] as num?)?.toInt() ?? 0;
+      if (t > 0) total = t;
+      final info = _asList(data['info']);
+      if (info.isEmpty) break;
+      for (final raw in info) {
+        final m = _asMap(raw);
+        final hash = '${m['hash'] ?? ''}'.trim();
+        if (hash.isEmpty) continue;
+        final fn = '${m['filename'] ?? ''}'.trim();
+        var artist = '';
+        var name = fn;
+        final dash = fn.indexOf(' - ');
+        if (dash > 0) {
+          artist = fn.substring(0, dash).trim();
+          name = fn.substring(dash + 3).trim();
+        }
+        final aid = (m['album_id'] as num?)?.toInt() ?? 0;
+        final priv = (m['privilege'] as num?)?.toInt() ?? 0;
+        final dur = (m['duration'] as num?)?.toDouble() ?? 0;
+        out.add(Song(
+          id: hash,
+          source: MusicSource.kugou,
+          title: name.isEmpty ? '未知歌曲' : name,
+          artist: artist.isEmpty ? '未知歌手' : artist,
+          album: '',
+          coverUrl: aid > 0 ? 'https://imge.kugou.com/stdmusic/240/$aid.jpg' : null,
+          duration: Duration(seconds: dur.round()),
+          vip: priv >= 10 && priv != 0,
+          playable: true,
+        ));
+      }
+      if (info.length < 100) break;
+    }
+    return out;
   }
 
   @override
@@ -897,6 +1403,135 @@ class QishuiPlatform implements MusicPlatform {
     throw const PlaybackUnavailable('汽水音乐未返回可用音源（可能受 VIP 保护或歌曲已下架）');
   }
 
+  Future<Map<String, dynamic>> _pcGet(String url, {String? cookieOverride}) async {
+    final cookie = cookieOverride ?? PlatformCookies.of(MusicSource.qishui);
+    final res = await httpGet(
+      url,
+      headers: {
+        'User-Agent': kQishuiPcUa,
+        'Referer': kQishuiReferer,
+        if (cookie.isNotEmpty) 'Cookie': cookie,
+      },
+      timeout: const Duration(seconds: 12),
+    );
+    if (res.statusCode != 200) {
+      throw HttpFetchException('汽水音乐接口返回 ${res.statusCode}');
+    }
+    return _asMap(jsonDecode(res.text));
+  }
+
+  static String _lunaCover(Object? raw) {
+    if (raw is! Map) return '';
+    return _buildCover(raw.map((k, v) => MapEntry('$k', v)));
+  }
+
+  Song? _songFromLunaTrack(Object? raw) {
+    final t = _asMap(raw);
+    final id = '${t['id'] ?? ''}'.trim();
+    final name = '${t['name'] ?? ''}'.trim();
+    if (id.isEmpty || name.isEmpty) return null;
+    final artists = _asList(t['artists'])
+        .map((e) => '${_asMap(e)['name'] ?? ''}'.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    final album = _asMap(t['album']);
+    final cover = _lunaCover(album['url_cover']);
+    final label = _asMap(t['label_info']);
+    return Song(
+      id: id,
+      source: MusicSource.qishui,
+      title: name,
+      artist: artists.isEmpty ? '未知歌手' : artists.join(' / '),
+      album: '${album['name'] ?? ''}'.trim(),
+      coverUrl: cover.isEmpty ? null : cover,
+      duration: Duration(milliseconds: (t['duration'] as num?)?.toInt() ?? 0),
+      vip: label['only_vip_playable'] == true,
+      playable: true,
+      mediaMid: id,
+    );
+  }
+
+  @override
+  Future<List<Playlist>> fetchMyPlaylists() async {
+    final cookie = PlatformCookies.of(MusicSource.qishui);
+    if (cookie.trim().isEmpty) {
+      throw const PlaybackUnavailable('请先在「设置 → 账号登录」登录汽水音乐后查看我的歌单');
+    }
+    final root = await _pcGet('$kQishuiPcBase/me/playlist?aid=386088');
+    final statusRaw = root['status_code'] ?? _asMap(root['status_info'])['status_code'];
+    final code = (statusRaw as num?)?.toInt() ?? 0;
+    if (code != 0) {
+      throw PlaybackUnavailable('汽水音乐歌单接口返回 status_code=$code，请检查登录态是否过期');
+    }
+    final out = <Playlist>[];
+    for (final raw in _asList(root['playlists'])) {
+      final m = _asMap(raw);
+      final id = '${m['id'] ?? ''}'.trim();
+      if (id.isEmpty) continue;
+      var name = '${m['title'] ?? ''}'.trim();
+      if (name.isEmpty) name = '${m['public_title'] ?? ''}'.trim();
+      var cover = _coverOf(_asMap(m['cover_url']));
+      if (cover.isEmpty) cover = _coverOf(_asMap(m['url_cover']));
+      var count = (m['stats'] is Map)
+          ? ((_asMap(m['stats'])['count'] as num?)?.toInt() ?? 0)
+          : 0;
+      if (count <= 0 && m['resource_cnt'] is Map) {
+        count = (_asMap(m['resource_cnt'])['count'] as num?)?.toInt() ?? 0;
+      }
+      out.add(Playlist(
+        id: id,
+        source: MusicSource.qishui,
+        name: name.isEmpty ? '未命名歌单' : name,
+        coverUrl: cover.isEmpty ? null : cover,
+        trackCount: count,
+        creator: '${_asMap(m['owner'])['nickname'] ?? ''}'.trim(),
+        kind: 'mine',
+      ));
+    }
+    return out;
+  }
+
+  @override
+  Future<List<Song>> fetchPlaylistTracks(Playlist playlist) async {
+    if (playlist.id.trim().isEmpty) return const [];
+    final seen = <String>{};
+    final out = <Song>[];
+    var cursor = 0;
+    var target = playlist.trackCount;
+    for (var page = 0; page < 12; page++) {
+      var url = 'https://api.qishui.com/luna/playlist/detail'
+          '?aid=386088&count=100&playlist_id=${Uri.encodeQueryComponent(playlist.id)}';
+      if (cursor > 0) url += '&cursor=$cursor';
+      final root = await _pcGet(url);
+      if (page == 0) {
+        final pl = _asMap(root['playlist']);
+        final tracks = (pl['count_tracks'] as num?)?.toInt() ??
+            (_asMap(pl['stats'])['count_visible'] as num?)?.toInt() ??
+            0;
+        if (tracks > 0) target = tracks;
+      }
+      var rawCount = 0;
+      var added = 0;
+      for (final raw in _asList(root['media_resources'])) {
+        rawCount++;
+        final m = _asMap(raw);
+        final entity = _asMap(m['entity']);
+        final wrapper = _asMap(entity['track_wrapper']);
+        final track = wrapper['track'] ?? entity['track'];
+        final song = _songFromLunaTrack(track);
+        if (song == null) continue;
+        if (!seen.add(song.id)) continue;
+        out.add(song);
+        added++;
+      }
+      final next = (root['next_cursor'] as num?)?.toInt() ?? 0;
+      if (rawCount == 0 || added == 0 || next <= cursor) break;
+      if (target > 0 && out.length >= target) break;
+      cursor = next;
+    }
+    return out;
+  }
+
   @override
   Future<List<LyricLine>> fetchLyrics(Song song) async {
     try {
@@ -988,6 +1623,12 @@ class LocalPlatform implements MusicPlatform {
       return const [];
     }
   }
+
+  @override
+  Future<List<Playlist>> fetchMyPlaylists() async => const [];
+
+  @override
+  Future<List<Song>> fetchPlaylistTracks(Playlist playlist) async => const [];
 }
 
 /// 从本地文件名拆出「歌手 - 歌名」；无法识别时整段作为歌名。

@@ -4,9 +4,21 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 
-/// 跨端插件类型。跨端版不加载 Windows 的 .NET DLL，而使用可审计的声明式插件包：
-/// 插件只能声明主题色、歌词样式、可视化参数与内置工具命令，不执行任意代码。
-enum PluginType { theme, visualizer, lyric, tools, stats }
+import 'models.dart';
+
+/// 跨端插件类型。跨端版不加载 Windows 的 .NET DLL 与 macOS 不能加载的 Windows DLL，
+/// 而使用可审计的声明式插件包 + 原生内置能力：平台音源插件控制对应平台是否参与搜索/歌单/取流，
+/// MuseViz 插件控制三种沉浸舞台，主题/歌词/工具/统计/时钟叠加均有跨平台等价实现。
+enum PluginType { theme, visualizer, lyric, tools, stats, platform, overlay }
+
+/// 允许第三方声明式插件包使用的类型（平台音源与叠加层为官方保留能力）。
+const Set<PluginType> kExternalPluginTypes = {
+  PluginType.theme,
+  PluginType.visualizer,
+  PluginType.lyric,
+  PluginType.tools,
+  PluginType.stats,
+};
 
 extension PluginTypeX on PluginType {
   String get id => name;
@@ -16,13 +28,17 @@ extension PluginTypeX on PluginType {
       case PluginType.theme:
         return '主题美化';
       case PluginType.visualizer:
-        return '可视化';
+        return '可视化舞台';
       case PluginType.lyric:
         return '歌词样式';
       case PluginType.tools:
-        return '工具栏';
+        return '工具命令';
       case PluginType.stats:
         return '数据面板';
+      case PluginType.platform:
+        return '音乐平台';
+      case PluginType.overlay:
+        return '屏幕叠加';
     }
   }
 
@@ -38,6 +54,10 @@ extension PluginTypeX on PluginType {
         return Icons.build_circle_rounded;
       case PluginType.stats:
         return Icons.insights_rounded;
+      case PluginType.platform:
+        return Icons.public_rounded;
+      case PluginType.overlay:
+        return Icons.layers_rounded;
     }
   }
 
@@ -47,21 +67,40 @@ extension PluginTypeX on PluginType {
     }
     return null;
   }
+
+  static PluginType? parseExternal(String? raw) {
+    final t = parse(raw);
+    if (t == null || !kExternalPluginTypes.contains(t)) return null;
+    return t;
+  }
 }
 
 class PluginActionDef {
   final String id;
   final String label;
   final String icon;
+  /// 可选快捷键组合，如 "Cmd+Alt+M"（macOS 由全局 Shortcuts 监听）。
+  final String shortcut;
 
-  const PluginActionDef({required this.id, required this.label, this.icon = ''});
+  const PluginActionDef({
+    required this.id,
+    required this.label,
+    this.icon = '',
+    this.shortcut = '',
+  });
 
-  Map<String, dynamic> toJson() => {'id': id, 'label': label, 'icon': icon};
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'label': label,
+        'icon': icon,
+        if (shortcut.isNotEmpty) 'shortcut': shortcut,
+      };
 
   factory PluginActionDef.fromJson(Map<String, dynamic> json) => PluginActionDef(
         id: '${json['id'] ?? ''}',
         label: '${json['label'] ?? ''}',
         icon: '${json['icon'] ?? ''}',
+        shortcut: '${json['shortcut'] ?? ''}',
       );
 }
 
@@ -79,6 +118,10 @@ class MvPluginDef {
   final double? visualIntensity;
   final List<Color> palette;
   final List<PluginActionDef> actions;
+  /// 平台音源插件对应的平台（type == platform 时有效）。
+  final MusicSource? source;
+  /// 可视化插件提供的舞台模式（MuseViz 提供封面 / 群唱 / 莫比乌斯）。
+  final List<VisualMode> visualModes;
 
   const MvPluginDef({
     required this.id,
@@ -93,6 +136,8 @@ class MvPluginDef {
     this.visualIntensity,
     this.palette = const [],
     this.actions = const [],
+    this.source,
+    this.visualModes = const [],
   });
 
   Map<String, dynamic> toJson() => {
@@ -108,6 +153,9 @@ class MvPluginDef {
         if (visualIntensity != null) 'visualIntensity': visualIntensity,
         if (palette.isNotEmpty) 'palette': palette.map(colorToHex).toList(),
         if (actions.isNotEmpty) 'actions': actions.map((e) => e.toJson()).toList(),
+        if (source != null) 'source': source!.name,
+        if (visualModes.isNotEmpty)
+          'visualModes': visualModes.map((e) => e.name).toList(),
       };
 
   String get summary {
@@ -117,11 +165,18 @@ class MvPluginDef {
       case PluginType.lyric:
         return '字号 ×${(lyricScale ?? 1.0).toStringAsFixed(2)} · 光晕 ×${(lyricGlow ?? 1.0).toStringAsFixed(2)}';
       case PluginType.visualizer:
-        return '律动强度 ×${(visualIntensity ?? 1.0).toStringAsFixed(2)} · ${palette.length} 色律动色板';
+        final modes = visualModes.isEmpty
+            ? ''
+            : '${visualModes.map((e) => e.label).join(' / ')} · ';
+        return '$modes律动 ×${(visualIntensity ?? 1.0).toStringAsFixed(2)} · ${palette.length} 色色板';
       case PluginType.tools:
-        return '${actions.length} 个快捷命令';
+        return '${actions.length} 个命令';
       case PluginType.stats:
-        return '在设置与发现页展示本机聆听统计';
+        return '运行统计页（播放首数 / 累计时长 / 内存占用）';
+      case PluginType.platform:
+        return '${source?.label ?? '平台'}搜索、歌单与取流';
+      case PluginType.overlay:
+        return '播放页右上角时钟与节拍脉冲';
     }
   }
 }
@@ -175,62 +230,106 @@ class InstalledPlugin {
   }
 }
 
+/// 官方内置 9 个插件：与 Windows v1.0.7 `plugins-src` 官方目录逐项对应。
+/// id 与 Windows 保持一致，便于对照；跨端通过原生/Dart 等价能力实现。
 const List<MvPluginDef> kBuiltinPlugins = [
   MvPluginDef(
-    id: 'official.theme.aurora',
-    name: '官方主题 · 极光紫',
+    id: 'muse-viz',
+    name: '沉浸舞台 · Muse',
     version: '1.0.0',
     author: 'MVPlayer 官方',
-    description: '将全局强调色与可视化高光切换为极光紫，适合夜间聆听；封面主色仍会参与混合。',
-    type: PluginType.theme,
-    accent: Color(0xFFB388FF),
-  ),
-  MvPluginDef(
-    id: 'official.visual.museviz',
-    name: '官方可视化 · MuseViz 律动',
-    version: '1.0.0',
-    author: 'MVPlayer 官方',
-    description: '为 3D 舞台、莫比乌斯环和封面之境注入更强的节拍律动与粉青紫三色霓虹色板。',
+    description: 'Mineradio 封面、群唱舞台与莫比乌斯环。停用后仅保留内置 3D 舞台。',
     type: PluginType.visualizer,
-    visualIntensity: 1.35,
+    visualIntensity: 1.25,
     palette: [Color(0xFFFF4FD8), Color(0xFF46E3FF), Color(0xFF8B5CF6)],
+    visualModes: [VisualMode.cover, VisualMode.chorus, VisualMode.mobius],
   ),
   MvPluginDef(
-    id: 'official.lyric.overlay',
-    name: '官方歌词 · 舞台悬浮',
+    id: 'platform-ne',
+    name: '音源 · 网易云音乐',
     version: '1.0.0',
     author: 'MVPlayer 官方',
-    description: '放大当前歌词并加强光晕，形成舞台悬浮式歌词焦点，长句自动两行省略保持版面。',
-    type: PluginType.lyric,
-    lyricScale: 1.15,
-    lyricGlow: 1.85,
+    description: '网易云搜索、歌单、歌词与取流（免登录外链 + 登录后 eapi 会员档）。',
+    type: PluginType.platform,
+    source: MusicSource.netease,
   ),
   MvPluginDef(
-    id: 'official.stats.panel',
-    name: '官方数据 · 聆听统计',
+    id: 'platform-qq',
+    name: '音源 · QQ 音乐',
     version: '1.0.0',
     author: 'MVPlayer 官方',
-    description: '在本机统计收藏、最近播放、本地曲库、搜索历史与队列数量，并在设置页展示数据面板。',
+    description: 'QQ 音乐搜索、我的歌单、歌词与 CgiGetVkey 取流；失败自动换源网易云。',
+    type: PluginType.platform,
+    source: MusicSource.qq,
+  ),
+  MvPluginDef(
+    id: 'platform-kg',
+    name: '音源 · 酷狗音乐',
+    version: '1.0.0',
+    author: 'MVPlayer 官方',
+    description: '酷狗搜索、我的歌单、歌词映射与 playInfo 取流；失败自动换源网易云。',
+    type: PluginType.platform,
+    source: MusicSource.kugou,
+  ),
+  MvPluginDef(
+    id: 'platform-qs',
+    name: '音源 · 汽水音乐',
+    version: '1.0.0',
+    author: 'MVPlayer 官方',
+    description: '汽水音乐搜索、我的歌单、KRC→LRC 歌词与 seo_track 取流。',
+    type: PluginType.platform,
+    source: MusicSource.qishui,
+  ),
+  MvPluginDef(
+    id: 'official-stats',
+    name: '官方统计页',
+    version: '1.0.0',
+    author: 'MVPlayer 官方',
+    description: '插件页内置「运行统计」整屏页面：本次播放首数、累计聆听时长、内存占用与当前队列。',
     type: PluginType.stats,
   ),
   MvPluginDef(
-    id: 'official.tools.quick',
-    name: '官方工具 · 快捷合集',
+    id: 'official-tools',
+    name: '官方工具',
     version: '1.0.0',
     author: 'MVPlayer 官方',
-    description: '在设置页增加快捷工具栏：清理歌词缓存、切换译文、切换播放模式、清空搜索历史 / 最近播放。',
+    description: '一组不占界面空间的快捷键命令：静音 / 复制歌名 / 打开插件目录 / 音量 ±。',
     type: PluginType.tools,
     actions: [
-      PluginActionDef(id: 'clear_lyric_cache', label: '清理歌词缓存', icon: 'delete'),
-      PluginActionDef(id: 'toggle_translation', label: '切换歌词译文', icon: 'translate'),
-      PluginActionDef(id: 'cycle_play_mode', label: '切换播放模式', icon: 'play'),
-      PluginActionDef(id: 'clear_search_history', label: '清空搜索历史', icon: 'history'),
-      PluginActionDef(id: 'clear_recent', label: '清空最近播放', icon: 'schedule'),
+      PluginActionDef(id: 'mute', label: '静音 / 取消静音', icon: 'mute', shortcut: 'Cmd+Alt+M'),
+      PluginActionDef(id: 'copy-title', label: '复制当前歌名', icon: 'copy', shortcut: 'Cmd+Alt+C'),
+      PluginActionDef(id: 'open-dir', label: '打开插件目录', icon: 'folder', shortcut: 'Cmd+Alt+O'),
+      PluginActionDef(id: 'vol-up', label: '音量 +', icon: 'volume_up', shortcut: 'Cmd+Alt+Up'),
+      PluginActionDef(id: 'vol-down', label: '音量 -', icon: 'volume_down', shortcut: 'Cmd+Alt+Down'),
     ],
+  ),
+  MvPluginDef(
+    id: 'official-theme-amber',
+    name: '官方主题 · 琥珀',
+    version: '1.0.0',
+    author: 'MVPlayer 官方',
+    description: '只替换全局强调色为琥珀 #F5A623，不动背景 / 卡片 / 文字。',
+    type: PluginType.theme,
+    accent: Color(0xFFF5A623),
+  ),
+  MvPluginDef(
+    id: 'official-overlay',
+    name: '官方叠加 · 时钟',
+    version: '1.0.0',
+    author: 'MVPlayer 官方',
+    description: '在播放页右上角叠加实时时钟与随节拍呼吸的脉冲点，不挡任何点击。',
+    type: PluginType.overlay,
   ),
 ];
 
 const Set<String> kSupportedPluginActionIds = {
+  // Windows v1.0.7 官方工具命令
+  'mute',
+  'copy-title',
+  'open-dir',
+  'vol-up',
+  'vol-down',
+  // 跨端 0.5.0 已有工具命令（第三方插件兼容保留）
   'clear_lyric_cache',
   'toggle_translation',
   'cycle_play_mode',
@@ -253,6 +352,12 @@ Color? parseHexColor(String? raw) {
   return v == null ? null : Color(v);
 }
 
+/// 统一转成 #AARRGGBB 大写字符串。
+String normalizeHexColor(Color c) {
+  final argb = c.value;
+  return '#${argb.toRadixString(16).padLeft(8, '0').toUpperCase()}';
+}
+
 class PluginFormatException implements Exception {
   final String message;
   const PluginFormatException(this.message);
@@ -273,9 +378,14 @@ MvPluginDef parsePluginManifest(Map<String, dynamic> json) {
   }
   final name = _clip('${json['name'] ?? ''}'.trim(), 40);
   if (name.isEmpty) throw const PluginFormatException('插件缺少 name');
-  final type = PluginTypeX.parse('${json['type'] ?? ''}'.trim());
+  final rawType = '${json['type'] ?? ''}'.trim();
+  final type = PluginTypeX.parseExternal(rawType);
   if (type == null) {
-    throw const PluginFormatException('type 只能是 theme / visualizer / lyric / tools / stats');
+    const allowed = 'theme / visualizer / lyric / tools / stats';
+    if (PluginTypeX.parse(rawType) != null) {
+      throw const PluginFormatException('platform / overlay 为官方保留插件类型，第三方插件请使用 $allowed');
+    }
+    throw const PluginFormatException('type 只能是 $allowed');
   }
   final accent = parseHexColor(json['accent'] as String?);
   final scaleRaw = (json['lyricScale'] as num?)?.toDouble();
@@ -319,6 +429,8 @@ MvPluginDef parsePluginManifest(Map<String, dynamic> json) {
       }
       break;
     case PluginType.stats:
+    case PluginType.platform:
+    case PluginType.overlay:
       break;
   }
   return MvPluginDef(

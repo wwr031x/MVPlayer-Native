@@ -6,6 +6,7 @@ import '../core/platforms.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import 'now_playing_page.dart';
+import 'playlists_page.dart';
 
 String _greeting(int hour) {
   if (hour >= 5 && hour < 9) return '早安，来点晨间轻音乐';
@@ -143,6 +144,7 @@ class DiscoverPage extends StatelessWidget {
                   ),
                 ],
               ),
+              _MyPlaylistsSection(app: app, accent: accent, wide: wide, onOpenTab: onOpenTab),
               if (daily.isNotEmpty || app.dailyLoading) ...[
                 const SizedBox(height: 22),
                 const Text(
@@ -578,6 +580,174 @@ class _QuickStartHint extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _MyPlaylistsSection extends StatelessWidget {
+  final AppState app;
+  final Color accent;
+  final bool wide;
+  final ValueChanged<int> onOpenTab;
+
+  const _MyPlaylistsSection({
+    required this.app,
+    required this.accent,
+    required this.wide,
+    required this.onOpenTab,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final loggedIn = app.accounts.values.any((a) => a.loggedIn);
+    final lists = app.myPlaylists;
+    if (!loggedIn && lists.isEmpty && app.playlistsError.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final cardW = wide ? 196.0 : 152.0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 24),
+        Row(
+          children: [
+            const Text('我的歌单', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+            const SizedBox(width: 8),
+            if (app.myPlaylistsLoading)
+              const SizedBox(width: 13, height: 13, child: CircularProgressIndicator(strokeWidth: 2)),
+            const Spacer(),
+            TextButton.icon(
+              onPressed: app.myPlaylistsLoading ? null : () => app.refreshMyPlaylists(),
+              style: TextButton.styleFrom(
+                foregroundColor: accent,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: const Icon(Icons.refresh_rounded, size: 15),
+              label: const Text('刷新歌单', style: TextStyle(fontSize: 11.5)),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (app.playlistsError.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Row(
+              children: [
+                const Icon(Icons.error_outline_rounded, size: 15, color: AppColors.pink),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '歌单同步失败：${app.playlistsError}',
+                    style: const TextStyle(fontSize: 11.5, color: AppColors.pink),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => app.refreshMyPlaylists(),
+                  child: const Text('重试', style: TextStyle(fontSize: 11.5, color: AppColors.pink)),
+                ),
+              ],
+            ),
+          ),
+        if (lists.isEmpty && !app.myPlaylistsLoading)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            decoration: BoxDecoration(
+              color: const Color(0xCC14171D),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.line),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.queue_music_rounded, size: 20, color: accent),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    loggedIn
+                        ? '已登录的账号还没有公开歌单，或歌单仍在加载；点击「刷新歌单」重新同步。'
+                        : '登录网易云 / QQ 音乐 / 酷狗 / 汽水音乐后，这里会同步你的「我的歌单」并支持一键取流播放。',
+                    style: const TextStyle(fontSize: 12, color: AppColors.muted, height: 1.45),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                GhostButton(
+                  label: loggedIn ? '刷新歌单' : '去登录',
+                  icon: loggedIn ? Icons.refresh_rounded : Icons.login_rounded,
+                  fontSize: 12,
+                  onTap: () {
+                    if (loggedIn) {
+                      app.refreshMyPlaylists();
+                    } else {
+                      onOpenTab(3);
+                    }
+                  },
+                ),
+              ],
+            ),
+          )
+        else
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: [
+              for (final pl in lists)
+                SizedBox(
+                  width: cardW,
+                  child: Material(
+                    color: const Color(0xEC14171D),
+                    borderRadius: BorderRadius.circular(14),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: () => Navigator.of(context).push(
+                        fadeSlideRoute(PlaylistDetailPage(playlist: pl)),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(9),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Stack(
+                              children: [
+                                CoverArt(song: Song(
+                                      id: 'playlist:${pl.id}',
+                                      title: pl.name,
+                                      artist: pl.creator,
+                                      album: '',
+                                      source: pl.source,
+                                      coverUrl: pl.coverUrl,
+                                    ), size: cardW - 18, radius: 10),
+                                Positioned(
+                                  left: 6,
+                                  top: 6,
+                                  child: SourcePill(pl.source),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 7),
+                            Text(
+                              pl.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12.8, fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${pl.trackCount > 0 ? '${pl.trackCount} 首' : '点击查看曲目'}${pl.creator.isEmpty ? '' : ' · ${pl.creator}'}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 10.5, color: AppColors.muted),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+      ],
     );
   }
 }

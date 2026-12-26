@@ -1,15 +1,21 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../core/app_info.dart';
 import '../core/app_state.dart';
 import '../core/equalizer.dart';
 import '../core/models.dart';
 import '../core/platform_info.dart';
+import '../core/platform_services.dart';
+import '../core/plugin_system.dart' show normalizeHexColor;
 import '../theme.dart';
 import '../widgets/common.dart';
 import 'account_login_page.dart';
+import 'changelog_page.dart';
 import 'plugin_center_page.dart';
 
-/// 设置页：可视化模式、歌词译文、本地数据管理与关于 / 跨端路线图。
+/// 设置页：播放行为、歌词外观、音频输出、本地音乐、均衡器、账号、插件、数据与关于。
 class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key});
 
@@ -30,7 +36,7 @@ class SettingsPage extends StatelessWidget {
               ),
               const SizedBox(height: 2),
               const Text(
-                '播放、可视化与本地数据',
+                '播放、歌词、音质、本地数据与关于 · 对齐 Windows v1.0.7',
                 style: TextStyle(fontSize: 10.5, color: AppColors.dim),
               ),
               const SizedBox(height: 16),
@@ -58,7 +64,7 @@ class SettingsPage extends StatelessWidget {
                           Wrap(
                             spacing: 8,
                             runSpacing: 8,
-                            children: VisualMode.values.map((m) {
+                            children: app.availableVisualModes.map((m) {
                               final selected = app.visualMode == m;
                               return Material(
                                 color: selected
@@ -162,6 +168,21 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 20),
+              const SectionTitle('播放行为', subtitle: '断点恢复、随封面取色、音质、媒体键、睡眠定时、缩放与启动'),
+              const _PlaybackBehaviorCard(),
+              const SizedBox(height: 20),
+              const SectionTitle('歌词显示', subtitle: '颜色、字号缩放、时间偏移、译文与桌面歌词'),
+              const _LyricAppearanceCard(),
+              const SizedBox(height: 20),
+              const SectionTitle('外观与背景'),
+              const _AppearanceCard(),
+              const SizedBox(height: 20),
+              const SectionTitle('音频输出', subtitle: '输出设备切换与当前状态（macOS CoreAudio）'),
+              const _AudioOutputCard(),
+              const SizedBox(height: 20),
+              const SectionTitle('本地音乐', subtitle: '导入本机音频文件或整个文件夹，离线播放与外挂歌词'),
+              const _LocalMusicCard(),
+              const SizedBox(height: 20),
               const SectionTitle('均衡器 EQ', subtitle: '10 段参数均衡 · 实时作用于当前播放输出'),
               const _EqualizerCard(),
               const SizedBox(height: 20),
@@ -191,7 +212,7 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 20),
-              const SectionTitle('插件与扩展', subtitle: '官方内置 5 个插件，并支持导入第三方声明式插件'),
+              const SectionTitle('插件与扩展', subtitle: '官方内置 9 个插件（含 MuseViz / Overlay / Stats / Theme / Tools 与四平台音源），并支持导入第三方声明式插件'),
               GlassCard(
                 solid: true,
                 padding: EdgeInsets.zero,
@@ -211,7 +232,7 @@ class SettingsPage extends StatelessWidget {
                       ),
                       title: const Text('插件中心', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
                       subtitle: Text(
-                        '已启用 ${app.enabledPluginCount} / ${app.plugins.length} 个 · 主题 / 可视化 / 歌词 / 工具 / 数据',
+                        '已启用 ${app.enabledPluginCount} / ${app.plugins.length} 个 · 主题 / 可视化 / 歌词 / 工具 / 数据 / 平台 / 叠加',
                         style: const TextStyle(fontSize: 11.5, color: AppColors.muted),
                       ),
                       trailing: const Icon(Icons.chevron_right_rounded, size: 20, color: AppColors.muted),
@@ -334,6 +355,46 @@ class SettingsPage extends StatelessWidget {
                         onOk: app.clearFavorites,
                       ),
                     ),
+                    const Divider(height: 1),
+                    _DataTile(
+                      icon: Icons.lyrics_rounded,
+                      title: '歌词缓存',
+                      subtitle: '${app.cachedLyricCount} 首 · 持久化文件缓存（零等待命中）',
+                      enabled: app.cachedLyricCount > 0,
+                      trailingText: '清理',
+                      onTap: () => _confirm(
+                        context,
+                        title: '清理歌词缓存？',
+                        body: '将删除本机持久保存的歌词缓存，下次播放时重新从网络获取。',
+                        confirmLabel: '确认清理',
+                        onOk: () => unawaited(app.clearLyricCache()),
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    _DataTile(
+                      icon: Icons.folder_rounded,
+                      title: '应用数据目录',
+                      subtitle: app.dataDir.isEmpty ? '正在初始化…' : app.dataDir,
+                      enabled: app.dataDir.isNotEmpty,
+                      trailingText: '打开',
+                      onTap: () => app.openDataDir(),
+                    ),
+                    const Divider(height: 1),
+                    _DataTile(
+                      icon: Icons.restart_alt_rounded,
+                      title: '恢复默认设置',
+                      subtitle: '重置偏好、均衡器、播放模式与内置插件启停（保留账号、收藏与本地歌单）',
+                      enabled: true,
+                      trailingText: '重置',
+                      onTap: () => _confirm(
+                        context,
+                        title: '恢复默认设置？',
+                        body: '将恢复 Windows v1.0.7 默认偏好（音量 0.85、列表循环、自动音质、30fps 上限等），'
+                            '并保留已登录账号、收藏、本地音乐与自建歌单。',
+                        confirmLabel: '确认重置',
+                        onOk: () => unawaited(app.resetPreferences()),
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -354,12 +415,12 @@ class SettingsPage extends StatelessWidget {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               const Text(
-                                'MVPlayer 跨端版',
+                                kAppProduct,
                                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                '版本 0.5.0（build 5） · 当前平台 $kPlatformLabel',
+                                '版本 $kAppVersionLabel · 当前平台 $kPlatformLabel',
                                 style: const TextStyle(fontSize: 11.5, color: AppColors.muted),
                               ),
                             ],
@@ -373,22 +434,90 @@ class SettingsPage extends StatelessWidget {
                     const _InfoRow(
                       label: '技术栈',
                       value: 'Flutter 3.24.5 · Dart 3.5.4 · just_audio · audio_service'),
-                    const _InfoRow(label: '代码基线', value: '与 Windows 版 MVPlayer v1.0.7 同源界面与设计语言'),
-                    const _InfoRow(label: '视觉引擎', value: '3D 舞台 / 莫比乌斯环 / 封面之境'),
-                    const _InfoRow(label: '本地存储', value: 'shared_preferences（收藏 / 本地音乐 / 缓存）', last: true),
-                    const SizedBox(height: 10),
+                    const _InfoRow(label: '功能基线', value: 'Windows 版 MVPlayer v1.0.7（界面、播放、曲库、歌词、插件、EQ 与设置全量对齐）'),
+                    const _InfoRow(label: '视觉引擎', value: '3D 舞台 / 莫比乌斯环 / 封面之境 / 群唱舞台'),
+                    const _InfoRow(label: '音频输出', value: 'just_audio + macOS AVPlayer 10 段 MTAudioProcessingTap EQ'),
+                    const _InfoRow(label: '本地存储', value: 'shared_preferences + 应用数据目录（歌词缓存 / 插件 / 设置，仅保存在本机）'),
+                    _InfoRow(
+                      label: '数据目录',
+                      value: app.dataDir.isEmpty ? '正在初始化…' : app.dataDir,
+                      last: true,
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        GhostButton(
+                          label: app.checkingUpdate ? '检查更新中…' : '检查更新',
+                          icon: Icons.system_update_rounded,
+                          fontSize: 12,
+                          onTap: app.checkingUpdate
+                              ? null
+                              : () async {
+                                  final r = await app.checkForUpdate();
+                                  if (!context.mounted) return;
+                                  await showDialog<void>(
+                                    context: context,
+                                    builder: (ctx) => AlertDialog(
+                                      title: const Text('检查更新'),
+                                      content: Text(r.message, style: const TextStyle(height: 1.5)),
+                                      actions: [
+                                        if (r.hasUpdate)
+                                          TextButton(
+                                            onPressed: () {
+                                              Navigator.of(ctx).pop();
+                                              unawaited(app.openReleasePage());
+                                            },
+                                            child: const Text('前往下载'),
+                                          ),
+                                        FilledButton(
+                                          onPressed: () => Navigator.of(ctx).pop(),
+                                          child: const Text('好的'),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                        ),
+                        GhostButton(
+                          label: '更新日志与公告',
+                          icon: Icons.campaign_rounded,
+                          fontSize: 12,
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute(builder: (_) => const ChangelogPage()),
+                          ),
+                        ),
+                        GhostButton(
+                          label: '重看新手引导',
+                          icon: Icons.help_outline_rounded,
+                          fontSize: 12,
+                          onTap: () {
+                            Navigator.of(context).popUntil((r) => r.isFirst);
+                            unawaited(app.replayOnboarding());
+                          },
+                        ),
+                        GhostButton(
+                          label: '退出应用',
+                          icon: Icons.power_settings_new_rounded,
+                          fontSize: 12,
+                          onTap: () => app.quitApp(),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
                     const Text(
-                      '这是 Android / iOS / macOS 三端同源版，0.4.0 起界面与图标对齐 Windows 版：黑灰配色顶栏与平台标签、'
-                      '首页问候与每日推荐、三封面播放页与左对齐大字歌词、悬浮播放胶囊和右侧播放队列。'
-                      '0.5.0 起四平台（网易云 / QQ 音乐 / 酷狗 / 汽水音乐）全部支持跨端扫码登录，并修复会话 Cookie、授权回调与二维码内容。'
-                      '同时保留四平台搜索、跨端插件中心、10 段 EQ 均衡器、本地音乐导入与后台播放。',
+                      'MVPlayer Native 跨端版与 Windows v1.0.7 功能对等：本地音乐/文件夹导入与扫描、歌曲/专辑/歌手/歌单、播放队列、'
+                      '随机/循环、断点恢复、四平台扫码与 Cookie 登录、歌单同步与取流、QQ/酷狗自动换源网易云、逐行双语歌词与持久缓存预热、'
+                      '10 段均衡器、插件中心（MuseViz/Overlay/Stats/Theme/Tools/平台音源）、3D 舞台/莫比乌斯环/封面之境/群唱舞台、'
+                      '桌面歌词、睡眠定时、音质偏好、输出设备切换、更新日志与公告、检查更新。',
                       style: TextStyle(fontSize: 12, color: AppColors.muted, height: 1.55),
                     ),
                   ],
                 ),
               ),
               const SizedBox(height: 20),
-              const SectionTitle('跨端路线图'),
+              const SectionTitle('macOS 功能对等清单', subtitle: '对照 Windows v1.0.7 逐项补齐'),
               const GlassCard(
                 accent: AppColors.cyan,
                 solid: true,
@@ -409,8 +538,12 @@ class SettingsPage extends StatelessWidget {
                     _RoadRow(done: true, text: 'QQ音乐 / 酷狗 / 汽水音乐跨端搜索、登录与取流'),
                     _RoadRow(done: true, text: '0.5.0：四平台扫码登录全链路修复（QQ OAuth / 酷狗二维码 / 汽水会话 / 网易云 Cookie）'),
                     _RoadRow(done: true, text: '跨端插件中心（主题 / 可视化 / 歌词 / 工具 / 数据五大类）'),
-                    _RoadRow(done: true, text: '全平台 10 段 EQ 均衡器与预设'),
-                    _RoadRow(done: false, text: 'Windows 端歌单同步', last: true),
+                    _RoadRow(done: true, text: '全平台 10 段 EQ 均衡器与 22 个预设'),
+                    _RoadRow(done: true, text: '我的歌单同步（网易云 / QQ 音乐 / 酷狗 / 汽水音乐）与歌单详情'),
+                    _RoadRow(done: true, text: '专辑 / 歌手 / 本地自建歌单、右键菜单与播放队列管理'),
+                    _RoadRow(done: true, text: '桌面歌词、睡眠定时、音质偏好、输出设备切换与启动动画'),
+                    _RoadRow(done: true, text: '更新日志与公告、应用内检查更新、新手引导与完整设置项'),
+                    _RoadRow(done: true, text: 'macOS 原生窗口 / 全屏 / CoreAudio 设备监听 / 休眠唤醒恢复', last: true),
                   ],
                 ),
               ),
@@ -433,6 +566,7 @@ class SettingsPage extends StatelessWidget {
     required String title,
     required String body,
     required VoidCallback onOk,
+    String confirmLabel = '确认清空',
   }) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -446,15 +580,844 @@ class SettingsPage extends StatelessWidget {
           ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text(
-              '确认清空',
-              style: TextStyle(color: AppColors.pink, fontWeight: FontWeight.w700),
+            child: Text(
+              confirmLabel,
+              style: const TextStyle(color: AppColors.pink, fontWeight: FontWeight.w700),
             ),
           ),
         ],
       ),
     );
     if (ok == true) onOk();
+  }
+}
+
+class _SettingSwitchRow extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final String title;
+  final String subtitle;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+  final bool enabled;
+
+  const _SettingSwitchRow({
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.onChanged,
+    this.enabled = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(15, 6, 8, 6),
+      child: Row(
+        children: [
+          Icon(icon, size: 19, color: enabled ? color : fade(AppColors.muted, 0.5)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: enabled ? AppColors.text : AppColors.muted,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: const TextStyle(fontSize: 11.5, color: AppColors.muted, height: 1.4),
+                ),
+              ],
+            ),
+          ),
+          Switch(
+            value: value,
+            activeColor: color,
+            onChanged: enabled ? onChanged : null,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SettingChoiceRow extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final List<String> labels;
+  final List<String> values;
+  final String selected;
+  final ValueChanged<String> onSelected;
+
+  const _SettingChoiceRow({
+    required this.title,
+    required this.subtitle,
+    required this.labels,
+    required this.values,
+    required this.selected,
+    required this.onSelected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = AppScope.of(context).accentColor;
+    final chips = <Widget>[];
+    for (var i = 0; i < values.length; i++) {
+      final v = values[i];
+      final on = v == selected;
+      chips.add(Material(
+        color: on ? fade(accent, 0.16) : fade(Colors.white, 0.04),
+        borderRadius: BorderRadius.circular(10),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => onSelected(v),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: on ? fade(accent, 0.55) : AppColors.line),
+            ),
+            child: Text(
+              labels[i],
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                color: on ? accent : AppColors.muted,
+              ),
+            ),
+          ),
+        ),
+      ));
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(15, 12, 15, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 3),
+          Text(subtitle, style: const TextStyle(fontSize: 11.5, color: AppColors.muted, height: 1.4)),
+          const SizedBox(height: 9),
+          Wrap(spacing: 7, runSpacing: 7, children: chips),
+        ],
+      ),
+    );
+  }
+}
+
+class _SliderRow extends StatelessWidget {
+  final String title;
+  final String valueLabel;
+  final double value;
+  final double min;
+  final double max;
+  final int divisions;
+  final ValueChanged<double> onChanged;
+
+  const _SliderRow({
+    required this.title,
+    required this.valueLabel,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = AppScope.of(context).accentColor;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(15, 8, 15, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(title, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
+              ),
+              Text(valueLabel, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: accent)),
+            ],
+          ),
+          SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 3,
+              activeTrackColor: accent,
+              inactiveTrackColor: fade(accent, 0.2),
+              thumbColor: accent,
+              overlayColor: fade(accent, 0.18),
+            ),
+            child: Slider(
+              value: value.clamp(min, max).toDouble(),
+              min: min,
+              max: max,
+              divisions: divisions,
+              onChanged: onChanged,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PlaybackBehaviorCard extends StatelessWidget {
+  const _PlaybackBehaviorCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    return GlassCard(
+      solid: true,
+      padding: EdgeInsets.zero,
+      child: Column(
+        children: [
+          _SettingSwitchRow(
+            icon: Icons.restore_rounded,
+            color: AppColors.cyan,
+            title: '启动时继续上次播放',
+            subtitle: '恢复上次的歌曲、队列、进度与音量；关闭后每次启动为空白播放状态',
+            value: app.resumeLast,
+            onChanged: (v) => unawaited(app.setResumeLast(v)),
+          ),
+          const Divider(height: 1),
+          _SettingSwitchRow(
+            icon: Icons.palette_rounded,
+            color: app.accentColor,
+            title: '随封面自动取色',
+            subtitle: '从当前歌曲封面提取主色调作为强调色；关闭后使用插件或默认琥珀色',
+            value: app.autoTheme,
+            onChanged: (v) => unawaited(app.setAutoTheme(v)),
+          ),
+          const Divider(height: 1),
+          _SettingSwitchRow(
+            icon: Icons.keyboard_alt_rounded,
+            color: AppColors.violet,
+            title: '接管全局媒体键',
+            subtitle: 'macOS：响应 F7/F8/F9 与耳机上一首/播放暂停/下一首；空间键、方向键等快捷键始终可用',
+            value: app.globalMediaKeys,
+            onChanged: (v) => unawaited(app.setGlobalMediaKeys(v)),
+          ),
+          const Divider(height: 1),
+          _SettingChoiceRow(
+            title: '音质偏好',
+            subtitle: '当前：${app.qualityLabel} · 影响四平台取流格式选择与换源顺序（无损需对应平台会员）',
+            labels: const ['自动', '标准', '较高', '无损'],
+            values: const ['auto', 'standard', 'higher', 'lossless'],
+            selected: app.quality,
+            onSelected: (v) => unawaited(app.setQuality(v)),
+          ),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(15, 12, 15, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.bedtime_rounded, size: 19, color: AppColors.violet),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text('睡眠定时', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                    ),
+                    if (app.sleepFireAt != null)
+                      TagPill('剩余 ${app.sleepRemainingLabel}', color: AppColors.green),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                const Text(
+                  '到点后自动暂停播放或退出应用；可随时关闭',
+                  style: TextStyle(fontSize: 11.5, color: AppColors.muted),
+                ),
+                const SizedBox(height: 9),
+                Wrap(
+                  spacing: 7,
+                  runSpacing: 7,
+                  children: [
+                    for (final m in const [0, 15, 30, 45, 60, 90])
+                      _MiniChip(
+                        label: m == 0 ? '关闭' : '$m 分钟',
+                        selected: app.sleepMinutes == m && (m == 0 || app.sleepFireAt != null),
+                        onTap: () => app.setSleepTimer(m),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    const Text('到点动作', style: TextStyle(fontSize: 12, color: AppColors.muted)),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 7,
+                        runSpacing: 7,
+                        children: [
+                          _MiniChip(
+                            label: '暂停播放',
+                            selected: app.sleepAction == 0,
+                            onTap: () => app.setSleepTimer(app.sleepFireAt == null ? 0 : app.sleepMinutes, action: 0),
+                          ),
+                          _MiniChip(
+                            label: '退出应用',
+                            selected: app.sleepAction == 1,
+                            onTap: () => app.setSleepTimer(app.sleepFireAt == null ? 0 : app.sleepMinutes, action: 1),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          _SliderRow(
+            title: '界面字号缩放',
+            valueLabel: '${(app.fontScale * 100).round()}%',
+            value: app.fontScale,
+            min: 0.85,
+            max: 1.35,
+            divisions: 10,
+            onChanged: (v) => unawaited(app.setFontScale(v)),
+          ),
+          const Divider(height: 1),
+          _SettingChoiceRow(
+            title: '帧率上限',
+            subtitle: '可视化渲染刷新上限；默认跟随显示器刷新率（macOS 由 CVDisplayLink 控制）',
+            labels: const ['默认', '30 fps', '60 fps'],
+            values: const ['0', '30', '60'],
+            selected: '${app.fpsCap}',
+            onSelected: (v) => unawaited(app.setFpsCap(int.parse(v))),
+          ),
+          const Divider(height: 1),
+          _SettingChoiceRow(
+            title: '启动动画',
+            subtitle: '应用启动时的品牌入场动画，约 1.4 秒后淡出',
+            labels: const ['3D 标志', '环形涟漪', '关闭'],
+            values: const ['3d', 'ring', 'none'],
+            selected: app.bootStyle,
+            onSelected: (v) => unawaited(app.setBootStyle(v)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MiniChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _MiniChip({required this.label, required this.selected, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = AppScope.of(context).accentColor;
+    return Material(
+      color: selected ? fade(accent, 0.18) : fade(Colors.white, 0.045),
+      borderRadius: BorderRadius.circular(10),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: selected ? fade(accent, 0.6) : fade(Colors.white, 0.08)),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? accent : AppColors.text,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LyricAppearanceCard extends StatefulWidget {
+  const _LyricAppearanceCard();
+
+  @override
+  State<_LyricAppearanceCard> createState() => _LyricAppearanceCardState();
+}
+
+class _LyricAppearanceCardState extends State<_LyricAppearanceCard> {
+  late final TextEditingController _hexCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _hexCtrl = TextEditingController(text: AppScope.read(context).lyricColorHex);
+  }
+
+  @override
+  void dispose() {
+    _hexCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _applyHex() async {
+    final app = AppScope.read(context);
+    final ok = await app.setLyricColorHex(_hexCtrl.text.trim());
+    if (ok && mounted) {
+      _hexCtrl.text = app.lyricColorHex;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    final accent = app.accentColor;
+    return GlassCard(
+      solid: true,
+      padding: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(15, 13, 15, 5),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('歌词高亮颜色', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 3),
+                const Text(
+                  '当前句与进度高亮使用的颜色；10 个预设，也可输入自定义 Hex',
+                  style: TextStyle(fontSize: 11.5, color: AppColors.muted),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final c in kLyricColorPresets)
+                      InkWell(
+                        borderRadius: BorderRadius.circular(20),
+                        onTap: () {
+                          unawaited(app.setLyricColor(c));
+                          _hexCtrl.text = normalizeHexColor(c);
+                        },
+                        child: Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: c,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: app.lyricColor.value == c.value
+                                  ? accent
+                                  : Colors.white24,
+                              width: app.lyricColor.value == c.value ? 3 : 1,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _hexCtrl,
+                        style: const TextStyle(fontSize: 12.5, fontFamily: 'monospace'),
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          labelText: '自定义颜色（#RRGGBB / #AARRGGBB）',
+                          border: OutlineInputBorder(),
+                        ),
+                        onSubmitted: (_) => _applyHex(),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    GhostButton(
+                      label: '应用',
+                      icon: Icons.colorize_rounded,
+                      fontSize: 12,
+                      onTap: _applyHex,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          _SliderRow(
+            title: '歌词字号缩放',
+            valueLabel: '×${app.lyricFontScale.toStringAsFixed(2)}',
+            value: app.lyricFontScale,
+            min: 0.8,
+            max: 1.5,
+            divisions: 14,
+            onChanged: (v) => unawaited(app.setLyricFontScale(v)),
+          ),
+          const Divider(height: 1),
+          _SliderRow(
+            title: '歌词时间偏移',
+            valueLabel: '${app.lyricOffsetMs >= 0 ? '+' : ''}${app.lyricOffsetMs.round()} ms',
+            value: app.lyricOffsetMs,
+            min: -5000,
+            max: 5000,
+            divisions: 100,
+            onChanged: (v) => unawaited(app.setLyricOffsetMs(v)),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(15, 0, 15, 10),
+            child: Text(
+              '正数表示歌词延后出现、负数表示提前；用于补偿蓝牙耳机或音箱延迟',
+              style: TextStyle(fontSize: 11, color: AppColors.muted),
+            ),
+          ),
+          const Divider(height: 1),
+          _SettingSwitchRow(
+            icon: Icons.translate_rounded,
+            color: AppColors.cyan,
+            title: '显示歌词译文',
+            subtitle: '逐行双语显示，可在播放页实时切换',
+            value: app.showTranslation,
+            onChanged: app.setShowTranslation,
+          ),
+          const Divider(height: 1),
+          _SettingSwitchRow(
+            icon: Icons.picture_in_picture_alt_rounded,
+            color: AppColors.violet,
+            title: '桌面歌词',
+            subtitle: 'macOS：置顶悬浮无边框歌词窗（可拖动），显示当前句原文与译文；切换歌曲实时更新',
+            value: app.desktopLyric,
+            enabled: PlatformServices.instance.supportsDesktopLyric,
+            onChanged: (v) => unawaited(app.setDesktopLyric(v)),
+          ),
+          if (!PlatformServices.instance.supportsDesktopLyric)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(44, 0, 15, 8),
+              child: Text(
+                '当前平台不支持原生桌面歌词窗口（仅 macOS / Windows 原生端提供）。',
+                style: TextStyle(fontSize: 11, color: AppColors.muted),
+              ),
+            ),
+          Opacity(
+            opacity: app.desktopLyric ? 1 : 0.5,
+            child: _SliderRow(
+              title: '桌面歌词字号',
+              valueLabel: '${app.desktopLyricFont.round()} px',
+              value: app.desktopLyricFont,
+              min: 20,
+              max: 48,
+              divisions: 14,
+              onChanged: (v) => unawaited(app.setDesktopLyricFont(v)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AppearanceCard extends StatelessWidget {
+  const _AppearanceCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    final hasBg = app.backgroundImagePath.isNotEmpty;
+    return GlassCard(
+      solid: true,
+      padding: const EdgeInsets.all(15),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.wallpaper_rounded, size: 19, color: AppColors.cyan),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Text('播放器背景图', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+              ),
+              if (hasBg) const TagPill('已设置', color: AppColors.green),
+            ],
+          ),
+          const SizedBox(height: 3),
+          Text(
+            hasBg ? '当前背景：${app.backgroundImagePath}' : '默认为黑灰渐变背景，可选择本机图片作为播放页与首页背景（≤ 4 MB，自动复制到应用数据目录）',
+            style: const TextStyle(fontSize: 11.5, color: AppColors.muted, height: 1.4),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              GradientButton(
+                label: hasBg ? '更换背景图' : '选择背景图',
+                icon: Icons.image_rounded,
+                fontSize: 12,
+                color: app.accentColor,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                onTap: () async {
+                  final ok = await app.pickBackgroundImage();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context)
+                      ..clearSnackBars()
+                      ..showSnackBar(SnackBar(
+                        content: Text(ok ? '已应用背景图' : '未选择背景图'),
+                        behavior: SnackBarBehavior.floating,
+                      ));
+                  }
+                },
+              ),
+              if (hasBg)
+                GhostButton(
+                  label: '清除背景图',
+                  icon: Icons.hide_image_rounded,
+                  fontSize: 12,
+                  onTap: () => unawaited(app.clearBackgroundImage()),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AudioOutputCard extends StatelessWidget {
+  const _AudioOutputCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    final devices = app.audioDevices;
+    final ids = devices.map((d) => d.id).toList();
+    final selected = ids.contains(app.audioDeviceId)
+        ? app.audioDeviceId
+        : (ids.isEmpty ? null : ids.first);
+    return GlassCard(
+      solid: true,
+      padding: const EdgeInsets.all(15),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.speaker_rounded, size: 19, color: AppColors.green),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('输出设备', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 2),
+                    Text(
+                      app.currentAudioDeviceName.isEmpty
+                          ? '当前：系统默认输出'
+                          : '当前：${app.currentAudioDeviceName}',
+                      style: const TextStyle(fontSize: 11.5, color: AppColors.muted),
+                    ),
+                  ],
+                ),
+              ),
+              GhostButton(
+                label: '刷新设备',
+                icon: Icons.refresh_rounded,
+                fontSize: 12,
+                onTap: () => unawaited(app.refreshAudioDevices()),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (devices.isEmpty)
+            Text(
+              PlatformServices.instance.isSupported
+                  ? '未检测到音频输出设备（点击「刷新设备」重试；插拔耳机/蓝牙后会自动刷新）。'
+                  : '当前平台不支持枚举系统音频输出设备；播放仍使用系统默认输出。',
+              style: const TextStyle(fontSize: 12, color: AppColors.muted, height: 1.45),
+            )
+          else
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                color: fade(Colors.white, 0.04),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppColors.line),
+              ),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  isExpanded: true,
+                  dropdownColor: AppColors.card2,
+                  value: selected,
+                  icon: const Icon(Icons.expand_more_rounded),
+                  style: const TextStyle(fontSize: 13, color: AppColors.text),
+                  items: [
+                    for (final d in devices)
+                      DropdownMenuItem<String>(
+                        value: d.id,
+                        child: Row(
+                          children: [
+                            Icon(
+                              d.name.toLowerCase().contains('airpods') ||
+                                      d.name.toLowerCase().contains('bluetooth') ||
+                                      d.name.toLowerCase().contains('蓝牙')
+                                  ? Icons.bluetooth_audio_rounded
+                                  : Icons.speaker_rounded,
+                              size: 17,
+                              color: AppColors.muted,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '${d.name}${d.isDefault ? '（系统默认）' : ''}',
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 13, color: AppColors.text),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null && v != app.audioDeviceId) {
+                      unawaited(app.selectAudioDevice(v));
+                    }
+                  },
+                ),
+              ),
+            ),
+          const SizedBox(height: 8),
+          const Text(
+            '切换设备或蓝牙/耳机连接断开时，播放器会自动暂停并续播当前进度，避免卡顿或断播（watchdog 看门狗检测停滞）。',
+            style: TextStyle(fontSize: 11, color: AppColors.muted, height: 1.45),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LocalMusicCard extends StatelessWidget {
+  const _LocalMusicCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    final busy = app.importingLocal || app.importingLocalFolder;
+    return GlassCard(
+      solid: true,
+      padding: const EdgeInsets.all(15),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.library_music_rounded, size: 19, color: AppColors.gold),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '已导入 ${app.localSongs.length} 首本地音乐',
+                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 2),
+                    const Text(
+                      '支持 MP3 / FLAC / WAV / M4A / AAC / OGG / OPUS；读取 ID3/FLAC 标签与同名 .lrc 歌词，文件夹会递归扫描子目录',
+                      style: TextStyle(fontSize: 11.5, color: AppColors.muted, height: 1.4),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 11),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              GradientButton(
+                label: app.importingLocal ? '导入中…' : '导入音频文件',
+                icon: Icons.audio_file_rounded,
+                fontSize: 12,
+                color: app.accentColor,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                onTap: busy
+                    ? null
+                    : () async {
+                        final n = await app.importLocalAudio();
+                        if (context.mounted && n > 0) {
+                          ScaffoldMessenger.of(context)
+                            ..clearSnackBars()
+                            ..showSnackBar(SnackBar(
+                              content: Text('已导入 $n 首本地音乐'),
+                              behavior: SnackBarBehavior.floating,
+                            ));
+                        }
+                      },
+              ),
+              GhostButton(
+                label: app.importingLocalFolder ? '扫描中…' : '导入文件夹',
+                icon: Icons.folder_copy_rounded,
+                fontSize: 12,
+                onTap: busy
+                    ? null
+                    : () async {
+                        final n = await app.importLocalFolder();
+                        if (context.mounted && n > 0) {
+                          ScaffoldMessenger.of(context)
+                            ..clearSnackBars()
+                            ..showSnackBar(SnackBar(
+                              content: Text('已从文件夹扫描 $n 首本地音乐'),
+                              behavior: SnackBarBehavior.floating,
+                            ));
+                        }
+                      },
+              ),
+              if (app.localSongs.isNotEmpty)
+                GhostButton(
+                  label: '清空本地列表',
+                  icon: Icons.playlist_remove_rounded,
+                  fontSize: 12,
+                  color: AppColors.pink,
+                  onTap: () async {
+                    final ok = await showDialog<bool>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: const Text('清空本地音乐列表？'),
+                        content: const Text('仅移除列表记录与自建歌单中的引用，不会删除磁盘上的原始音频文件。'),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.of(ctx).pop(false),
+                            child: const Text('取消', style: TextStyle(color: AppColors.muted)),
+                          ),
+                          TextButton(
+                            onPressed: () => Navigator.of(ctx).pop(true),
+                            child: const Text('确认清空', style: TextStyle(color: AppColors.pink, fontWeight: FontWeight.w700)),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (ok == true) await app.clearLocalSongs();
+                  },
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 }
 
@@ -678,6 +1641,16 @@ IconData _actionIcon(String name) {
       return Icons.history_toggle_off_rounded;
     case 'schedule':
       return Icons.schedule_rounded;
+    case 'mute':
+      return Icons.volume_off_rounded;
+    case 'copy':
+      return Icons.copy_rounded;
+    case 'folder':
+      return Icons.folder_open_rounded;
+    case 'volume_up':
+      return Icons.volume_up_rounded;
+    case 'volume_down':
+      return Icons.volume_down_rounded;
     default:
       return Icons.bolt_rounded;
   }
@@ -769,6 +1742,7 @@ class _DataTile extends StatelessWidget {
   final String subtitle;
   final bool enabled;
   final VoidCallback onTap;
+  final String trailingText;
 
   const _DataTile({
     required this.icon,
@@ -776,6 +1750,7 @@ class _DataTile extends StatelessWidget {
     required this.subtitle,
     required this.enabled,
     required this.onTap,
+    this.trailingText = '清空',
   });
 
   @override
@@ -797,11 +1772,13 @@ class _DataTile extends StatelessWidget {
         style: const TextStyle(fontSize: 11.5, color: AppColors.muted),
       ),
       trailing: Text(
-        '清空',
+        trailingText,
         style: TextStyle(
           fontSize: 12.5,
           fontWeight: FontWeight.w700,
-          color: enabled ? AppColors.pink : fade(AppColors.muted, 0.4),
+          color: enabled
+              ? (trailingText == '打开' ? AppColors.cyan : AppColors.pink)
+              : fade(AppColors.muted, 0.4),
         ),
       ),
       onTap: enabled ? onTap : null,

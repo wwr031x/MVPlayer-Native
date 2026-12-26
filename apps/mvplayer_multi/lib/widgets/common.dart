@@ -1,3 +1,4 @@
+import 'dart:io' as io;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -21,11 +22,33 @@ class AppBackground extends StatelessWidget {
       url = 'https://${url.substring(7)}';
     }
     final glow = accent ?? AppColors.cyan;
+    var bgPath = '';
+    try {
+      bgPath = AppScope.of(context).backgroundImagePath.trim();
+    } catch (_) {
+      bgPath = '';
+    }
+    final hasLocalBg = bgPath.isNotEmpty && io.File(bgPath).existsSync();
     return Stack(
       fit: StackFit.expand,
       children: [
         const ColoredBox(color: AppColors.bg),
-        if (url != null && url.isNotEmpty)
+        if (hasLocalBg)
+          Positioned.fill(
+            child: ImageFiltered(
+              imageFilter: ui.ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+              child: Transform.scale(
+                scale: 1.12,
+                child: Image.file(
+                  io.File(bgPath),
+                  fit: BoxFit.cover,
+                  gaplessPlayback: true,
+                  errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                ),
+              ),
+            ),
+          )
+        else if (url != null && url.isNotEmpty)
           Positioned.fill(
             child: ImageFiltered(
               imageFilter: ui.ImageFilter.blur(sigmaX: 56, sigmaY: 56),
@@ -512,6 +535,10 @@ class SongTile extends StatelessWidget {
   final VoidCallback onTap;
   final bool compact;
   final VoidCallback? onRemove;
+  final String removeLabel;
+
+  /// 歌单详情页传入：菜单里显示「从该歌单移除」。
+  final String? playlistId;
 
   const SongTile({
     super.key,
@@ -519,6 +546,8 @@ class SongTile extends StatelessWidget {
     required this.onTap,
     this.compact = false,
     this.onRemove,
+    this.removeLabel = '移出本地音乐',
+    this.playlistId,
   });
 
   @override
@@ -534,6 +563,14 @@ class SongTile extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
+          onSecondaryTapDown: (d) => showSongContextMenu(
+            context,
+            song,
+            position: d.globalPosition,
+            onRemove: onRemove,
+            removeLabel: removeLabel,
+            playlistId: playlistId,
+          ),
           child: Container(
             padding: EdgeInsets.symmetric(horizontal: 8, vertical: compact ? 5 : 6),
             decoration: BoxDecoration(
@@ -618,7 +655,7 @@ class SongTile extends StatelessWidget {
                     borderRadius: BorderRadius.circular(12),
                     side: const BorderSide(color: AppColors.line),
                   ),
-                  onSelected: (v) {
+                  onSelected: (v) async {
                     switch (v) {
                       case 'next':
                         app.playNext(song);
@@ -628,6 +665,15 @@ class SongTile extends StatelessWidget {
                         break;
                       case 'fav':
                         app.toggleFavorite(song);
+                        break;
+                      case 'addpl':
+                        await showAddToPlaylistDialog(context, app, song);
+                        break;
+                      case 'rmpl':
+                        final pid = playlistId;
+                        if (pid != null) {
+                          await app.removeSongFromLocalPlaylist(pid, song.key);
+                        }
                         break;
                       case 'remove':
                         onRemove?.call();
@@ -663,13 +709,30 @@ class SongTile extends StatelessWidget {
                         Text(fav ? '取消收藏' : '加入收藏', style: const TextStyle(fontSize: 12.5)),
                       ]),
                     ),
-                    if (onRemove != null)
+                    const PopupMenuItem(
+                      value: 'addpl',
+                      child: Row(children: [
+                        Icon(Icons.playlist_add_rounded, size: 18, color: AppColors.cyan),
+                        SizedBox(width: 8),
+                        Text('添加到歌单…', style: TextStyle(fontSize: 12.5)),
+                      ]),
+                    ),
+                    if (playlistId != null)
                       const PopupMenuItem(
+                        value: 'rmpl',
+                        child: Row(children: [
+                          Icon(Icons.playlist_remove_rounded, size: 18, color: AppColors.pink),
+                          SizedBox(width: 8),
+                          Text('从该歌单移除', style: TextStyle(fontSize: 12.5)),
+                        ]),
+                      ),
+                    if (onRemove != null)
+                      PopupMenuItem(
                         value: 'remove',
                         child: Row(children: [
-                          Icon(Icons.delete_outline_rounded, size: 18, color: AppColors.dim),
-                          SizedBox(width: 8),
-                          Text('移出本地音乐', style: TextStyle(fontSize: 12.5)),
+                          const Icon(Icons.delete_outline_rounded, size: 18, color: AppColors.dim),
+                          const SizedBox(width: 8),
+                          Text(removeLabel, style: const TextStyle(fontSize: 12.5)),
                         ]),
                       ),
                   ],
@@ -681,6 +744,187 @@ class SongTile extends StatelessWidget {
       ),
     );
   }
+}
+
+PopupMenuItem<String> _songMenuItem(String value, IconData icon, String label) {
+  return PopupMenuItem<String>(
+    value: value,
+    child: Row(children: [
+      Icon(icon, size: 18, color: AppColors.cyan),
+      const SizedBox(width: 8),
+      Text(label, style: const TextStyle(fontSize: 12.5)),
+    ]),
+  );
+}
+
+/// 歌曲右键菜单（桌面端右键 / 移动端长按兜底）：下一首、队列、收藏、添加到歌单。
+Future<void> showSongContextMenu(
+  BuildContext context,
+  Song song, {
+  Offset? position,
+  VoidCallback? onRemove,
+  String removeLabel = '移出本地音乐',
+  String? playlistId,
+}) async {
+  final app = AppScope.read(context);
+  final fav = app.isFavorite(song);
+  final overlay = Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
+  final size = MediaQuery.of(context).size;
+  final pos = position ?? Offset(size.width * 0.5, size.height * 0.5);
+  final local = overlay == null ? pos : overlay.globalToLocal(pos);
+  final selected = await showMenu<String>(
+    context: context,
+    color: AppColors.card2,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(12),
+      side: const BorderSide(color: AppColors.line),
+    ),
+    position: RelativeRect.fromRect(
+      Rect.fromLTWH(local.dx, local.dy, 1, 1),
+      Offset.zero & size,
+    ),
+    items: [
+      _songMenuItem('next', Icons.playlist_play_rounded, '下一首播放'),
+      _songMenuItem('queue', Icons.queue_music_rounded, '加入播放队列'),
+      _songMenuItem(
+        'fav',
+        fav ? Icons.heart_broken_rounded : Icons.favorite_rounded,
+        fav ? '取消收藏' : '加入收藏',
+      ),
+      _songMenuItem('addpl', Icons.playlist_add_rounded, '添加到歌单…'),
+      if (playlistId != null)
+        _songMenuItem('rmpl', Icons.playlist_remove_rounded, '从该歌单移除'),
+      if (onRemove != null)
+        _songMenuItem('remove', Icons.delete_outline_rounded, removeLabel),
+    ],
+  );
+  if (selected == null || !context.mounted) return;
+  switch (selected) {
+    case 'next':
+      app.playNext(song);
+      break;
+    case 'queue':
+      app.addToQueue(song);
+      break;
+    case 'fav':
+      app.toggleFavorite(song);
+      break;
+    case 'addpl':
+      await showAddToPlaylistDialog(context, app, song);
+      break;
+    case 'rmpl':
+      if (playlistId != null) {
+        await app.removeSongFromLocalPlaylist(playlistId, song.key);
+      }
+      break;
+    case 'remove':
+      onRemove?.call();
+      break;
+  }
+}
+
+/// 添加歌曲到本机自建歌单（可新建歌单并立即加入）。
+Future<void> showAddToPlaylistDialog(
+  BuildContext context,
+  AppState app,
+  Song song,
+) async {
+  final controller = TextEditingController();
+  await showDialog<void>(
+    context: context,
+    builder: (ctx) {
+      return AlertDialog(
+        title: Text('添加《${song.title}》到歌单'),
+        content: SizedBox(
+          width: 340,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: controller,
+                      autofocus: true,
+                      decoration: const InputDecoration(
+                        hintText: '输入新歌单名称…',
+                        isDense: true,
+                      ),
+                      onSubmitted: (v) async {
+                        final name = v.trim();
+                        if (name.isEmpty) return;
+                        await app.createLocalPlaylist(name, songs: [song]);
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  GhostButton(
+                    label: '新建并添加',
+                    icon: Icons.add_rounded,
+                    onTap: () async {
+                      final name = controller.text.trim();
+                      if (name.isEmpty) {
+                        app.showToast('请输入歌单名称');
+                        return;
+                      }
+                      await app.createLocalPlaylist(name, songs: [song]);
+                      if (ctx.mounted) Navigator.of(ctx).pop();
+                    },
+                  ),
+                ],
+              ),
+              if (app.localPlaylists.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                const Text(
+                  '或选择已有歌单',
+                  style: TextStyle(fontSize: 12, color: AppColors.dim),
+                ),
+                const SizedBox(height: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 180),
+                  child: SingleChildScrollView(
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final pl in app.localPlaylists)
+                          ActionChip(
+                            backgroundColor: AppColors.card2,
+                            side: const BorderSide(color: AppColors.line),
+                            avatar: const Icon(
+                              Icons.queue_music_rounded,
+                              size: 15,
+                              color: AppColors.cyan,
+                            ),
+                            label: Text(
+                              '${pl.name}（${pl.songs.length}）',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            onPressed: () async {
+                              await app.addSongToLocalPlaylist(pl.id, song);
+                              if (ctx.mounted) Navigator.of(ctx).pop();
+                            },
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+        ],
+      );
+    },
+  );
+  controller.dispose();
 }
 
 /// Windows 顶栏 34×34 图标按钮。

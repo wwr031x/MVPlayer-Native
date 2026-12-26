@@ -9,11 +9,43 @@ import 'package:mvplayer/core/plugin_system.dart';
 
 void main() {
   group('声明式插件系统', () {
-    test('官方内置 5 个插件覆盖五大类型且 id 唯一', () {
-      expect(kBuiltinPlugins.length, 5);
+    test('官方内置 9 个插件对齐 Windows 插件集且 id 唯一', () {
+      expect(kBuiltinPlugins.length, 9);
       final ids = kBuiltinPlugins.map((e) => e.id).toSet();
       expect(ids.length, kBuiltinPlugins.length);
-      expect(kBuiltinPlugins.map((e) => e.type).toSet(), PluginType.values.toSet());
+      // Windows v1.0.7 的 9 个官方插件：MuseViz / Overlay / Stats / Theme / Tools + 4 个平台音源。
+      // lyric 类型不提供官方内置，仅用于第三方声明式插件。
+      expect(
+        kBuiltinPlugins.map((e) => e.type).toSet(),
+        <PluginType>{
+          PluginType.visualizer,
+          PluginType.platform,
+          PluginType.stats,
+          PluginType.tools,
+          PluginType.theme,
+          PluginType.overlay,
+        },
+      );
+      expect(kBuiltinPlugins.map((e) => e.type), isNot(contains(PluginType.lyric)));
+      expect(ids, containsAll(<String>[
+        'muse-viz',
+        'platform-ne',
+        'platform-qq',
+        'platform-kg',
+        'platform-qs',
+        'official-stats',
+        'official-tools',
+        'official-theme-amber',
+        'official-overlay',
+      ]));
+      final tools = kBuiltinPlugins.firstWhere((e) => e.id == 'official-tools');
+      expect(tools.actions.map((a) => a.id), containsAll(<String>[
+        'mute',
+        'copy-title',
+        'open-dir',
+        'vol-up',
+        'vol-down',
+      ]));
     });
 
     test('解析主题插件并截断超限字段', () {

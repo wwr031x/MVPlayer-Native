@@ -17,7 +17,21 @@ Future<AppState> _makeState() async {
   SharedPreferences.setMockInitialValues({});
   final state = AppState(audioEnabled: false);
   await state.init();
+  await state.completeOnboarding();
   return state;
+}
+
+/// Widget 测试里 init() 会做真实文件 I/O（日志/歌词缓存/数据目录），
+/// 必须放到 runAsync 的真实事件循环中，否则 FakeAsync 会一直等待。
+Future<AppState> _makeWidgetState(WidgetTester tester) async {
+  final state = await tester.runAsync(() async {
+    SharedPreferences.setMockInitialValues({});
+    final s = AppState(audioEnabled: false);
+    await s.init();
+    await s.completeOnboarding();
+    return s;
+  });
+  return state!;
 }
 
 void main() {
@@ -83,12 +97,14 @@ void main() {
       expect(back.alsoOn, [MusicSource.qq, MusicSource.kugou]);
     });
 
-    test('播放模式循环：顺序 → 单曲 → 随机 → 无限 → 顺序', () {
-      expect(PlayMode.sequence.nextMode, PlayMode.repeatOne);
+    test('播放模式循环：列表循环 → 单曲 → 随机 → 顺序 → 无限 → 列表循环（对齐 Windows 默认）', () {
+      expect(PlayMode.values.first, PlayMode.listLoop);
+      expect(PlayMode.listLoop.nextMode, PlayMode.repeatOne);
       expect(PlayMode.repeatOne.nextMode, PlayMode.shuffle);
-      expect(PlayMode.shuffle.nextMode, PlayMode.infinite);
-      expect(PlayMode.infinite.nextMode, PlayMode.sequence);
-      expect(PlayMode.values.map((e) => e.label).toList(), ['顺序播放', '单曲循环', '随机播放', '无限播放']);
+      expect(PlayMode.shuffle.nextMode, PlayMode.sequence);
+      expect(PlayMode.sequence.nextMode, PlayMode.infinite);
+      expect(PlayMode.infinite.nextMode, PlayMode.listLoop);
+      expect(PlayMode.values.map((e) => e.label).toList(), ['列表循环', '顺序播放', '单曲循环', '随机播放', '无限播放']);
     });
 
     test('演示音轨：设置为当前歌曲、写入最近播放、加载内置歌词', () async {
@@ -175,7 +191,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      final state = await _makeState();
+      final state = await _makeWidgetState(tester);
       addTearDown(state.dispose);
       await tester.pumpWidget(MvPlayerApp(state: state));
       await tester.pump(const Duration(milliseconds: 100));
@@ -259,7 +275,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      final state = await _makeState();
+      final state = await _makeWidgetState(tester);
       addTearDown(state.dispose);
       // 注入 7 首每日推荐，验证 Hero 卡 172 大封面 + 3×2 缩略图布局。
       state.dailySongs.addAll(List.generate(
@@ -298,7 +314,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byType(QueueSheet), findsOneWidget);
-      expect(find.text('1 首 · 顺序播放'), findsOneWidget);
+      expect(find.text('1 首 · 列表循环'), findsOneWidget);
       await tester.tap(find.byTooltip('关闭'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
@@ -339,9 +355,11 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      final state = await _makeState();
-      addTearDown(state.dispose);
-      await state.playSingle(DemoPlatform.demoSong);
+      final state = await _makeWidgetState(tester);
+      addTearDown(() async {
+        await tester.runAsync(() async => state.dispose());
+      });
+      await tester.runAsync(() => state.playSingle(DemoPlatform.demoSong));
       await tester.pumpWidget(
         AppScope(
           state: state,

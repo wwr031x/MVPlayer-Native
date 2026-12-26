@@ -16,18 +16,44 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'accounts.dart';
+import 'app_info.dart';
+import 'app_log.dart';
 import 'equalizer.dart';
 import 'auth.dart';
 import 'http_transport.dart';
+import 'local_metadata.dart';
 import 'lrc.dart';
+import 'lyric_store.dart';
 import 'models.dart';
+import 'platform_services.dart';
 import 'platforms.dart';
 import 'playback_service.dart';
 import 'plugin_system.dart';
+import 'update_service.dart';
 
 const Color kDefaultAccent = Color(0xFF00F5D4);
 
-class AppState extends ChangeNotifier {
+/// 歌词颜色预设（与 Win 端 10 色 + 自定义 Hex 对齐）。
+const List<Color> kLyricColorPresets = [
+  Color(0xFFFFFFFF),
+  Color(0xFFF5A623),
+  Color(0xFFFF6B6B),
+  Color(0xFF00F5D4),
+  Color(0xFF46E3FF),
+  Color(0xFFB388FF),
+  Color(0xFFFF7AD9),
+  Color(0xFFE9FF70),
+  Color(0xFF7CF29C),
+  Color(0xFFFF9F5A),
+];
+
+class _CachedTarget {
+  final PlaybackTarget target;
+  final DateTime expiresAt;
+  const _CachedTarget(this.target, this.expiresAt);
+}
+
+class AppState extends ChangeNotifier with WidgetsBindingObserver {
   AppState({
     bool audioEnabled = true,
     PlaybackBridge? playbackBridge,
@@ -52,7 +78,7 @@ class AppState extends ChangeNotifier {
   Song? current;
   List<Song> queue = [];
   int queueIndex = -1;
-  PlayMode playMode = PlayMode.sequence;
+  PlayMode playMode = PlayMode.listLoop;
   bool playing = false;
   bool loading = false;
   bool buffering = false;
@@ -117,12 +143,83 @@ class AppState extends ChangeNotifier {
   // 跨页面导航请求（HomeShell 监听，用于从播放页返回并切换页面）
   final ValueNotifier<int?> shellTabRequest = ValueNotifier<int?>(null);
 
-  // 音量
-  double volume = 1.0;
+  // 音量（Windows 默认 0.85，持久化并支持静音前音量恢复）
+  double volume = 0.85;
+  bool muted = false;
+  double _volumeBeforeMute = 0.85;
 
-  // 歌词缓存（内存 LRU + 本地持久化），并预取下一首
-  final Map<String, List<LyricLine>> _lyricCache = {};
-  static const int _lyricCacheLimit = 60;
+  // 歌词持久缓存（内存 LRU + 文件原子写 + 旧 prefs 迁移），前后多首后台预热
+  final LyricStore _lyricStore = LyricStore(capacity: 240);
+  final Map<String, Future<List<LyricLine>>> _lyricInflight = {};
+  final Map<String, DateTime> _lyricEmptyUntil = {};
+  final List<Song> _warmQueue = [];
+  final Set<String> _warmQueued = {};
+  bool _warming = false;
+  bool lyricsFailed = false;
+  static const int _warmAhead = 6;
+  static const int _warmBehind = 2;
+  static const int _warmMax = 96;
+  String _lastDesktopLyricSig = '';
+  Timer? _desktopLyricDebounce;
+
+  // 设置（Windows v1.0.7 对齐项，统一持久化在 mvp_prefs_v2）
+  bool resumeLast = true;
+  bool autoTheme = true;
+  bool desktopLyric = false;
+  double desktopLyricFont = 30;
+  bool globalMediaKeys = true;
+  int fpsCap = 0; // 0=默认 / 30 / 60
+  String bootStyle = '3d'; // 3d / ring / none
+  int sleepAction = 0; // 0=暂停播放 1=退出应用
+  String quality = 'auto'; // auto / standard / higher / lossless
+  double fontScale = 1.0; // 0.85 – 1.35
+  Color lyricColor = Colors.white;
+  String lyricColorHex = '#FFFFFFFF';
+  double lyricFontScale = 1.0; // 0.8 – 1.5
+  double lyricOffsetMs = 0; // 正数 = 歌词延后出现
+  String backgroundImagePath = '';
+  bool onboardingDone = false;
+
+  // 播放断点 / 音源预热 / 看门狗
+  Timer? _watchdogTimer;
+  Timer? _statsTimer;
+  Timer? _savePlaybackTimer;
+  Timer? _sleepTimer;
+  DateTime? sleepFireAt;
+  int sleepMinutes = 0;
+  Duration _lastWatchdogPos = Duration.zero;
+  int _stallTicks = 0;
+  bool _recovering = false;
+  DateTime _lastRecoveryAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _shouldBePlaying = false;
+  bool _prefetchingTarget = false;
+  final Map<String, _CachedTarget> _targetCache = {};
+
+  // 运行统计（本次运行）
+  int playedCount = 0;
+  int listenedSeconds = 0;
+  double memoryMb = 0;
+  SystemInfoData systemInfo = const SystemInfoData();
+  String dataDir = '';
+
+  // 音频输出设备
+  List<AudioDeviceInfo> audioDevices = const [];
+  String audioDeviceId = '';
+  StreamSubscription<PlatformEvent>? _platformSub;
+
+  // 我的歌单（四平台登录账号）+ 本机自建歌单
+  final List<Playlist> myPlaylists = [];
+  bool myPlaylistsLoading = false;
+  String playlistsError = '';
+  final Map<String, List<Song>> _playlistTracks = {};
+  final Map<String, DateTime> _playlistTracksAt = {};
+  final List<LocalPlaylist> localPlaylists = [];
+  bool importingLocalFolder = false;
+
+  // 检查更新
+  UpdateCheckResult? updateCheck;
+  bool checkingUpdate = false;
+  bool updateNoticeDismissed = false;
 
   final GlobalKey<ScaffoldMessengerState> messengerKey =
       GlobalKey<ScaffoldMessengerState>();
@@ -148,10 +245,17 @@ class AppState extends ChangeNotifier {
     } catch (_) {
       _prefs = null;
     }
+    await AppLog.init();
+    await _lyricStore.load(prefs: _prefs);
+    _dataDirInit();
     _loadPersisted();
     _loadLocalMusic();
-    _loadLyricCache();
+    _loadLocalPlaylists();
     _wirePlaybackBridge();
+    _wirePlatformServices();
+    try {
+      WidgetsBinding.instance.addObserver(this);
+    } catch (_) {}
     if (_audioEnabled) {
       try {
         final session = await AudioSession.instance;
@@ -160,21 +264,317 @@ class AppState extends ChangeNotifier {
         // 音频会话配置失败时使用系统默认，不影响播放。
       }
       // 提前初始化播放器并绑定流。
-      if (player == null) _playerInitFailed = true;
+      final p = player;
+      if (p == null) {
+        _playerInitFailed = true;
+      } else {
+        try {
+          await p.setVolume(volume);
+        } catch (_) {}
+      }
+      _startTimers();
     }
-    accentColor = pluginAccent ?? kDefaultAccent;
+    accentColor = _baseAccent();
     accentNotifier.value = accentColor;
+    _sanitizeVisualMode();
     _initialized = true;
     _syncPlaybackState();
+    _maybeUpdateDesktopLyric(force: true);
     notifyListeners();
-    if (_audioEnabled) unawaited(loadDailyRecommendations());
+    AppLog.info('启动 $kAppProduct $kAppVersionLabel（音频=${_audioEnabled ? '开' : '关'}，平台=${defaultTargetPlatform.name}）');
+    if (_audioEnabled) {
+      unawaited(loadDailyRecommendations());
+      unawaited(_refreshSystemInfo());
+      unawaited(refreshAudioDevices(silent: true));
+      unawaited(_restorePlaybackAfterInit());
+      unawaited(autoCheckForUpdate());
+    }
+  }
+
+  Future<void> _dataDirInit() async {
+    try {
+      dataDir = await appDataDirPath();
+    } catch (_) {
+      dataDir = '';
+    }
+  }
+
+  Color _baseAccent() {
+    final source = current?.source ?? MusicSource.netease;
+    return pluginAccent ??
+        (source == MusicSource.demo
+            ? kDefaultAccent
+            : Color.lerp(source.color, kDefaultAccent, 0.35)!);
+  }
+
+  void _sanitizeVisualMode() {
+    if (visualMode.requiresMuseViz && !museVizEnabled) {
+      visualMode = VisualMode.stage;
+      _prefs?.setString('mvp_visual_mode_v1', visualMode.name);
+    }
+  }
+
+  void _startTimers() {
+    _watchdogTimer?.cancel();
+    _statsTimer?.cancel();
+    _watchdogTimer = Timer.periodic(const Duration(seconds: 3), (_) => _watchdogTick());
+    _statsTimer = Timer.periodic(const Duration(seconds: 1), (_) => _statsTick());
+  }
+
+  Future<void> _restorePlaybackAfterInit() async {
+    final song = current;
+    if (!resumeLast || song == null) return;
+    final pos = position;
+    await _startSong(
+      song,
+      startAt: pos,
+      autoPlay: false,
+      recordRecent: false,
+      persist: false,
+      restoring: true,
+    );
+    if (_disposed || current?.key != song.key) return;
+    if (loadError == null) {
+      AppLog.info('断点恢复：${song.title} @ ${pos.inSeconds}s');
+      showToast('已恢复上次播放：《${song.title}》 @ ${_fmtClock(pos)}');
+    }
+  }
+
+  String _fmtClock(Duration d) {
+    final m = d.inMinutes;
+    final s = d.inSeconds % 60;
+    return '$m:${s.toString().padLeft(2, '0')}';
   }
 
   /// 统一状态变更出口：同步系统媒体通知 / 锁屏状态后再通知界面刷新。
   void _notify() {
     if (_disposed) return;
     _syncPlaybackState();
+    _maybeUpdateDesktopLyric();
     notifyListeners();
+  }
+
+  void _maybeUpdateDesktopLyric({bool force = false}) {
+    final song = current;
+    LyricLine? line;
+    if (lyrics.isNotEmpty && currentLyricIndex >= 0 && currentLyricIndex < lyrics.length) {
+      line = lyrics[currentLyricIndex];
+    }
+    final text = line?.text ?? song?.title ?? '';
+    final trans = showTranslation ? (line?.translation ?? '') : '';
+    final sig = '$desktopLyric|$text|$trans|${accentColor.value}|$desktopLyricFont|$showTranslation';
+    if (!force && sig == _lastDesktopLyricSig) return;
+    _lastDesktopLyricSig = sig;
+    _desktopLyricDebounce?.cancel();
+    _desktopLyricDebounce = Timer(const Duration(milliseconds: 40), () {
+      if (_disposed) return;
+      unawaited(PlatformServices.instance.setDesktopLyric(DesktopLyricState(
+        visible: desktopLyric,
+        text: text,
+        translation: trans,
+        accentArgb: accentColor.value,
+        fontPx: desktopLyricFont,
+      )));
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 平台事件（休眠唤醒 / 音频设备变化 / 全屏）
+  // ---------------------------------------------------------------------------
+
+  void _wirePlatformServices() {
+    final services = PlatformServices.instance;
+    services.attach();
+    _platformSub?.cancel();
+    _platformSub = services.events.listen(_onPlatformEvent);
+    if (services.isSupported) {
+      unawaited(services.setMediaKeysEnabled(globalMediaKeys));
+    }
+  }
+
+  void _onPlatformEvent(PlatformEvent ev) {
+    switch (ev.type) {
+      case 'sleep':
+        AppLog.info('系统即将休眠，保存播放断点');
+        unawaited(_persistPlaybackNow());
+        unawaited(_lyricStore.flush());
+        break;
+      case 'wake':
+        AppLog.info('系统唤醒');
+        unawaited(_recoverAfterInterruption('休眠唤醒'));
+        break;
+      case 'deviceChanged':
+        AppLog.info('音频输出设备变化');
+        unawaited(refreshAudioDevices(silent: true));
+        unawaited(_recoverAfterInterruption('音频设备切换'));
+        break;
+      case 'fullscreen':
+      case 'audioRoute':
+        if (!_disposed) _notify();
+        break;
+    }
+  }
+
+  Future<void> _recoverAfterInterruption(String reason) async {
+    if (!_audioEnabled || _disposed) return;
+    await Future<void>.delayed(const Duration(milliseconds: 320));
+    if (_disposed) return;
+    unawaited(_applyEqToNative());
+    try {
+      await _player?.setVolume(volume);
+    } catch (_) {}
+    if (_shouldBePlaying) {
+      await _ensurePlaying(reason: reason);
+    }
+  }
+
+  Future<void> _ensurePlaying({required String reason, bool allowRestart = true}) async {
+    if (_recovering || _disposed || !_audioEnabled) return;
+    final now = DateTime.now();
+    if (now.difference(_lastRecoveryAt) < const Duration(milliseconds: 700)) return;
+    _lastRecoveryAt = now;
+    final song = current;
+    final p = _player;
+    if (song == null || p == null) return;
+    _recovering = true;
+    try {
+      if (p.processingState == ProcessingState.completed) {
+        _handleCompleted();
+        return;
+      }
+      if (!p.playing) {
+        if (p.processingState == ProcessingState.ready) {
+          unawaited(p.play().catchError((Object e) {
+            AppLog.warn('播放恢复继续失败($reason)：$e');
+          }));
+          AppLog.info('播放恢复($reason)：继续播放');
+        } else if (allowRestart) {
+          final pos = position;
+          _targetCache.remove(song.key);
+          AppLog.info('播放恢复($reason)：重新载入音源 @ ${pos.inSeconds}s');
+          await _startSong(
+            song,
+            startAt: pos,
+            autoPlay: true,
+            recordRecent: false,
+          );
+        }
+      } else {
+        _shouldBePlaying = true;
+      }
+      try {
+        await _player?.setVolume(volume);
+      } catch (_) {}
+      await _applyEqToNative();
+    } catch (e) {
+      AppLog.warn('播放恢复失败($reason)：$e');
+    } finally {
+      _recovering = false;
+    }
+  }
+
+  void _watchdogTick() {
+    if (!_audioEnabled || !playing || loading || buffering) {
+      _stallTicks = 0;
+      return;
+    }
+    final p = _player;
+    if (p == null) return;
+    final pos = position;
+    if (p.processingState != ProcessingState.completed && pos == _lastWatchdogPos) {
+      _stallTicks++;
+      if (_stallTicks >= 2) {
+        _stallTicks = 0;
+        AppLog.warn('播放看门狗：进度停滞于 ${pos.inSeconds}s，尝试恢复');
+        unawaited(_ensurePlaying(reason: '进度停滞'));
+      }
+    } else {
+      _stallTicks = 0;
+    }
+    _lastWatchdogPos = pos;
+  }
+
+  void _statsTick() {
+    if (!_audioEnabled) return;
+    if (playing && !loading && !buffering && _player != null) {
+      listenedSeconds++;
+    }
+    if (sleepFireAt != null && !_disposed) {
+      notifyListeners();
+    }
+  }
+
+  String get sleepRemainingLabel {
+    final at = sleepFireAt;
+    if (at == null) return '';
+    var left = at.difference(DateTime.now()).inSeconds;
+    if (left < 0) left = 0;
+    final m = left ~/ 60;
+    final s = left % 60;
+    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  }
+
+  void setSleepTimer(int minutes, {int? action, Duration? debugDuration}) {
+    if (action != null) sleepAction = action.clamp(0, 1);
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    if (minutes <= 0) {
+      sleepMinutes = 0;
+      sleepFireAt = null;
+      _savePrefsV2();
+      _notify();
+      showToast('已关闭睡眠定时');
+      return;
+    }
+    sleepMinutes = minutes;
+    final duration = debugDuration ?? Duration(minutes: minutes);
+    sleepFireAt = DateTime.now().add(duration);
+    _sleepTimer = Timer(duration, () {
+      unawaited(_fireSleepTimer());
+    });
+    _savePrefsV2();
+    _notify();
+    showToast('睡眠定时：$minutes 分钟后${sleepAction == 1 ? '退出应用' : '暂停播放'}');
+  }
+
+  Future<void> _fireSleepTimer() async {
+    _sleepTimer = null;
+    sleepFireAt = null;
+    sleepMinutes = 0;
+    _savePrefsV2();
+    if (_disposed) return;
+    if (sleepAction == 1) {
+      AppLog.info('睡眠定时触发：退出应用');
+      await _persistPlaybackNow();
+      await PlatformServices.instance.quitApp();
+      return;
+    }
+    _shouldBePlaying = false;
+    await _servicePause();
+    try {
+      await _player?.pause();
+    } catch (_) {}
+    playing = false;
+    showToast('睡眠定时已到：已暂停播放');
+    _notify();
+    unawaited(_persistPlaybackNow());
+  }
+
+  @visibleForTesting
+  Future<void> triggerSleepTimerForTest() => _fireSleepTimer();
+
+  /// 测试用：手动触发与启动时相同的断点恢复流程。
+  @visibleForTesting
+  Future<void> restorePlaybackForTest() => _restorePlaybackAfterInit();
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      unawaited(_persistPlaybackNow());
+      unawaited(_lyricStore.flush());
+    }
   }
 
   void _wirePlaybackBridge() {
@@ -204,6 +604,7 @@ class AppState extends ChangeNotifier {
       if (p.processingState == ProcessingState.completed) {
         await p.seek(Duration.zero);
       }
+      _shouldBePlaying = true;
       unawaited(p.play().catchError((Object e) {
         if (current?.key == song.key) {
           _failWithMessage(_playToken, '播放失败：${_friendlyError(e)}',
@@ -214,6 +615,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _servicePause() async {
+    _shouldBePlaying = false;
     final p = player;
     if (p == null) return;
     try {
@@ -222,6 +624,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _serviceStop() async {
+    _shouldBePlaying = false;
     final p = player;
     if (p != null) {
       try {
@@ -290,6 +693,9 @@ class AppState extends ChangeNotifier {
     AudioServiceRepeatMode repeat = AudioServiceRepeatMode.none;
     AudioServiceShuffleMode shuffle = AudioServiceShuffleMode.none;
     switch (playMode) {
+      case PlayMode.listLoop:
+        repeat = AudioServiceRepeatMode.all;
+        break;
       case PlayMode.sequence:
         break;
       case PlayMode.repeatOne:
@@ -299,6 +705,7 @@ class AppState extends ChangeNotifier {
         shuffle = AudioServiceShuffleMode.all;
         break;
       case PlayMode.infinite:
+        repeat = AudioServiceRepeatMode.all;
         break;
     }
     handler.playbackState.add(PlaybackState(
@@ -362,17 +769,192 @@ class AppState extends ChangeNotifier {
       visualMode = VisualModeX.fromName(p.getString('mvp_visual_mode_v1'));
       showTranslation = p.getBool('mvp_show_translation_v1') ?? true;
       playMode = _playModeFromName(p.getString('mvp_play_mode_v1'));
+      final savedVolume = p.getDouble('mvp_volume_v1');
+      if (savedVolume != null) {
+        volume = savedVolume.clamp(0.0, 1.0).toDouble();
+      }
+      final savedBeforeMute = p.getDouble('mvp_volume_before_mute_v1');
+      if (savedBeforeMute != null && savedBeforeMute > 0.01) {
+        _volumeBeforeMute = savedBeforeMute.clamp(0.05, 1.0).toDouble();
+      }
+      final savedMuted = p.getBool('mvp_muted_v1') ?? false;
+      if (volume > 0.01) {
+        _volumeBeforeMute = volume;
+        muted = false;
+      } else {
+        muted = savedMuted;
+      }
       _loadAccounts();
     } catch (_) {
       // 本地数据损坏时忽略，使用默认值。
     }
+    _loadPrefsV2();
     _loadPlugins();
     _loadEq();
+    _loadPlaybackState();
+  }
+
+  static const List<String> _kBootStyles = ['3d', 'ring', 'none'];
+  static const List<String> _kQualities = ['auto', 'standard', 'higher', 'lossless'];
+
+  void _loadPrefsV2() {
+    final p = _prefs;
+    if (p == null) return;
+    try {
+      final raw = p.getString('mvp_prefs_v2');
+      if (raw == null || raw.isEmpty) return;
+      final m = jsonDecode(raw);
+      if (m is! Map) return;
+      bool b(String k, bool def) => m[k] is bool ? m[k] as bool : def;
+      String str(String k, String def) => m[k] is String ? (m[k] as String) : def;
+      double dbl(String k, double def) {
+        final v = m[k];
+        return v is num ? v.toDouble() : def;
+      }
+      int integer(String k, int def) {
+        final v = m[k];
+        return v is num ? v.toInt() : def;
+      }
+      resumeLast = b('resumeLast', resumeLast);
+      autoTheme = b('autoTheme', autoTheme);
+      desktopLyric = b('desktopLyric', desktopLyric);
+      desktopLyricFont = dbl('desktopLyricFont', desktopLyricFont).clamp(20, 48).toDouble();
+      globalMediaKeys = b('globalMediaKeys', globalMediaKeys);
+      final fps = integer('fpsCap', fpsCap);
+      fpsCap = (fps == 30 || fps == 60) ? fps : 0;
+      final bs = str('bootStyle', bootStyle);
+      bootStyle = _kBootStyles.contains(bs) ? bs : bootStyle;
+      sleepAction = integer('sleepAction', sleepAction) == 1 ? 1 : 0;
+      final q = str('quality', quality);
+      quality = _kQualities.contains(q) ? q : quality;
+      fontScale = dbl('fontScale', fontScale).clamp(0.85, 1.35).toDouble();
+      lyricFontScale = dbl('lyricFontScale', lyricFontScale).clamp(0.8, 1.5).toDouble();
+      lyricOffsetMs = dbl('lyricOffsetMs', lyricOffsetMs).clamp(-5000, 5000).toDouble();
+      final hex = str('lyricColorHex', lyricColorHex);
+      final parsed = parseHexColor(hex);
+      if (parsed != null) {
+        lyricColor = parsed;
+        lyricColorHex = normalizeHexColor(parsed);
+      }
+      backgroundImagePath = str('backgroundImagePath', backgroundImagePath);
+      onboardingDone = b('onboardingDone', onboardingDone);
+    } catch (_) {}
+    PlatformSession.quality = quality;
+  }
+
+  Future<void> _savePrefsV2() async {
+    final p = _prefs;
+    if (p == null) return;
+    try {
+      await p.setString(
+        'mvp_prefs_v2',
+        jsonEncode({
+          'resumeLast': resumeLast,
+          'autoTheme': autoTheme,
+          'desktopLyric': desktopLyric,
+          'desktopLyricFont': desktopLyricFont,
+          'globalMediaKeys': globalMediaKeys,
+          'fpsCap': fpsCap,
+          'bootStyle': bootStyle,
+          'sleepAction': sleepAction,
+          'quality': quality,
+          'fontScale': fontScale,
+          'lyricFontScale': lyricFontScale,
+          'lyricOffsetMs': lyricOffsetMs,
+          'lyricColorHex': lyricColorHex,
+          'backgroundImagePath': backgroundImagePath,
+          'onboardingDone': onboardingDone,
+        }),
+      );
+    } catch (_) {}
+  }
+
+  void _loadPlaybackState() {
+    // 关闭「启动时继续上次播放」时不恢复上次队列/断点，避免误触发续播。
+    if (!resumeLast) return;
+    final raw = _prefs?.getString('mvp_playback_state_v1');
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final m = jsonDecode(raw);
+      if (m is! Map) return;
+      final restored = <Song>[];
+      final qRaw = m['queue'];
+      if (qRaw is List) {
+        for (final item in qRaw.whereType<Map>()) {
+          try {
+            restored.add(Song.fromJson(item.map((k, v) => MapEntry('$k', v))));
+          } catch (_) {}
+        }
+      }
+      if (restored.isEmpty) return;
+      var idx = (m['index'] as num?)?.toInt() ?? 0;
+      if (idx < 0 || idx >= restored.length) idx = 0;
+      queue = restored;
+      queueIndex = idx;
+      current = queue[idx];
+      final savedMs = (m['posMs'] as num?)?.toInt() ?? 0;
+      var pos = Duration(milliseconds: savedMs < 0 ? 0 : savedMs);
+      if (current!.duration > Duration.zero && pos > current!.duration) {
+        pos = current!.duration;
+      }
+      duration = current!.duration;
+      positionNotifier.value = pos;
+      final cached = _lyricStore.get(current!.key);
+      if (cached != null) {
+        lyrics = cached;
+      } else {
+        lyrics = const [];
+      }
+      lyricsLoading = false;
+      currentLyricIndex = lyrics.isEmpty ? -1 : _indexFor(pos);
+      playing = false;
+    } catch (_) {
+      // 断点数据损坏时忽略。
+    }
+  }
+
+  Future<void> _persistPlaybackNow() async {
+    final p = _prefs;
+    if (p == null) return;
+    _savePlaybackTimer?.cancel();
+    _savePlaybackTimer = null;
+    try {
+      await p.setString(
+        'mvp_playback_state_v1',
+        jsonEncode({
+          'queue': queue.map((s) => s.toJson()).toList(),
+          'index': queueIndex,
+          'posMs': position.inMilliseconds,
+          'savedAt': DateTime.now().millisecondsSinceEpoch,
+        }),
+      );
+    } catch (_) {}
+  }
+
+  void _scheduleSavePlayback() {
+    if (_disposed) return;
+    _savePlaybackTimer?.cancel();
+    _savePlaybackTimer = Timer(const Duration(milliseconds: 800), () {
+      _savePlaybackTimer = null;
+      unawaited(_persistPlaybackNow());
+    });
+  }
+
+  void _onQueueChanged({bool songChanged = false}) {
+    _scheduleSavePlayback();
+    _scheduleLyricWarm();
+    if (songChanged) unawaited(_prefetchNextTarget());
   }
 
   // ---------------------------------------------------------------------------
   // 均衡器 EQ
   // ---------------------------------------------------------------------------
+
+  String get eqPresetLabel {
+    final preset = eqPresetByKey(eqPreset);
+    if (preset != null) return preset.label;
+    return eqPreset == 'custom' ? '自定义' : eqPreset;
+  }
 
   void _loadEq() {
     final raw = _prefs?.getString('mvp_eq_v1');
@@ -502,6 +1084,9 @@ class AppState extends ChangeNotifier {
             if (acc.loggedIn && AuthProviderRegistry.supports(acc.source)) {
               accounts[acc.source] = acc;
               PlatformCookies.set(acc.source, acc.cookie);
+              if (acc.uid.trim().isNotEmpty) {
+                PlatformSession.setUid(acc.source, acc.uid);
+              }
             }
           }
         }
@@ -532,13 +1117,21 @@ class AppState extends ChangeNotifier {
   Future<void> saveAccount(PlatformAccount account) async {
     accounts[account.source] = account;
     PlatformCookies.set(account.source, account.cookie);
+    PlatformSession.setUid(account.source, account.uid);
     await _saveAccounts();
+    if (isSourceEnabled(account.source)) {
+      unawaited(refreshMyPlaylists());
+    }
     _notify();
   }
 
   Future<void> logoutAccount(MusicSource source) async {
     accounts.remove(source);
     PlatformCookies.set(source, null);
+    PlatformSession.setUid(source, null);
+    myPlaylists.removeWhere((p) => p.source == source);
+    _playlistTracks.removeWhere((k, _) => k.startsWith('${source.name}:'));
+    _playlistTracksAt.removeWhere((k, _) => k.startsWith('${source.name}:'));
     await _saveAccounts();
     _notify();
     showToast('已退出${source.label}，本机保存的 Cookie 已清除');
@@ -561,15 +1154,59 @@ class AppState extends ChangeNotifier {
 
   double get lyricGlow => _activePlugin(PluginType.lyric)?.def.lyricGlow ?? 1.0;
 
-  double get visualIntensity =>
-      _activePlugin(PluginType.visualizer)?.def.visualIntensity ?? 1.0;
+  /// 当前生效的可视化强度（MuseViz 官方插件默认 1.25）。
+  double get visualIntensity {
+    for (final p in plugins) {
+      if (p.enabled && (p.def.id == 'muse-viz' || p.def.type == PluginType.visualizer)) {
+        return p.def.visualIntensity ?? 1.0;
+      }
+    }
+    return 1.0;
+  }
 
   List<Color>? get visualPalette {
     final palette = _activePlugin(PluginType.visualizer)?.def.palette;
     return (palette == null || palette.isEmpty) ? null : palette;
   }
 
+  /// MuseViz 官方插件（3D 舞台之外的 Mineradio 封面 / 群唱舞台 / 莫比乌斯环）。
+  bool get museVizEnabled => isPluginEnabled('muse-viz');
+
+  /// 官方叠加插件：时钟 + 节拍点。
+  bool get overlayPluginEnabled => isPluginEnabled('official-overlay');
+
   bool get statsPluginEnabled => _activePlugin(PluginType.stats) != null;
+
+  /// 可视化菜单可用模式：3D 舞台始终可用，其余模式由 muse-viz 插件提供。
+  List<VisualMode> get availableVisualModes {
+    final muse = _enabledPluginDef('muse-viz');
+    if (muse == null || muse.visualModes.isEmpty) return const [VisualMode.stage];
+    final out = <VisualMode>[VisualMode.stage];
+    for (final m in muse.visualModes) {
+      if (!out.contains(m)) out.add(m);
+    }
+    return out;
+  }
+
+  bool isPluginEnabled(String id) => plugins.any((p) => p.def.id == id && p.enabled);
+
+  MvPluginDef? _enabledPluginDef(String id) {
+    for (final p in plugins) {
+      if (p.enabled && p.def.id == id) return p.def;
+    }
+    return null;
+  }
+
+  /// 按平台音源插件（platform-ne/qq/kg/qs）过滤搜索、歌单与取流。
+  bool isSourceEnabled(MusicSource source) {
+    if (source == MusicSource.demo || source == MusicSource.local) return true;
+    for (final p in plugins) {
+      if (p.def.type == PluginType.platform && p.def.source == source) {
+        return p.enabled;
+      }
+    }
+    return true;
+  }
 
   List<PluginActionDef> get toolActions {
     final out = <PluginActionDef>[];
@@ -585,7 +1222,15 @@ class AppState extends ChangeNotifier {
 
   int get enabledPluginCount => plugins.where((p) => p.enabled).length;
 
-  int get cachedLyricCount => _lyricCache.length;
+  int get cachedLyricCount => _lyricStore.length;
+
+  static const Set<String> _kLegacyBuiltinIds = {
+    'official.theme.aurora',
+    'official.visual.museviz',
+    'official.lyric.overlay',
+    'official.stats.panel',
+    'official.tools.quick',
+  };
 
   void _loadPlugins() {
     // 先放入官方内置插件（默认启用），再合并本机保存的启用状态与外部插件。
@@ -607,6 +1252,7 @@ class AppState extends ChangeNotifier {
       } catch (_) {}
     }
     plugins.clear();
+    final builtinIds = kBuiltinPlugins.map((d) => d.id).toSet();
     for (final def in kBuiltinPlugins) {
       final saved = persisted.remove(def.id);
       plugins.add(InstalledPlugin(
@@ -616,10 +1262,18 @@ class AppState extends ChangeNotifier {
       ));
     }
     for (final p in persisted.values) {
-      if (p.def.id.startsWith('official.')) continue;
-      plugins.add(InstalledPlugin(def: p.def, builtin: false, enabled: p.enabled));
+      if (p.def.id.startsWith('official.') ||
+          builtinIds.contains(p.def.id) ||
+          _kLegacyBuiltinIds.contains(p.def.id)) {
+        continue;
+      }
+      try {
+        plugins.add(InstalledPlugin(def: p.def, builtin: false, enabled: p.enabled));
+      } catch (_) {}
     }
   }
+
+  String get pluginDir => dataDir.isEmpty ? '' : p.join(dataDir, 'plugins');
 
   Future<void> _savePlugins() async {
     try {
@@ -628,14 +1282,42 @@ class AppState extends ChangeNotifier {
         jsonEncode(plugins.map((p) => p.toJson()).toList()),
       );
     } catch (_) {}
+    unawaited(_exportInstalledPlugins());
+  }
+
+  /// 导出已安装插件清单到数据目录 plugins/installed_plugins.json（不含任何 Cookie）。
+  Future<String> _exportInstalledPlugins() async {
+    if (pluginDir.isEmpty) return '';
+    try {
+      final dir = Directory(pluginDir);
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final file = File(p.join(dir.path, 'installed_plugins.json'));
+      await file.writeAsString(jsonEncode({
+        'version': kAppVersion,
+        'plugins': plugins
+            .map((pl) => {
+                  'id': pl.def.id,
+                  'name': pl.def.name,
+                  'type': pl.def.type.name,
+                  'builtin': pl.builtin,
+                  'enabled': pl.enabled,
+                  'source': pl.def.source?.name,
+                })
+            .toList(),
+      }));
+      return file.path;
+    } catch (_) {
+      return '';
+    }
   }
 
   Future<void> _refreshAccentForPlugins() async {
+    _sanitizeVisualMode();
     final song = current;
     if (song != null) {
       await _loadAccentAsync(_playToken, song.coverUrl);
     } else {
-      accentColor = pluginAccent ?? kDefaultAccent;
+      accentColor = _baseAccent();
       accentNotifier.value = accentColor;
       _notify();
     }
@@ -644,10 +1326,16 @@ class AppState extends ChangeNotifier {
   Future<void> setPluginEnabled(String id, bool enabled) async {
     final idx = plugins.indexWhere((p) => p.def.id == id);
     if (idx < 0) return;
-    plugins[idx] = plugins[idx].copyWith(enabled: enabled);
-    await _savePlugins();
-    await _refreshAccentForPlugins();
-    showToast('${enabled ? '已启用' : '已停用'}插件「${plugins[idx].def.name}」');
+    try {
+      plugins[idx] = plugins[idx].copyWith(enabled: enabled);
+      await _savePlugins();
+      await _refreshAccentForPlugins();
+      if (!_disposed) _notify();
+      showToast('${enabled ? '已启用' : '已停用'}插件「${plugins[idx].def.name}」');
+    } catch (e) {
+      AppLog.warn('插件启停异常($id)：$e');
+      showToast('插件操作失败：${_friendlyError(e)}');
+    }
   }
 
   Future<void> removePlugin(String id) async {
@@ -716,17 +1404,46 @@ class AppState extends ChangeNotifier {
   }
 
   Future<String> runPluginAction(String id) async {
+    String msg;
     switch (id) {
+      case 'mute':
+        msg = toggleMute();
+        return msg;
+      case 'copy-title':
+        final song = current;
+        if (song == null) {
+          msg = '当前没有正在播放的歌曲';
+        } else {
+          final text = '${song.title} - ${song.artist}';
+          try {
+            await Clipboard.setData(ClipboardData(text: text));
+          } catch (_) {}
+          msg = '已复制歌曲信息：$text';
+        }
+        showToast(msg);
+        return msg;
+      case 'open-dir':
+        final ok = await openPluginDir();
+        return ok ? '已打开插件数据目录' : '已导出插件清单installed_plugins.json';
+      case 'vol-up':
+        final next = ((volume > 0.001 ? volume : _volumeBeforeMute) + 0.05).clamp(0.0, 1.0);
+        await setVolume(next);
+        msg = '音量 ${(next * 100).round()}%';
+        showToast(msg);
+        return msg;
+      case 'vol-down':
+        final base = volume > 0.001 ? volume : _volumeBeforeMute;
+        final next = (base - 0.05).clamp(0.0, 1.0);
+        await setVolume(next);
+        msg = '音量 ${(next * 100).round()}%';
+        showToast(msg);
+        return msg;
       case 'clear_lyric_cache':
-        _lyricCache.clear();
-        try {
-          await _prefs?.remove('mvp_lyric_cache_v1');
-        } catch (_) {}
-        showToast('已清理全部歌词缓存');
+        await clearLyricCache();
         return '已清理全部歌词缓存';
       case 'toggle_translation':
         setShowTranslation(!showTranslation);
-        final msg = showTranslation ? '已开启歌词译文' : '已关闭歌词译文';
+        msg = showTranslation ? '已开启歌词译文' : '已关闭歌词译文';
         showToast(msg);
         return msg;
       case 'cycle_play_mode':
@@ -742,6 +1459,27 @@ class AppState extends ChangeNotifier {
     return '未知命令';
   }
 
+  /// 打开插件数据目录（导出已安装插件清单后由系统文件管理器打开）。
+  Future<bool> openPluginDir() async {
+    if (pluginDir.isEmpty) {
+      showToast('当前平台无法定位应用数据目录');
+      return false;
+    }
+    try {
+      final dir = Directory(pluginDir);
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final exported = await _exportInstalledPlugins();
+      final ok = await PlatformServices.instance.openPath(dir.path);
+      if (!ok && exported.isNotEmpty) {
+        showToast('插件清单已导出：$exported');
+      }
+      return ok;
+    } catch (e) {
+      showToast('打开插件目录失败：${_friendlyError(e)}');
+      return false;
+    }
+  }
+
   List<Song> _decodeSongs(String raw) {
     final decoded = jsonDecode(raw);
     if (decoded is! List) return const [];
@@ -751,12 +1489,7 @@ class AppState extends ChangeNotifier {
         .toList();
   }
 
-  PlayMode _playModeFromName(String? raw) {
-    for (final m in PlayMode.values) {
-      if (m.name == raw) return m;
-    }
-    return PlayMode.sequence;
-  }
+  PlayMode _playModeFromName(String? raw) => PlayModeX.fromName(raw);
 
   Future<void> _saveFavorites() async {
     try {
@@ -809,9 +1542,42 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
+  static bool isAudioPath(String path) =>
+      LocalPlatform.allowedExtensions.contains(p.extension(path).toLowerCase());
+
+  /// 读取标签 + 文件名回退，构造本地歌曲条目。
+  Song buildLocalSong(String path, {String fallbackAlbum = '本地音乐'}) {
+    var title = '';
+    var artist = '';
+    var album = fallbackAlbum;
+    try {
+      final tags = readLocalAudioTags(path);
+      if (tags != null) {
+        title = tags.title ?? '';
+        artist = tags.artist ?? '';
+        final tagAlbum = tags.album ?? '';
+        if (tagAlbum.trim().isNotEmpty) album = tagAlbum.trim();
+      }
+    } catch (_) {}
+    if (title.trim().isEmpty || artist.trim().isEmpty) {
+      final meta = parseLocalFileName(path);
+      if (title.trim().isEmpty) title = meta.title;
+      if (artist.trim().isEmpty) artist = meta.artist;
+    }
+    return Song(
+      id: path,
+      source: MusicSource.local,
+      title: title.trim().isEmpty ? '未知歌曲' : title.trim(),
+      artist: artist.trim().isEmpty ? '未知歌手' : artist.trim(),
+      album: album,
+      localPath: path,
+      playable: true,
+    );
+  }
+
   /// 打开系统文件选择器导入本地音频，复制到应用文档目录并写入本地资料库。
   Future<int> importLocalAudio() async {
-    if (importingLocal) return 0;
+    if (importingLocal || importingLocalFolder) return 0;
     importingLocal = true;
     _notify();
     try {
@@ -823,58 +1589,12 @@ class AppState extends ChangeNotifier {
         withData: false,
       );
       if (result == null || result.files.isEmpty) return 0;
-      final docs = await getApplicationDocumentsDirectory();
-      final dir = Directory(p.join(docs.path, 'local_music'));
-      if (!await dir.exists()) await dir.create(recursive: true);
-      var added = 0;
-      for (final picked in result.files) {
-        final srcPath = picked.path;
-        if (srcPath == null || srcPath.isEmpty) continue;
-        final src = File(srcPath);
-        if (!await src.exists()) continue;
-        final ext = p.extension(srcPath).toLowerCase();
-        if (!LocalPlatform.allowedExtensions.contains(ext)) continue;
-        final baseName = p.basename(srcPath);
-        var destPath = p.join(dir.path, baseName);
-        final dest = File(destPath);
-        if (await dest.exists()) {
-          final sameSize = await dest.length() == await src.length();
-          if (!sameSize) {
-            final stem = p.basenameWithoutExtension(baseName);
-            var i = 1;
-            do {
-              destPath = p.join(dir.path, '$stem ($i)$ext');
-              i++;
-            } while (await File(destPath).exists());
-          }
-        }
-        final target = File(destPath);
-        if (!await target.exists()) {
-          await src.copy(destPath);
-        }
-        if (localSongs.any((s) => s.localPath == destPath)) continue;
-        final meta = parseLocalFileName(destPath);
-        localSongs.insert(
-          0,
-          Song(
-            id: destPath,
-            source: MusicSource.local,
-            title: meta.title,
-            artist: meta.artist,
-            album: '本地音乐',
-            localPath: destPath,
-            playable: true,
-          ),
-        );
-        added++;
-      }
-      if (added > 0) {
-        await _saveLocalMusic();
-        showToast('已导入 $added 首本地歌曲');
-      } else {
-        showToast('没有新增本地歌曲');
-      }
-      return added;
+      final paths = result.files
+          .map((f) => f.path)
+          .whereType<String>()
+          .where((x) => x.isNotEmpty)
+          .toList();
+      return await _importLocalPaths(paths);
     } catch (e) {
       showToast('导入本地音乐失败：${_friendlyError(e)}');
       return 0;
@@ -882,6 +1602,173 @@ class AppState extends ChangeNotifier {
       importingLocal = false;
       _notify();
     }
+  }
+
+  /// 选择整个音乐文件夹：递归扫描音频文件，保留子目录结构复制到应用目录并合并标签元数据。
+  Future<int> importLocalFolder() async {
+    if (importingLocal || importingLocalFolder) return 0;
+    String? dirPath;
+    try {
+      dirPath = await FilePicker.platform.getDirectoryPath(dialogTitle: '选择音乐文件夹');
+    } catch (e) {
+      showToast('无法打开文件夹选择器：${_friendlyError(e)}');
+      return 0;
+    }
+    if (dirPath == null || dirPath.isEmpty) return 0;
+    importingLocalFolder = true;
+    _notify();
+    try {
+      final paths = <String>[];
+      await for (final entity
+          in Directory(dirPath).list(recursive: true, followLinks: false)) {
+        if (entity is File && isAudioPath(entity.path)) {
+          paths.add(entity.path);
+        }
+      }
+      paths.sort();
+      if (paths.isEmpty) {
+        showToast('该文件夹内没有找到支持的音频文件');
+        return 0;
+      }
+      return await _importLocalPaths(paths, baseDir: dirPath);
+    } catch (e) {
+      showToast('扫描本地文件夹失败：${_friendlyError(e)}');
+      return 0;
+    } finally {
+      importingLocalFolder = false;
+      _notify();
+    }
+  }
+
+  String _sanitizeRelPath(String rel) {
+    final parts = rel
+        .split(RegExp(r'[\\/]+'))
+        .where((seg) => seg.isNotEmpty && seg != '.' && seg != '..')
+        .toList();
+    return parts.isEmpty ? 'audio' : p.joinAll(parts);
+  }
+
+  Future<int> _importLocalPaths(List<String> paths, {String? baseDir}) async {
+    final docs = await getApplicationDocumentsDirectory();
+    final dir = Directory(p.join(docs.path, 'local_music'));
+    if (!await dir.exists()) await dir.create(recursive: true);
+    final existing = localSongs
+        .map((s) => s.localPath)
+        .whereType<String>()
+        .toSet();
+    var added = 0;
+    var duplicates = 0;
+    var damaged = 0;
+    for (final srcPath in paths) {
+      final src = File(srcPath);
+      if (!isAudioPath(srcPath)) continue;
+      try {
+        if (!await src.exists()) {
+          damaged++;
+          continue;
+        }
+        final len = await src.length();
+        if (len < 128) {
+          damaged++;
+          continue;
+        }
+        final rel = baseDir != null
+            ? _sanitizeRelPath(p.relative(srcPath, from: baseDir))
+            : p.basename(srcPath);
+        final ext = p.extension(rel);
+        final stem = p.withoutExtension(rel);
+        var destPath = p.join(dir.path, rel);
+        if (existing.contains(destPath)) {
+          duplicates++;
+          continue;
+        }
+        if (await File(destPath).exists()) {
+          final sameSize = await File(destPath).length() == len;
+          if (!sameSize) {
+            var i = 1;
+            do {
+              destPath = p.join(dir.path, '$stem ($i)$ext');
+              i++;
+            } while (await File(destPath).exists() || existing.contains(destPath));
+          }
+        }
+        if (existing.contains(destPath)) {
+          duplicates++;
+          continue;
+        }
+        final target = File(destPath);
+        if (!await target.exists()) {
+          await target.parent.create(recursive: true);
+          await src.copy(destPath);
+        }
+        final song = buildLocalSong(
+          destPath,
+          fallbackAlbum: baseDir != null ? '本地文件夹' : '本地音乐',
+        );
+        localSongs.insert(0, song);
+        existing.add(destPath);
+        added++;
+      } catch (_) {
+        damaged++;
+      }
+    }
+    localSongs.sort((a, b) => a.title.compareTo(b.title));
+    if (added > 0) {
+      await _saveLocalMusic();
+      final extra = [
+        if (duplicates > 0) '跳过重复 $duplicates 首',
+        if (damaged > 0) '跳过损坏文件 $damaged 个',
+      ];
+      showToast('已导入 $added 首本地歌曲${extra.isEmpty ? '' : '（${extra.join('，')}）'}');
+      AppLog.info('导入本地音乐：新增 $added，重复 $duplicates，损坏 $damaged');
+    } else if (duplicates > 0 || damaged > 0) {
+      final extra = [
+        if (duplicates > 0) '重复 $duplicates 首',
+        if (damaged > 0) '损坏 $damaged 个',
+      ];
+      showToast('没有新增本地歌曲（${extra.join('，')}）');
+    } else {
+      showToast('没有新增本地歌曲');
+    }
+    return added;
+  }
+
+  /// 清空本地音乐列表（保留应用目录中的音频文件，可再次导入）。
+  Future<void> clearLocalSongs() async {
+    final keys = localSongs.map((s) => s.key).toSet();
+    if (keys.isEmpty) {
+      showToast('本地音乐列表已是空的');
+      return;
+    }
+    localSongs.clear();
+    if (current != null && keys.contains(current!.key) && current!.source == MusicSource.local) {
+      final p = player;
+      if (p != null) {
+        try {
+          await p.stop();
+        } catch (_) {}
+      }
+      current = null;
+      playing = false;
+      loading = false;
+      buffering = false;
+      duration = Duration.zero;
+      positionNotifier.value = Duration.zero;
+      lyrics = const [];
+      lyricsLoading = false;
+      currentLyricIndex = -1;
+    }
+    queue.removeWhere((s) => keys.contains(s.key) && s.key != current?.key);
+    if (queue.isEmpty) {
+      queueIndex = current == null ? -1 : 0;
+    } else {
+      final idx = current == null ? -1 : queue.indexWhere((s) => s.key == current!.key);
+      queueIndex = idx;
+    }
+    await _saveLocalMusic();
+    unawaited(_persistPlaybackNow());
+    showToast('已清空本地音乐列表（音频文件仍保留在磁盘）');
+    _notify();
   }
 
   Future<void> removeLocalSong(Song song) async {
@@ -904,7 +1791,6 @@ class AppState extends ChangeNotifier {
       currentLyricIndex = -1;
       queue.removeWhere((s) => s.key == song.key);
       queueIndex = -1;
-      _notify();
     } else if (queue.isNotEmpty) {
       final removedIndex = queue.indexWhere((s) => s.key == song.key);
       if (removedIndex >= 0) {
@@ -918,7 +1804,11 @@ class AppState extends ChangeNotifier {
       }
     }
     localSongs.removeWhere((s) => s.key == song.key);
+    for (final pl in localPlaylists) {
+      pl.songs.removeWhere((s) => s.key == song.key);
+    }
     await _saveLocalMusic();
+    await _saveLocalPlaylists();
     if (favorites.any((s) => s.key == song.key)) {
       favorites.removeWhere((s) => s.key == song.key);
       await _saveFavorites();
@@ -930,60 +1820,244 @@ class AppState extends ChangeNotifier {
     final path = song.localPath;
     if (path != null && path.isNotEmpty) {
       try {
-        final file = File(path);
-        if (await file.exists()) await file.delete();
+        String? root;
+        try {
+          final docs = await getApplicationDocumentsDirectory();
+          root = p.join(docs.path, 'local_music');
+        } catch (_) {
+          root = null;
+        }
+        if (root == null || p.isWithin(root, path)) {
+          final file = File(path);
+          if (await file.exists()) await file.delete();
+        }
       } catch (_) {}
     }
+    unawaited(_persistPlaybackNow());
     showToast('已移出本地音乐：《${song.title}》');
     _notify();
   }
 
-  void _loadLyricCache() {
-    final raw = _prefs?.getString('mvp_lyric_cache_v1');
-    if (raw == null || raw.isEmpty) return;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return;
-      decoded.forEach((key, value) {
-        if (key is! String || value is! List) return;
-        final lines = <LyricLine>[];
-        for (final item in value) {
-          if (item is List && item.length >= 2) {
-            lines.add(LyricLine(
-              time: Duration(milliseconds: (item[0] as num?)?.toInt() ?? 0),
-              text: '${item[1] ?? ''}',
-              translation:
-                  item.length >= 3 && item[2] != null ? '${item[2]}' : null,
-            ));
-          }
+  // ---------------------------------------------------------------------------
+  // 本机自建歌单
+  // ---------------------------------------------------------------------------
+
+  void _loadLocalPlaylists() {
+    final raw = _prefs?.getString('mvp_local_playlists_v1');
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          localPlaylists
+            ..clear()
+            ..addAll(decoded.whereType<Map>().map((e) {
+              try {
+                return LocalPlaylist.fromJson(e.map((k, v) => MapEntry('$k', v)));
+              } catch (_) {
+                return LocalPlaylist(id: '', name: '');
+              }
+            }).where((pl) => pl.id.isNotEmpty));
         }
-        if (lines.isNotEmpty) _lyricCache[key] = lines;
-      });
-    } catch (_) {
-      // 歌词缓存损坏时直接丢弃。
+      } catch (_) {
+        localPlaylists.clear();
+      }
     }
   }
 
-  Future<void> _saveLyricCache() async {
+  Future<void> _saveLocalPlaylists() async {
     try {
-      while (_lyricCache.length > _lyricCacheLimit) {
-        _lyricCache.remove(_lyricCache.keys.first);
-      }
-      final raw = <String, dynamic>{};
-      _lyricCache.forEach((key, lines) {
-        raw[key] = lines
-            .map((l) => [l.time.inMilliseconds, l.text, l.translation])
-            .toList();
-      });
-      await _prefs?.setString('mvp_lyric_cache_v1', jsonEncode(raw));
+      await _prefs?.setString(
+        'mvp_local_playlists_v1',
+        jsonEncode(localPlaylists.map((e) => e.toJson()).toList()),
+      );
     } catch (_) {}
   }
 
-  void _cacheLyrics(String key, List<LyricLine> lines) {
-    if (lines.isEmpty) return;
-    _lyricCache.remove(key);
-    _lyricCache[key] = lines;
-    unawaited(_saveLyricCache());
+  LocalPlaylist? localPlaylistById(String id) {
+    for (final pl in localPlaylists) {
+      if (pl.id == id) return pl;
+    }
+    return null;
+  }
+
+  Future<LocalPlaylist?> createLocalPlaylist(String rawName, {List<Song> songs = const []}) async {
+    final name = rawName.trim();
+    if (name.isEmpty) {
+      showToast('请输入歌单名称');
+      return null;
+    }
+    final pl = LocalPlaylist(
+      id: 'lp_${DateTime.now().microsecondsSinceEpoch}',
+      name: name,
+      songs: List<Song>.of(songs),
+    );
+    localPlaylists.insert(0, pl);
+    await _saveLocalPlaylists();
+    _notify();
+    showToast('已新建歌单「$name」');
+    return pl;
+  }
+
+  Future<void> renameLocalPlaylist(String id, String rawName) async {
+    final pl = localPlaylistById(id);
+    final name = rawName.trim();
+    if (pl == null || name.isEmpty) return;
+    pl.name = name;
+    await _saveLocalPlaylists();
+    _notify();
+    showToast('歌单已重命名为「$name」');
+  }
+
+  Future<void> deleteLocalPlaylist(String id) async {
+    final idx = localPlaylists.indexWhere((pl) => pl.id == id);
+    if (idx < 0) return;
+    final name = localPlaylists[idx].name;
+    localPlaylists.removeAt(idx);
+    await _saveLocalPlaylists();
+    _notify();
+    showToast('已删除歌单「$name」');
+  }
+
+  Future<bool> addSongToLocalPlaylist(String id, Song song) async {
+    final pl = localPlaylistById(id);
+    if (pl == null) return false;
+    if (pl.songs.any((s) => s.key == song.key)) {
+      showToast('《${song.title}》已在歌单「${pl.name}」中');
+      return false;
+    }
+    pl.songs.add(song);
+    await _saveLocalPlaylists();
+    _notify();
+    showToast('已添加到歌单「${pl.name}」：《${song.title}》');
+    return true;
+  }
+
+  Future<void> removeSongFromLocalPlaylist(String id, String songKey) async {
+    final pl = localPlaylistById(id);
+    if (pl == null) return;
+    pl.songs.removeWhere((s) => s.key == songKey);
+    await _saveLocalPlaylists();
+    _notify();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 本地资料库分组（专辑 / 歌手）
+  // ---------------------------------------------------------------------------
+
+  List<Song> get librarySongs {
+    final seen = <String>{};
+    final out = <Song>[];
+    for (final list in [favorites, recent, localSongs]) {
+      for (final s in list) {
+        if (seen.add(s.key)) out.add(s);
+      }
+    }
+    return out;
+  }
+
+  Map<String, List<Song>> get libraryAlbums {
+    final map = <String, List<Song>>{};
+    for (final s in librarySongs) {
+      final album = s.album.trim();
+      if (album.isEmpty) continue;
+      map.putIfAbsent(album, () => []).add(s);
+    }
+    final keys = map.keys.toList()..sort();
+    return {for (final k in keys) k: map[k]!};
+  }
+
+  Map<String, List<Song>> get libraryArtists {
+    final map = <String, List<Song>>{};
+    for (final s in librarySongs) {
+      final names = s.artist
+          .split(RegExp(r'[/、,&]'))
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toSet();
+      if (names.isEmpty) {
+        map.putIfAbsent('未知歌手', () => []).add(s);
+      } else {
+        for (final n in names) {
+          map.putIfAbsent(n, () => []).add(s);
+        }
+      }
+    }
+    final keys = map.keys.toList()..sort();
+    return {for (final k in keys) k: map[k]!};
+  }
+
+  // ---------------------------------------------------------------------------
+  // 我的歌单（四平台登录账号）
+  // ---------------------------------------------------------------------------
+
+  Future<void> refreshMyPlaylists({bool silent = false}) async {
+    if (myPlaylistsLoading) return;
+    myPlaylistsLoading = true;
+    playlistsError = '';
+    _notify();
+    final out = <Playlist>[];
+    final errors = <String>[];
+    final sources = kSearchSources.where(isSourceEnabled).toList();
+    for (final src in sources) {
+      if (!isLoggedIn(src)) continue;
+      try {
+        out.addAll(await PlatformRegistry.of(src).fetchMyPlaylists());
+      } catch (e) {
+        errors.add('${src.shortLabel}：${_friendlyError(e)}');
+      }
+    }
+    out.sort((a, b) {
+      final ia = kSearchSources.indexOf(a.source);
+      final ib = kSearchSources.indexOf(b.source);
+      return ia.compareTo(ib);
+    });
+    myPlaylists
+      ..clear()
+      ..addAll(out);
+    myPlaylistsLoading = false;
+    playlistsError = errors.join('；');
+    if (!_disposed) _notify();
+    if (errors.isNotEmpty && !silent) {
+      showToast('部分歌单获取失败：$playlistsError');
+    }
+  }
+
+  Future<List<Song>> fetchPlaylistTracks(Playlist playlist, {bool force = false}) async {
+    if (!isSourceEnabled(playlist.source)) {
+      throw PlaybackUnavailable('${playlist.source.label} 音源插件已停用，请到插件中心启用后重试');
+    }
+    final key = playlist.key;
+    final at = _playlistTracksAt[key];
+    if (!force && at != null && _playlistTracks.containsKey(key)) {
+      if (DateTime.now().difference(at) < const Duration(minutes: 10)) {
+        return _playlistTracks[key]!;
+      }
+    }
+    final songs = await PlatformRegistry.of(playlist.source).fetchPlaylistTracks(playlist);
+    _playlistTracks[key] = songs;
+    _playlistTracksAt[key] = DateTime.now();
+    if (_audioEnabled && songs.isNotEmpty) warmLyrics(songs, max: 12);
+    return songs;
+  }
+
+  Future<void> clearLyricCache() async {
+    _lyricStore.clear();
+    _lyricEmptyUntil.clear();
+    _lyricInflight.clear();
+    try {
+      await _prefs?.remove('mvp_lyric_cache_v1');
+    } catch (_) {}
+    await _lyricStore.flush();
+    if (!_disposed) _notify();
+    showToast('已清理全部歌词缓存');
+  }
+
+  /// 清除全部缓存（歌词缓存 + 封面网络缓存由系统管理）。
+  Future<void> clearAllCaches() async {
+    await clearLyricCache();
+    try {
+      await _prefs?.remove('mvp_lyric_cache_v1');
+    } catch (_) {}
   }
 
   // ---------------------------------------------------------------------------
@@ -1018,6 +2092,11 @@ class AppState extends ChangeNotifier {
       final wasPlaying = playing;
       playing = newPlaying;
       buffering = newBuffering;
+      if (newPlaying) {
+        _shouldBePlaying = true;
+        _stallTicks = 0;
+        _lastWatchdogPos = position;
+      }
       if (proc == ProcessingState.completed) {
         _handleCompleted();
       }
@@ -1056,16 +2135,24 @@ class AppState extends ChangeNotifier {
         _notify();
       }
     }
+    _scheduleSavePlayback();
+  }
+
+  /// 歌词偏移：正数（用户延后歌词）时用更早的播放位置匹配当前行。
+  Duration _lyricLookupPos(Duration pos) {
+    final ms = pos.inMilliseconds - lyricOffsetMs.round();
+    return Duration(milliseconds: ms < 0 ? 0 : ms);
   }
 
   int _indexFor(Duration pos) {
     if (lyrics.isEmpty) return -1;
-    if (pos < lyrics.first.time) return 0;
+    final p = _lyricLookupPos(pos);
+    if (p < lyrics.first.time) return 0;
     var lo = 0;
     var hi = lyrics.length - 1;
     while (lo < hi) {
       final mid = (lo + hi + 1) >> 1;
-      if (lyrics[mid].time <= pos) {
+      if (lyrics[mid].time <= p) {
         lo = mid;
       } else {
         hi = mid - 1;
@@ -1088,6 +2175,7 @@ class AppState extends ChangeNotifier {
   void _replayCurrent() {
     final p = player;
     _completionHandled = false;
+    _shouldBePlaying = true;
     positionNotifier.value = Duration.zero;
     currentLyricIndex = lyrics.isEmpty ? -1 : 0;
     _notify();
@@ -1124,81 +2212,151 @@ class AppState extends ChangeNotifier {
     await _startSong(queue[index]);
   }
 
+  bool _takeCachedTarget(Song song, void Function(PlaybackTarget) onHit) {
+    final cached = _targetCache.remove(song.key);
+    if (cached != null && cached.expiresAt.isAfter(DateTime.now())) {
+      onHit(cached.target);
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> _applyAudioTarget(AudioPlayer p, PlaybackTarget target) async {
+    if (target.assetPath != null) {
+      await p.setAudioSource(AudioSource.asset(target.assetPath!));
+    } else if (target.filePath != null) {
+      await p.setAudioSource(AudioSource.uri(Uri.file(target.filePath!)));
+    } else if (target.url != null && target.url!.isNotEmpty) {
+      await p.setAudioSource(AudioSource.uri(
+        Uri.parse(target.url!),
+        headers: target.headers,
+      ));
+    } else {
+      throw const PlaybackUnavailable('未获取到可播放的音频地址');
+    }
+    try {
+      await p.setVolume(volume);
+    } catch (_) {}
+  }
+
   Future<void> _startSong(
     Song song, {
     bool skipOnFailure = false,
     bool allowFallback = true,
+    Duration? startAt,
+    bool autoPlay = true,
+    bool recordRecent = true,
+    bool persist = true,
+    bool restoring = false,
   }) async {
     final token = ++_playToken;
     _completionHandled = false;
     if (!skipOnFailure) _failStreak = 0;
 
+    if (!isSourceEnabled(song.source)) {
+      current = song;
+      positionNotifier.value = startAt ?? Duration.zero;
+      _failWithMessage(
+        token,
+        '${song.source.label} 音源插件已停用，请到插件中心启用后重试',
+        skipOnFailure: skipOnFailure,
+      );
+      return;
+    }
+
     current = song;
-    if (queueIndex < 0 || queueIndex >= queue.length || queue[queueIndex].key != song.key) {
+    if (queueIndex < 0 ||
+        queueIndex >= queue.length ||
+        queue[queueIndex].key != song.key) {
       final i = queue.indexWhere((s) => s.key == song.key);
       if (i >= 0) queueIndex = i;
     }
-    final cachedLyrics = _lyricCache.remove(song.key);
+    final cachedLyrics = _lyricStore.get(song.key);
     if (cachedLyrics != null && cachedLyrics.isNotEmpty) {
-      _lyricCache[song.key] = cachedLyrics;
       lyrics = cachedLyrics;
       lyricsLoading = false;
+      lyricsFailed = false;
     } else {
       lyrics = const [];
       lyricsLoading = true;
+      lyricsFailed = false;
     }
-    currentLyricIndex = lyrics.isEmpty ? -1 : _indexFor(positionNotifier.value);
+    var startPos = startAt ?? Duration.zero;
+    if (startPos < Duration.zero) startPos = Duration.zero;
+    if (song.duration > Duration.zero && startPos > song.duration) {
+      startPos = song.duration;
+    }
+    positionNotifier.value = startPos;
+    currentLyricIndex = lyrics.isEmpty ? -1 : _indexFor(startPos);
     loading = true;
     buffering = false;
     loadError = null;
     duration = song.duration;
-    positionNotifier.value = Duration.zero;
     _syncMediaItem(song);
     _notify();
+    _onQueueChanged(songChanged: true);
 
-    if (lyrics.isEmpty) _loadLyricsAsync(token, song);
-    _loadAccentAsync(token, song.coverUrl);
-    _prefetchNextLyrics(song);
+    if (lyrics.isEmpty) unawaited(_loadLyricsAsync(token, song));
+    unawaited(_loadAccentAsync(token, song.coverUrl));
 
     if (!_audioEnabled) {
       loading = false;
-      playing = true;
+      playing = autoPlay;
+      _shouldBePlaying = autoPlay;
       _failStreak = 0;
       if (duration == Duration.zero) duration = const Duration(seconds: 32);
-      _pushRecent(song);
+      if (autoPlay) playedCount++;
+      if (recordRecent) _pushRecent(song);
+      if (persist) _scheduleSavePlayback();
       _notify();
       return;
     }
 
     try {
-      final target = await PlatformRegistry.of(song.source).resolvePlayback(song);
-      if (token != _playToken) return;
       final p = player;
       if (p == null) {
         throw const PlaybackUnavailable('当前设备音频引擎不可用');
       }
-      if (target.assetPath != null) {
-        await p.setAudioSource(AudioSource.asset(target.assetPath!));
-      } else if (target.filePath != null) {
-        await p.setAudioSource(AudioSource.uri(Uri.file(target.filePath!)));
-      } else if (target.url != null && target.url!.isNotEmpty) {
-        await p.setAudioSource(AudioSource.uri(
-          Uri.parse(target.url!),
-          headers: target.headers,
-        ));
-      } else {
-        throw const PlaybackUnavailable('未获取到可播放的音频地址');
+      PlaybackTarget? cachedTarget;
+      final fromCache = _takeCachedTarget(song, (t) => cachedTarget = t);
+      final target = cachedTarget ??
+          await PlatformRegistry.of(song.source).resolvePlayback(song);
+      if (token != _playToken) return;
+      try {
+        await _applyAudioTarget(p, target);
+      } catch (_) {
+        // 预解析缓存链接可能已过期，现场重新解析一次再试。
+        if (!fromCache) rethrow;
+        final fresh = await PlatformRegistry.of(song.source).resolvePlayback(song);
+        if (token != _playToken) return;
+        await _applyAudioTarget(p, fresh);
       }
       if (token != _playToken) return;
+      if (startPos > Duration.zero) {
+        try {
+          await p.seek(startPos);
+        } catch (_) {}
+      }
       loading = false;
       _failStreak = 0;
+      _stallTicks = 0;
+      _lastWatchdogPos = startPos;
+      if (autoPlay) {
+        _shouldBePlaying = true;
+        playedCount++;
+        unawaited(p.play().catchError((Object e) {
+          if (token == _playToken) {
+            _failWithMessage(token, '播放失败：${_friendlyError(e)}',
+                skipOnFailure: skipOnFailure);
+          }
+        }));
+      } else {
+        _shouldBePlaying = false;
+        playing = false;
+      }
+      if (recordRecent) _pushRecent(song);
+      if (persist) _scheduleSavePlayback();
       _notify();
-      unawaited(p.play().catchError((Object e) {
-        if (token == _playToken) {
-          _failWithMessage(token, '播放失败：${_friendlyError(e)}', skipOnFailure: skipOnFailure);
-        }
-      }));
-      _pushRecent(song);
     } on PlaybackUnavailable catch (e) {
       if (token != _playToken) return;
       await _failOrFallback(token, song, e.message,
@@ -1215,6 +2373,51 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// 预解析队列下一首音源链接，切歌时可立即命中（TTL 4 分钟）。
+  Future<void> _prefetchNextTarget() async {
+    if (!_audioEnabled || _prefetchingTarget) return;
+    final song = current;
+    if (song == null || queue.length <= 1) return;
+    if (playMode == PlayMode.repeatOne || playMode == PlayMode.shuffle) return;
+    if (queueIndex < 0 || queueIndex >= queue.length) return;
+    Song? nextSong;
+    var idx = queueIndex + 1;
+    if (idx >= queue.length) {
+      if (playMode == PlayMode.listLoop || playMode == PlayMode.infinite) {
+        idx = 0;
+      } else {
+        return;
+      }
+    }
+    nextSong = queue[idx];
+    if (nextSong.key == song.key) return;
+    if (nextSong.source == MusicSource.local ||
+        nextSong.source == MusicSource.demo ||
+        !isSourceEnabled(nextSong.source)) {
+      return;
+    }
+    final cached = _targetCache[nextSong.key];
+    if (cached != null && cached.expiresAt.isAfter(DateTime.now())) return;
+    _prefetchingTarget = true;
+    final key = nextSong.key;
+    try {
+      final target = await PlatformRegistry.of(nextSong.source).resolvePlayback(nextSong);
+      if (!_disposed && current?.key != key) {
+        _targetCache[key] = _CachedTarget(
+          target,
+          DateTime.now().add(const Duration(minutes: 4)),
+        );
+        if (_targetCache.length > 8) {
+          _targetCache.remove(_targetCache.keys.first);
+        }
+      }
+    } catch (_) {
+      // 预解析失败不影响当前播放，真正切歌时会重新解析或触发换源。
+    } finally {
+      _prefetchingTarget = false;
+    }
+  }
+
   /// 非网易云歌曲取流失败时尝试换源到网易云同名曲；找不到可播替代再抛出原始错误。
   Future<void> _failOrFallback(
     int token,
@@ -1226,7 +2429,8 @@ class AppState extends ChangeNotifier {
     if (allowFallback &&
         song.source != MusicSource.netease &&
         song.source != MusicSource.local &&
-        song.source != MusicSource.demo) {
+        song.source != MusicSource.demo &&
+        isSourceEnabled(MusicSource.netease)) {
       Song? alt;
       try {
         alt = await _findNeteaseAlternative(song);
@@ -1240,6 +2444,7 @@ class AppState extends ChangeNotifier {
             queue[queueIndex].key == song.key) {
           queue[queueIndex] = alt;
         }
+        AppLog.info('${song.source.shortLabel} 暂不可播，换源到网易云：${alt.title} - ${alt.artist}');
         showToast(
             '${song.source.shortLabel} 暂不可播，已自动切换到网易云同名曲播放');
         await _startSong(alt,
@@ -1265,7 +2470,9 @@ class AppState extends ChangeNotifier {
     loading = false;
     playing = false;
     buffering = false;
+    _shouldBePlaying = false;
     loadError = message;
+    AppLog.warn('播放失败：$message');
     _notify();
     showToast(message);
     if (skipOnFailure && queue.length > 1) {
@@ -1278,69 +2485,169 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> _loadLyricsAsync(int token, Song song) async {
-    List<LyricLine> lines = const [];
+  /// 歌词统一获取入口：命中持久化缓存同步返回（零等待），未命中 Share in-flight 请求。
+  Future<List<LyricLine>> _loadLyricsFromNetwork(Song song) async {
+    final key = song.key;
+    final cached = _lyricStore.get(key);
+    if (cached != null) return cached;
+    final inflight = _lyricInflight[key];
+    if (inflight != null) return inflight;
+    final emptyUntil = _lyricEmptyUntil[key];
+    if (emptyUntil != null && emptyUntil.isAfter(DateTime.now())) return const [];
+    final future = () async {
+      List<LyricLine> lines = const [];
+      if (song.source == MusicSource.demo) {
+        lines = demoLyrics();
+      } else {
+        lines = await PlatformRegistry.of(song.source).fetchLyrics(song);
+      }
+      if (lines.isNotEmpty) {
+        _lyricStore.put(key, lines);
+        _lyricEmptyUntil.remove(key);
+      } else {
+        _lyricEmptyUntil[key] = DateTime.now().add(const Duration(minutes: 5));
+      }
+      return lines;
+    }();
+    _lyricInflight[key] = future;
     try {
-      lines = await PlatformRegistry.of(song.source).fetchLyrics(song);
-    } catch (_) {
-      lines = const [];
+      return await future;
+    } finally {
+      if (identical(_lyricInflight[key], future)) _lyricInflight.remove(key);
     }
-    if (song.source == MusicSource.demo && lines.isEmpty) {
-      lines = demoLyrics();
+  }
+
+  Future<void> _loadLyricsAsync(int token, Song song) async {
+    final key = song.key;
+    lyricsFailed = false;
+    List<LyricLine>? lines;
+    var failed = false;
+    final cached = _lyricStore.get(key);
+    if (cached != null) {
+      lines = cached;
+    } else {
+      try {
+        lines = await _loadLyricsFromNetwork(song);
+      } catch (_) {
+        failed = true;
+        lines = const [];
+      }
     }
-    if (lines.isNotEmpty) _cacheLyrics(song.key, lines);
     if (token != _playToken) return;
-    lyrics = lines;
+    if (lines.isNotEmpty) {
+      lyrics = lines;
+      lyricsFailed = false;
+    } else {
+      lyrics = const [];
+      lyricsFailed = failed;
+    }
     lyricsLoading = false;
     currentLyricIndex = _indexFor(position);
     _notify();
   }
 
-  /// 后台预取队列下一首歌词，命中缓存后切歌时无需等待网络。
-  Future<void> _prefetchNextLyrics(Song currentSong) async {
-    if (queue.isEmpty || queueIndex < 0 || queueIndex >= queue.length) return;
-    if (playMode == PlayMode.repeatOne) return;
-    final nextIndex = queueIndex + 1;
-    if (nextIndex >= queue.length) {
-      if (playMode != PlayMode.sequence) return;
-      if (queue.length <= 1) return;
-      final wrapped = queue.first;
-      if (wrapped.key == currentSong.key || _lyricCache.containsKey(wrapped.key)) {
-        return;
-      }
-      await _fetchAndCacheLyrics(wrapped);
-      return;
-    }
-    final nextSong = queue[nextIndex];
-    if (nextSong.key == currentSong.key ||
-        _lyricCache.containsKey(nextSong.key)) {
-      return;
-    }
-    await _fetchAndCacheLyrics(nextSong);
+  /// 歌词加载失败后重试（清除空结果冷却并重新请求）。
+  Future<void> retryLyrics() async {
+    final song = current;
+    if (song == null) return;
+    final key = song.key;
+    _lyricEmptyUntil.remove(key);
+    _lyricInflight.remove(key);
+    lyricsFailed = false;
+    lyricsLoading = true;
+    _notify();
+    final token = _playToken;
+    await _loadLyricsAsync(token, song);
   }
 
-  Future<void> _fetchAndCacheLyrics(Song song) async {
-    try {
-      var lines =
-          await PlatformRegistry.of(song.source).fetchLyrics(song);
-      if (song.source == MusicSource.demo && lines.isEmpty) {
-        lines = demoLyrics();
+  /// 普通优先级预热（歌单 / 搜索结果 / 每日推荐 / 收藏），单并发后台排队。
+  void warmLyrics(List<Song> songs, {int max = 24}) {
+    if (!_audioEnabled || _disposed) return;
+    var added = 0;
+    for (final s in songs) {
+      if (added >= max) break;
+      if (s.source == MusicSource.local || s.source == MusicSource.demo) continue;
+      if (!isSourceEnabled(s.source)) continue;
+      final key = s.key;
+      if (_lyricStore.contains(key) || _warmQueued.contains(key)) continue;
+      _warmQueued.add(key);
+      _warmQueue.add(s);
+      added++;
+    }
+    if (added > 0) unawaited(_pumpWarm());
+  }
+
+  /// 当前歌曲切换时重建紧急预热队列：当前 + 后 6 首 + 前 2 首 + 队列其余（上限 96）。
+  void _scheduleLyricWarm() {
+    if (!_audioEnabled || _disposed) return;
+    _warmQueue.clear();
+    _warmQueued.clear();
+    final n = queue.length;
+    if (n == 0 || queueIndex < 0 || queueIndex >= n) return;
+    final seen = <String>{};
+    void addAt(int idx) {
+      if (idx < 0 || idx >= n || _warmQueue.length >= _warmMax) return;
+      final s = queue[idx];
+      if (s.source == MusicSource.local || s.source == MusicSource.demo) return;
+      if (!isSourceEnabled(s.source)) return;
+      final key = s.key;
+      if (_lyricStore.contains(key) || !seen.add(key)) return;
+      _warmQueued.add(key);
+      _warmQueue.add(s);
+    }
+
+    final wraps = playMode == PlayMode.listLoop ||
+        playMode == PlayMode.infinite ||
+        playMode == PlayMode.repeatOne;
+    addAt(queueIndex);
+    for (var k = 1; k <= _warmAhead && _warmQueue.length < _warmMax; k++) {
+      var idx = queueIndex + k;
+      if (idx >= n) {
+        if (!wraps) break;
+        idx %= n;
       }
-      if (lines.isNotEmpty) _cacheLyrics(song.key, lines);
-    } catch (_) {
-      // 预取失败不影响当前播放，真正切歌时会再次请求。
+      addAt(idx);
+    }
+    for (var k = 1; k <= _warmBehind && _warmQueue.length < _warmMax; k++) {
+      var idx = queueIndex - k;
+      if (idx < 0) {
+        if (!wraps) break;
+        idx = n + idx;
+      }
+      addAt(idx);
+    }
+    for (var i = 0; i < n && _warmQueue.length < _warmMax; i++) {
+      addAt(i);
+    }
+    if (_warmQueue.isNotEmpty) unawaited(_pumpWarm());
+  }
+
+  Future<void> _pumpWarm() async {
+    if (_warming || !_audioEnabled || _disposed) return;
+    _warming = true;
+    try {
+      while (!_disposed && _warmQueue.isNotEmpty) {
+        final song = _warmQueue.removeAt(0);
+        _warmQueued.remove(song.key);
+        if (_lyricStore.contains(song.key)) continue;
+        try {
+          await _loadLyricsFromNetwork(song);
+        } catch (_) {
+          // 单首预热失败不影响队列中其它歌曲。
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+      }
+    } finally {
+      _warming = false;
     }
   }
 
   Future<void> _loadAccentAsync(int token, String? coverUrl) async {
-    final source = current?.source ?? MusicSource.netease;
-    final base = pluginAccent ??
-        (source == MusicSource.demo
-            ? kDefaultAccent
-            : Color.lerp(source.color, kDefaultAccent, 0.35)!);
+    final base = _baseAccent();
     accentColor = base;
     accentNotifier.value = base;
     _notify();
+    if (!autoTheme) return;
     if (coverUrl == null || coverUrl.isEmpty) return;
     try {
       final palette = await PaletteGenerator.fromImageProvider(
@@ -1377,34 +2684,69 @@ class AppState extends ChangeNotifier {
       return;
     }
     if (loadError != null) {
-      await _startSong(song);
+      await retryPlayback();
       return;
     }
     if (!_audioEnabled) {
       playing = !playing;
+      _shouldBePlaying = playing;
       _notify();
       return;
     }
     final p = player;
-    if (p == null) return;
+    if (p == null) {
+      showToast('当前设备音频引擎不可用，请查看更新日志或重启应用');
+      return;
+    }
     try {
       if (p.playing) {
+        _shouldBePlaying = false;
         await p.pause();
+        unawaited(_persistPlaybackNow());
       } else {
         if (p.processingState == ProcessingState.completed) {
           await p.seek(Duration.zero);
         }
+        if (p.processingState == ProcessingState.idle) {
+          // 引擎被系统回收或中断后音源已卸载：按当前位置重新载入。
+          await _startSong(
+            song,
+            startAt: position,
+            autoPlay: true,
+            recordRecent: false,
+          );
+          return;
+        }
+        _shouldBePlaying = true;
+        _stallTicks = 0;
+        _lastWatchdogPos = position;
         // just_audio 的 play() 要等整首歌播完才完成，不能 await，否则会阻塞控制调用。
         unawaited(p.play().catchError((Object e) {
           if (current?.key == song.key) {
-            _failWithMessage(_playToken, '播放失败：${_friendlyError(e)}',
-                skipOnFailure: false);
+            unawaited(_ensurePlaying(reason: '播放启动失败', allowRestart: true));
           }
         }));
       }
     } catch (e) {
       showToast('播放控制失败：${_friendlyError(e)}');
+      unawaited(_ensurePlaying(reason: '播放控制异常'));
     }
+    _notify();
+  }
+
+  /// 播放失败后的手动/自动重试（清除缓存链接并按当前位置重新加载）。
+  Future<void> retryPlayback() async {
+    final song = current;
+    if (song == null) return;
+    _targetCache.remove(song.key);
+    _lyricEmptyUntil.remove(song.key);
+    final resumePos = position;
+    await _startSong(
+      song,
+      startAt: resumePos,
+      autoPlay: true,
+      recordRecent: false,
+    );
   }
 
   Future<void> seek(Duration pos) async {
@@ -1427,6 +2769,8 @@ class AppState extends ChangeNotifier {
       } catch (_) {}
     }
     _syncPlaybackState();
+    _scheduleSavePlayback();
+    _maybeUpdateDesktopLyric();
   }
 
   Future<void> next({bool auto = false, bool skipOnFailure = false}) async {
@@ -1445,6 +2789,13 @@ class AppState extends ChangeNotifier {
           do {
             newIndex = rnd.nextInt(queue.length);
           } while (newIndex == queueIndex);
+        }
+        break;
+      case PlayMode.listLoop:
+        if (queueIndex + 1 < queue.length) {
+          newIndex = queueIndex + 1;
+        } else {
+          newIndex = 0;
         }
         break;
       case PlayMode.repeatOne:
@@ -1489,7 +2840,9 @@ class AppState extends ChangeNotifier {
     playing = false;
     loading = false;
     buffering = false;
+    _shouldBePlaying = false;
     _notify();
+    unawaited(_persistPlaybackNow());
   }
 
   Future<int> _extendInfiniteQueue() async {
@@ -1522,6 +2875,7 @@ class AppState extends ChangeNotifier {
   void cyclePlayMode() {
     playMode = playMode.nextMode;
     _prefs?.setString('mvp_play_mode_v1', playMode.name);
+    _onQueueChanged();
     _notify();
     showToast('${playMode.label} · ${playMode.hint}');
   }
@@ -1537,6 +2891,7 @@ class AppState extends ChangeNotifier {
     }
     queue = [...queue, song];
     if (queueIndex < 0) queueIndex = 0;
+    _onQueueChanged();
     _notify();
     showToast('已加入播放队列：《${song.title}》');
   }
@@ -1552,6 +2907,7 @@ class AppState extends ChangeNotifier {
     }
     final insertAt = (queueIndex + 1).clamp(0, queue.length);
     queue = [...queue]..insert(insertAt, song);
+    _onQueueChanged();
     _notify();
     showToast('已设为下一首播放：《${song.title}》');
   }
@@ -1564,6 +2920,7 @@ class AppState extends ChangeNotifier {
     }
     queue = [...queue]..removeAt(index);
     if (index < queueIndex) queueIndex--;
+    _onQueueChanged();
     _notify();
   }
 
@@ -1581,7 +2938,67 @@ class AppState extends ChangeNotifier {
       final idx = queue.indexWhere((s) => s.key == currentKey);
       if (idx >= 0) queueIndex = idx;
     }
+    _onQueueChanged();
     _notify();
+  }
+
+  /// 批量加入播放队列（歌单详情页「加入队列」），自动跳过当前/队列内已有歌曲。
+  Future<int> addAllToQueue(List<Song> songs) async {
+    if (songs.isEmpty) return 0;
+    if (current == null && queue.isEmpty) {
+      queue = List<Song>.of(songs);
+      queueIndex = 0;
+      await _startSong(queue[0]);
+      showToast('已开始播放 ${songs.length} 首歌曲');
+      return songs.length;
+    }
+    final keys = queue.map((s) => s.key).toSet();
+    var added = 0;
+    final next = [...queue];
+    for (final s in songs) {
+      if (keys.add(s.key)) {
+        next.add(s);
+        added++;
+      }
+    }
+    if (added == 0) {
+      showToast('这些歌曲已在播放队列中');
+      return 0;
+    }
+    queue = next;
+    if (queueIndex < 0) queueIndex = 0;
+    _onQueueChanged();
+    _notify();
+    showToast('已加入 $added 首歌曲到播放队列');
+    return added;
+  }
+
+  /// 批量收藏（歌单详情页「收藏全部」）。
+  int favoriteAll(List<Song> songs) {
+    var added = 0;
+    for (final s in songs) {
+      if (!favorites.any((e) => e.key == s.key)) {
+        favorites.insert(0, s);
+        added++;
+      }
+    }
+    if (added > 0) {
+      _saveFavorites();
+      _notify();
+      showToast('已收藏 $added 首歌曲');
+    } else if (songs.isNotEmpty) {
+      showToast('这些歌曲已经全部收藏');
+    }
+    return added;
+  }
+
+  /// 切换无限播放模式（Ctrl/Cmd+I 快捷键）。
+  void toggleInfiniteMode() {
+    playMode = playMode == PlayMode.infinite ? PlayMode.listLoop : PlayMode.infinite;
+    _prefs?.setString('mvp_play_mode_v1', playMode.name);
+    _onQueueChanged();
+    _notify();
+    showToast(playMode == PlayMode.infinite ? '已开启无限播放模式' : '已关闭无限播放，切换为列表循环');
   }
 
   void clearQueue() {
@@ -1592,6 +3009,7 @@ class AppState extends ChangeNotifier {
       queue = [];
       queueIndex = -1;
     }
+    _onQueueChanged();
     _notify();
     showToast('已清空播放队列');
   }
@@ -1610,6 +3028,7 @@ class AppState extends ChangeNotifier {
         dailySongs
           ..clear()
           ..addAll(list);
+        warmLyrics(list, max: 12);
       }
     } catch (_) {
       // 网络不可用时静默失败，首页隐藏每日推荐区块。
@@ -1635,11 +3054,49 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> setVolume(double v) async {
-    volume = v.clamp(0.0, 1.0);
+    final next = v.clamp(0.0, 1.0).toDouble();
+    volume = next;
+    if (next > 0.001) {
+      muted = false;
+      _volumeBeforeMute = next;
+    } else {
+      muted = true;
+    }
+    await _applyPlayerVolume();
+    try {
+      await _prefs?.setDouble('mvp_volume_v1', next);
+      await _prefs?.setBool('mvp_muted_v1', muted);
+      await _prefs?.setDouble('mvp_volume_before_mute_v1', _volumeBeforeMute);
+    } catch (_) {}
+    _notify();
+  }
+
+  Future<void> _applyPlayerVolume() async {
     try {
       await _player?.setVolume(volume);
     } catch (_) {}
+  }
+
+  /// 静音 / 取消静音，取消时恢复静音前音量。
+  String toggleMute() {
+    if (volume > 0.001) {
+      _volumeBeforeMute = volume;
+      volume = 0;
+      muted = true;
+    } else {
+      volume = _volumeBeforeMute.clamp(0.05, 1.0).toDouble();
+      muted = false;
+    }
+    unawaited(_applyPlayerVolume());
+    try {
+      _prefs?.setDouble('mvp_volume_v1', volume);
+      _prefs?.setBool('mvp_muted_v1', muted);
+      _prefs?.setDouble('mvp_volume_before_mute_v1', _volumeBeforeMute);
+    } catch (_) {}
     _notify();
+    final msg = muted ? '已静音' : '已恢复音量 ${(volume * 100).round()}%';
+    showToast(msg);
+    return msg;
   }
 
   // ---------------------------------------------------------------------------
@@ -1661,7 +3118,15 @@ class AppState extends ChangeNotifier {
     _searchBuckets.clear();
     _notify();
 
-    final sources = only != null ? [only] : kSearchSources;
+    final sources = (only != null ? [only] : kSearchSources)
+        .where(isSourceEnabled)
+        .toList();
+    if (sources.isEmpty) {
+      searching = false;
+      _notify();
+      showToast('当前已停用全部平台音源插件，请到插件中心启用');
+      return;
+    }
     await Future.wait(sources.map((src) async {
       try {
         final list = await PlatformRegistry.of(src).search(q, limit: 12);
@@ -1683,6 +3148,7 @@ class AppState extends ChangeNotifier {
     if (token == _searchToken) {
       searching = false;
       _notify();
+      if (results.isNotEmpty) warmLyrics(results, max: 10);
     }
   }
 
@@ -1812,7 +3278,411 @@ class AppState extends ChangeNotifier {
     _notify();
   }
 
-  // ---------------------------------------------------------------------------
+  Future<void> setResumeLast(bool value) async {
+    resumeLast = value;
+    await _savePrefsV2();
+    _notify();
+  }
+
+  Future<void> setAutoTheme(bool value) async {
+    autoTheme = value;
+    await _savePrefsV2();
+    final song = current;
+    if (song != null) {
+      unawaited(_loadAccentAsync(_playToken, autoTheme ? song.coverUrl : null));
+    } else {
+      accentColor = _baseAccent();
+      accentNotifier.value = accentColor;
+      _notify();
+    }
+  }
+
+  Future<void> setLyricColor(Color color) async {
+    lyricColor = color;
+    lyricColorHex = normalizeHexColor(color);
+    await _savePrefsV2();
+    _maybeUpdateDesktopLyric(force: true);
+    _notify();
+  }
+
+  /// 返回是否解析并应用成功。
+  Future<bool> setLyricColorHex(String raw) async {
+    final parsed = parseHexColor(raw);
+    if (parsed == null) {
+      showToast('颜色格式无效，请输入 #RRGGBB 或 #AARRGGBB');
+      return false;
+    }
+    await setLyricColor(parsed);
+    showToast('已应用歌词颜色 ${normalizeHexColor(parsed)}');
+    return true;
+  }
+
+  Future<void> setLyricFontScale(double value) async {
+    lyricFontScale = value.clamp(0.8, 1.5).toDouble();
+    await _savePrefsV2();
+    _notify();
+  }
+
+  Future<void> setLyricOffsetMs(double ms) async {
+    lyricOffsetMs = ms.clamp(-5000, 5000).toDouble();
+    if (lyrics.isNotEmpty) {
+      currentLyricIndex = _indexFor(position);
+    }
+    await _savePrefsV2();
+    _notify();
+  }
+
+  Future<void> setDesktopLyric(bool value) async {
+    desktopLyric = value;
+    await _savePrefsV2();
+    _maybeUpdateDesktopLyric(force: true);
+    _notify();
+    showToast(value ? '已开启桌面歌词' : '已关闭桌面歌词');
+  }
+
+  Future<void> setDesktopLyricFont(double px) async {
+    desktopLyricFont = px.clamp(20, 48).toDouble();
+    await _savePrefsV2();
+    _maybeUpdateDesktopLyric(force: true);
+    _notify();
+  }
+
+  Future<void> setGlobalMediaKeys(bool value) async {
+    globalMediaKeys = value;
+    await _savePrefsV2();
+    if (PlatformServices.instance.isSupported) {
+      unawaited(PlatformServices.instance.setMediaKeysEnabled(value));
+    }
+    _notify();
+    showToast(value ? '已启用媒体键支持' : '已关闭媒体键接管');
+  }
+
+  Future<void> setFpsCap(int cap) async {
+    fpsCap = (cap == 30 || cap == 60) ? cap : 0;
+    await _savePrefsV2();
+    _notify();
+  }
+
+  Future<void> setBootStyle(String style) async {
+    bootStyle = _kBootStyles.contains(style) ? style : '3d';
+    await _savePrefsV2();
+    _notify();
+  }
+
+  String get qualityLabel {
+    switch (quality) {
+      case 'standard':
+        return '标准 128k';
+      case 'higher':
+        return '较高 192k';
+      case 'lossless':
+        return '无损 FLAC';
+      default:
+        return '自动';
+    }
+  }
+
+  Future<void> setQuality(String value) async {
+    quality = _kQualities.contains(value) ? value : 'auto';
+    PlatformSession.quality = quality;
+    _targetCache.clear();
+    await _savePrefsV2();
+    _notify();
+    showToast('音质偏好：$qualityLabel');
+  }
+
+  Future<void> setFontScale(double value) async {
+    fontScale = value.clamp(0.85, 1.35).toDouble();
+    await _savePrefsV2();
+    _notify();
+  }
+
+  Future<void> setBackgroundImagePath(String path) async {
+    backgroundImagePath = path;
+    await _savePrefsV2();
+    _notify();
+  }
+
+  Future<bool> pickBackgroundImage() async {
+    try {
+      final res = await FilePicker.platform.pickFiles(
+        type: FileType.image,
+        allowMultiple: false,
+        withData: false,
+      );
+      final src = res?.files.first.path;
+      if (src == null || src.isEmpty) return false;
+      if (dataDir.isEmpty) {
+        showToast('当前平台无法定位应用数据目录');
+        return false;
+      }
+      final ext = p.extension(src).toLowerCase();
+      final safeExt =
+          const ['.jpg', '.jpeg', '.png', '.webp', '.bmp'].contains(ext) ? ext : '.jpg';
+      final dir = Directory(p.join(dataDir, 'background'));
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final dest = p.join(dir.path, 'background$safeExt');
+      final destFile = File(dest);
+      if (await destFile.exists()) await destFile.delete();
+      await File(src).copy(dest);
+      backgroundImagePath = dest;
+      await _savePrefsV2();
+      _notify();
+      showToast('已设置播放器背景图');
+      return true;
+    } catch (e) {
+      showToast('设置背景图失败：${_friendlyError(e)}');
+      return false;
+    }
+  }
+
+  Future<void> clearBackgroundImage() async {
+    final old = backgroundImagePath;
+    backgroundImagePath = '';
+    await _savePrefsV2();
+    if (old.isNotEmpty && dataDir.isNotEmpty) {
+      try {
+        final file = File(old);
+        if (p.isWithin(p.join(dataDir, 'background'), old) && await file.exists()) {
+          await file.delete();
+        }
+      } catch (_) {}
+    }
+    _notify();
+    showToast('已清除背景图');
+  }
+
+  Future<void> resetPreferences() async {
+    resumeLast = true;
+    autoTheme = true;
+    desktopLyric = false;
+    desktopLyricFont = 30;
+    globalMediaKeys = true;
+    fpsCap = 0;
+    bootStyle = '3d';
+    sleepAction = 0;
+    quality = 'auto';
+    PlatformSession.quality = quality;
+    fontScale = 1.0;
+    lyricColor = Colors.white;
+    lyricColorHex = '#FFFFFFFF';
+    lyricFontScale = 1.0;
+    lyricOffsetMs = 0;
+    backgroundImagePath = '';
+    visualMode = VisualMode.stage;
+    showTranslation = true;
+    playMode = PlayMode.listLoop;
+    volume = 0.85;
+    muted = false;
+    _volumeBeforeMute = 0.85;
+    eqEnabled = false;
+    eqPreset = 'flat';
+    eqBands = List<double>.filled(10, 0.0);
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    sleepFireAt = null;
+    sleepMinutes = 0;
+    _targetCache.clear();
+    for (var i = 0; i < plugins.length; i++) {
+      if (plugins[i].builtin) plugins[i] = plugins[i].copyWith(enabled: true);
+    }
+    try {
+      await _prefs?.setString('mvp_play_mode_v1', playMode.name);
+      await _prefs?.setString('mvp_visual_mode_v1', visualMode.name);
+      await _prefs?.setBool('mvp_show_translation_v1', true);
+      await _prefs?.setDouble('mvp_volume_v1', volume);
+      await _prefs?.setBool('mvp_muted_v1', false);
+      await _prefs?.setDouble('mvp_volume_before_mute_v1', _volumeBeforeMute);
+    } catch (_) {}
+    await _savePrefsV2();
+    await _savePlugins();
+    await _saveEq();
+    await _applyPlayerVolume();
+    await _applyEqToNative();
+    _maybeUpdateDesktopLyric(force: true);
+    accentColor = _baseAccent();
+    accentNotifier.value = accentColor;
+    _notify();
+    showToast('已恢复默认设置（收藏、本地音乐、歌单与账号保留）');
+  }
+
+  Future<void> completeOnboarding() async {
+    onboardingDone = true;
+    await _savePrefsV2();
+    _notify();
+  }
+
+  Future<void> replayOnboarding() async {
+    onboardingDone = false;
+    await _savePrefsV2();
+    _notify();
+  }
+
+  bool get updateNoticeVisible =>
+      updateCheck?.hasUpdate == true && !updateNoticeDismissed && !checkingUpdate;
+
+  Future<UpdateCheckResult> checkForUpdate({bool manual = true}) async {
+    if (checkingUpdate) {
+      return updateCheck ??
+          const UpdateCheckResult(
+            hasUpdate: false,
+            currentVersion: kAppVersion,
+            message: '正在检查更新…',
+          );
+    }
+    checkingUpdate = true;
+    _notify();
+    UpdateCheckResult result;
+    try {
+      final releases = await fetchGithubReleases();
+      result = evaluateUpdate(releases, kAppVersion);
+    } catch (e) {
+      result = UpdateCheckResult(
+        hasUpdate: false,
+        currentVersion: kAppVersion,
+        message: '检查更新失败：${_friendlyError(e)}',
+      );
+    }
+    checkingUpdate = false;
+    updateCheck = result;
+    updateNoticeDismissed = !result.hasUpdate;
+    AppLog.info('检查更新：${result.message}');
+    if (!_disposed) _notify();
+    if (manual) showToast(result.message);
+    return result;
+  }
+
+  bool _autoUpdateChecked = false;
+
+  Future<void> autoCheckForUpdate() async {
+    if (_autoUpdateChecked) return;
+    _autoUpdateChecked = true;
+    try {
+      final releases = await fetchGithubReleases();
+      final result = evaluateUpdate(releases, kAppVersion);
+      if (!_disposed && result.hasUpdate) {
+        updateCheck = result;
+        updateNoticeDismissed = false;
+        _notify();
+      }
+    } catch (_) {
+      // 启动自动检查失败静默忽略，手动检查时会提示。
+    }
+  }
+
+  void dismissUpdateNotice() {
+    updateNoticeDismissed = true;
+    _notify();
+  }
+
+  Future<bool> openUrl(String url) => PlatformServices.instance.openUrl(url);
+
+  Future<bool> openReleasePage() {
+    final url = updateCheck?.latest?.htmlUrl;
+    final target = (url != null && url.isNotEmpty)
+        ? url
+        : 'https://github.com/$kGithubRepo/releases';
+    return openUrl(target);
+  }
+
+  Future<bool> openDataDir() async {
+    if (dataDir.isEmpty) {
+      showToast('当前平台无法定位应用数据目录');
+      return false;
+    }
+    try {
+      final dir = Directory(dataDir);
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final ok = await PlatformServices.instance.openPath(dataDir);
+      if (!ok) showToast('数据目录：$dataDir');
+      return ok;
+    } catch (e) {
+      showToast('打开数据目录失败：${_friendlyError(e)}');
+      return false;
+    }
+  }
+
+  /// 供统计页/设置页手动刷新内存占用与系统信息。
+  Future<void> refreshSystemInfo() => _refreshSystemInfo();
+
+  Future<void> _refreshSystemInfo() async {
+    try {
+      final info = await PlatformServices.instance.systemInfo();
+      if (_disposed) return;
+      if (info.osVersion.isNotEmpty || info.model.isNotEmpty || info.memoryMb > 0) {
+        systemInfo = info;
+        if (info.memoryMb > 0) memoryMb = info.memoryMb;
+      }
+      if (memoryMb <= 0) {
+        final mb = await PlatformServices.instance.memoryMb();
+        if (mb > 0) memoryMb = mb;
+      }
+      if (!_disposed) _notify();
+    } catch (_) {}
+  }
+
+  Future<void> refreshAudioDevices({bool silent = false}) async {
+    final list = await PlatformServices.instance.audioDevices();
+    if (_disposed) return;
+    audioDevices = list;
+    String cur = '';
+    for (final d in list) {
+      if (d.isDefault) {
+        cur = d.id;
+        break;
+      }
+    }
+    if (cur.isNotEmpty) audioDeviceId = cur;
+    _notify();
+    if (!silent && list.isEmpty) showToast('未发现可用的音频输出设备');
+  }
+
+  String get currentAudioDeviceName {
+    for (final d in audioDevices) {
+      if (d.id == audioDeviceId && d.name.isNotEmpty) return d.name;
+    }
+    for (final d in audioDevices) {
+      if (d.isDefault && d.name.isNotEmpty) return d.name;
+    }
+    return '';
+  }
+
+  Future<bool> selectAudioDevice(String id) async {
+    final ok = await PlatformServices.instance.setAudioDevice(id);
+    if (!ok) {
+      showToast('切换音频输出设备失败');
+      return false;
+    }
+    audioDeviceId = id;
+    await refreshAudioDevices(silent: true);
+    var name = id;
+    for (final d in audioDevices) {
+      if (d.id == id && d.name.isNotEmpty) {
+        name = d.name;
+        break;
+      }
+    }
+    showToast('已切换音频输出设备：$name');
+    unawaited(_recoverAfterInterruption('手动切换输出设备'));
+    return true;
+  }
+
+  Future<void> quitApp() async {
+    _shouldBePlaying = false;
+    await _persistPlaybackNow();
+    await _lyricStore.flush();
+    await PlatformServices.instance.quitApp();
+  }
+
+  /// 测试/退出前强制落盘所有运行态（播放断点、设置、歌词缓存）。
+  Future<void> flushPersistence() async {
+    await _persistPlaybackNow();
+    await _savePrefsV2();
+    await _lyricStore.flush();
+  }
+
+  /// 对外暴露的统一错误文案（供页面展示网络/平台异常）。
+  String describeError(Object e) => _friendlyError(e);
 
   String _friendlyError(Object e) {
     if (e is HttpFetchException) return e.message;
@@ -1827,6 +3697,16 @@ class AppState extends ChangeNotifier {
     _disposed = true;
     _playToken++;
     _searchToken++;
+    _watchdogTimer?.cancel();
+    _statsTimer?.cancel();
+    _savePlaybackTimer?.cancel();
+    _sleepTimer?.cancel();
+    _desktopLyricDebounce?.cancel();
+    _platformSub?.cancel();
+    try {
+      WidgetsBinding.instance.removeObserver(this);
+    } catch (_) {}
+    unawaited(_lyricStore.flush());
     final bridge = _playbackBridge;
     if (bridge != null) {
       bridge

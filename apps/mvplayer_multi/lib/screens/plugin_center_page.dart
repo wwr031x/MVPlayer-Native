@@ -4,6 +4,7 @@ import '../core/app_state.dart';
 import '../core/plugin_system.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import 'stats_page.dart';
 
 /// 跨端插件中心：按类型分组管理声明式插件（主题 / 可视化 / 歌词 / 工具栏 / 数据面板）。
 class PluginCenterPage extends StatefulWidget {
@@ -227,7 +228,8 @@ class _PluginCenterPageState extends State<PluginCenterPage> {
                         const Text(
                           '跨端版使用声明式插件包（JSON / .mvplugin / 含 plugin.json 的 zip），可调整主题强调色、歌词字号与光晕、'
                           '可视化节拍律动色板、工具快捷命令与数据面板；不执行任意代码，安全且可审计。'
-                          '同一种类型同时只生效优先级最高的已启用插件。',
+                          '同一种类型同时只生效优先级最高的已启用插件；Windows 端 DLL 插件（MuseViz / Overlay / Stats / Theme / Tools / 各平台音源）'
+                          '在 macOS 均以官方内置跨端等价实现提供，可单独启停与持久化。',
                           style: TextStyle(fontSize: 12, color: AppColors.muted, height: 1.5),
                         ),
                         const SizedBox(height: 13),
@@ -248,12 +250,19 @@ class _PluginCenterPageState extends State<PluginCenterPage> {
                               fontSize: 13,
                               onTap: _busy ? null : _importUrlDialog,
                             ),
+                            GhostButton(
+                              label: '打开插件目录',
+                              icon: Icons.folder_open_rounded,
+                              fontSize: 13,
+                              onTap: () => app.openPluginDir(),
+                            ),
                           ],
                         ),
                       ],
                     ),
                   ),
                   const SizedBox(height: 18),
+                  _buildOfficialTools(context, app, accent),
                   for (final type in PluginType.values) ..._buildGroup(app, type, accent),
                   const SizedBox(height: 4),
                   const SectionTitle('插件包格式'),
@@ -298,7 +307,8 @@ class _PluginCenterPageState extends State<PluginCenterPage> {
                         const SizedBox(height: 10),
                         const Text(
                           'type 可选：theme（accent）· visualizer（visualIntensity、palette）· lyric（lyricScale、lyricGlow）· '
-                          'tools（actions：clear_lyric_cache / toggle_translation / cycle_play_mode / clear_search_history / clear_recent）· stats。',
+                          'tools（actions：mute / copy-title / open-dir / vol-up / vol-down / clear_lyric_cache / toggle_translation / '
+                          'cycle_play_mode / clear_search_history / clear_recent）· stats。platform 与 overlay 为官方保留类型。',
                           style: TextStyle(fontSize: 11.5, color: AppColors.muted, height: 1.5),
                         ),
                       ],
@@ -347,18 +357,119 @@ class _PluginCenterPageState extends State<PluginCenterPage> {
     ];
   }
 
+  Widget _buildOfficialTools(BuildContext context, AppState app, Color accent) {
+    final actions = app.toolActions;
+    final statsOn = app.statsPluginEnabled;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SectionTitle('官方工具命令', subtitle: '由 Tools 插件提供 · 快捷键 Cmd/Ctrl+Alt+M / C / O / ↑ / ↓'),
+        GlassCard(
+          solid: true,
+          padding: const EdgeInsets.all(14),
+          accent: accent,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (actions.isEmpty)
+                const Text(
+                  '工具插件已全部停用：启用「官方工具 · 快捷命令」后可在此运行静音、复制歌曲信息、打开目录与音量调节命令。',
+                  style: TextStyle(fontSize: 12, color: AppColors.muted, height: 1.5),
+                )
+              else
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final a in actions)
+                      GhostButton(
+                        label: a.label,
+                        icon: _actionIcon(a.id),
+                        fontSize: 12,
+                        color: accent,
+                        onTap: () async {
+                          final msg = await app.runPluginAction(a.id);
+                          _showSnack(msg);
+                        },
+                      ),
+                  ],
+                ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  GradientButton(
+                    label: '打开运行统计页',
+                    icon: Icons.insights_rounded,
+                    fontSize: 12.5,
+                    color: accent,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                    onTap: statsOn
+                        ? () => Navigator.of(context).push(
+                              fadeSlideRoute(const StatsPage()),
+                            )
+                        : null,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      statsOn
+                          ? '官方统计插件已启用：查看本次播放、时长、内存与均衡器 8 段频段增益。'
+                          : '官方统计插件已停用：启用「官方统计 · 运行面板」后可打开运行统计页。',
+                      style: const TextStyle(fontSize: 11.5, color: AppColors.muted, height: 1.4),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+      ],
+    );
+  }
+
+  IconData _actionIcon(String id) {
+    switch (id) {
+      case 'mute':
+        return Icons.volume_off_rounded;
+      case 'copy-title':
+        return Icons.copy_rounded;
+      case 'open-dir':
+        return Icons.folder_open_rounded;
+      case 'vol-up':
+        return Icons.volume_up_rounded;
+      case 'vol-down':
+        return Icons.volume_down_rounded;
+      case 'clear_lyric_cache':
+        return Icons.cleaning_services_rounded;
+      case 'toggle_translation':
+        return Icons.translate_rounded;
+      case 'cycle_play_mode':
+        return Icons.repeat_rounded;
+      case 'clear_search_history':
+        return Icons.history_toggle_off_rounded;
+      case 'clear_recent':
+        return Icons.delete_sweep_rounded;
+    }
+    return Icons.bolt_rounded;
+  }
+
   String _typeHint(PluginType type) {
     switch (type) {
       case PluginType.theme:
-        return '覆盖或混入全局强调色';
+        return '覆盖或混入全局强调色（官方默认：琥珀）';
       case PluginType.visualizer:
-        return '增强 3D 舞台 / 莫比乌斯环 / 封面之境的节拍律动与色板';
+        return 'MuseViz 官方等价实现：解锁 Mineradio 封面 / 群唱舞台 / 莫比乌斯环与节拍色板';
       case PluginType.lyric:
-        return '调整播放页 3D 模式歌词的字号与光晕';
+        return '调整播放页歌词的字号与光晕（第三方插件）';
       case PluginType.tools:
-        return '在设置页提供可点击的快捷命令';
+        return '提供静音、复制歌曲信息、打开插件目录、音量调节与快捷命令';
       case PluginType.stats:
-        return '在设置页展示本机聆听数据面板';
+        return '在插件中心与设置页展示运行统计面板入口';
+      case PluginType.platform:
+        return '四平台音源插件：停用后对应平台的搜索、歌单与取流入口隐藏';
+      case PluginType.overlay:
+        return '官方叠加层：播放页与可视化舞台显示时钟与节拍点';
     }
   }
 }

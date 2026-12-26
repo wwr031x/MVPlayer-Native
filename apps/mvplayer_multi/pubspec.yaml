@@ -1,7 +1,7 @@
 name: mvplayer
-description: "MVPlayer 跨端音乐播放器 —— Android / iOS / macOS 同源 Flutter 实现（v0.5.0）"
+description: "MVPlayer 跨端音乐播放器 —— Android / iOS / macOS 同源 Flutter 实现（v0.6.0，macOS 功能对齐 Windows v1.0.7）"
 publish_to: 'none'
-version: 0.5.0+5
+version: 0.6.0+6
 
 environment:
   sdk: ^3.5.4
@@ -26,6 +26,8 @@ dependencies:
 
 dev_dependencies:
   flutter_test:
+    sdk: flutter
+  integration_test:
     sdk: flutter
   flutter_lints: ^4.0.0
 

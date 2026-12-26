@@ -194,11 +194,15 @@ class LyricLine {
       LyricLine(time: time, text: text, translation: t);
 }
 
-enum PlayMode { sequence, repeatOne, shuffle, infinite }
+/// 播放模式。与 Windows v1.0.7 对齐：列表循环（默认）/ 单曲循环 / 随机播放 / 顺序播放，
+/// 另保留跨端既有「无限播放」（播完自动扩充相似歌曲，Windows 为 Ctrl+I 独立开关）。
+enum PlayMode { listLoop, sequence, repeatOne, shuffle, infinite }
 
 extension PlayModeX on PlayMode {
   String get label {
     switch (this) {
+      case PlayMode.listLoop:
+        return '列表循环';
       case PlayMode.sequence:
         return '顺序播放';
       case PlayMode.repeatOne:
@@ -212,6 +216,8 @@ extension PlayModeX on PlayMode {
 
   String get hint {
     switch (this) {
+      case PlayMode.listLoop:
+        return '按队列顺序播放，播完从头循环';
       case PlayMode.sequence:
         return '按队列顺序播放，播完停止';
       case PlayMode.repeatOne:
@@ -225,6 +231,8 @@ extension PlayModeX on PlayMode {
 
   IconData get icon {
     switch (this) {
+      case PlayMode.listLoop:
+        return Icons.repeat_rounded;
       case PlayMode.sequence:
         return Icons.format_list_numbered_rounded;
       case PlayMode.repeatOne:
@@ -238,29 +246,53 @@ extension PlayModeX on PlayMode {
 
   PlayMode get nextMode {
     switch (this) {
-      case PlayMode.sequence:
+      case PlayMode.listLoop:
         return PlayMode.repeatOne;
       case PlayMode.repeatOne:
         return PlayMode.shuffle;
       case PlayMode.shuffle:
+        return PlayMode.sequence;
+      case PlayMode.sequence:
         return PlayMode.infinite;
       case PlayMode.infinite:
-        return PlayMode.sequence;
+        return PlayMode.listLoop;
     }
+  }
+
+  static PlayMode fromName(String? raw) {
+    for (final m in PlayMode.values) {
+      if (m.name == raw) return m;
+    }
+    return PlayMode.listLoop;
   }
 }
 
-enum VisualMode { stage, mobius, cover }
+enum VisualMode { stage, cover, chorus, mobius }
 
 extension VisualModeX on VisualMode {
   String get label {
     switch (this) {
       case VisualMode.stage:
         return '3D 舞台';
+      case VisualMode.cover:
+        return 'Mineradio 封面';
+      case VisualMode.chorus:
+        return '群唱舞台';
       case VisualMode.mobius:
         return '莫比乌斯环';
+    }
+  }
+
+  String get hint {
+    switch (this) {
+      case VisualMode.stage:
+        return '内置 3D 舞台，三封面随节拍起伏';
       case VisualMode.cover:
-        return '封面之境';
+        return '专辑封面化成粒子丝绸，随节拍起伏与涟漪';
+      case VisualMode.chorus:
+        return '歌词固定在三维声场，换句时镜头飞跃到下一句';
+      case VisualMode.mobius:
+        return '全息霓光莫比乌斯环，随节拍起伏与流光巡行';
     }
   }
 
@@ -268,12 +300,18 @@ extension VisualModeX on VisualMode {
     switch (this) {
       case VisualMode.stage:
         return Icons.auto_awesome_rounded;
-      case VisualMode.mobius:
-        return Icons.all_inclusive_rounded;
       case VisualMode.cover:
         return Icons.album_rounded;
+      case VisualMode.chorus:
+        return Icons.groups_rounded;
+      case VisualMode.mobius:
+        return Icons.all_inclusive_rounded;
     }
   }
+
+  /// MuseViz 官方插件提供的三种舞台模式（停用插件时回退到内置 3D 舞台）。
+  bool get requiresMuseViz =>
+      this == VisualMode.cover || this == VisualMode.chorus || this == VisualMode.mobius;
 
   static VisualMode fromName(String? raw) {
     for (final m in VisualMode.values) {
@@ -281,6 +319,110 @@ extension VisualModeX on VisualMode {
     }
     return VisualMode.stage;
   }
+}
+
+/// 平台歌单（我的歌单 / 搜索结果）。
+class Playlist {
+  final String id;
+  final MusicSource source;
+  final String name;
+  final String? coverUrl;
+  final int trackCount;
+  final String creator;
+  final String kind; // mine / search
+  final String meta; // liked 表示「我喜欢」虚拟歌单
+  final String sub;
+
+  const Playlist({
+    required this.id,
+    required this.source,
+    required this.name,
+    this.coverUrl,
+    this.trackCount = 0,
+    this.creator = '',
+    this.kind = 'mine',
+    this.meta = '',
+    this.sub = '',
+  });
+
+  String get key => '${source.name}:$id';
+
+  Playlist copyWith({
+    String? name,
+    String? coverUrl,
+    int? trackCount,
+    String? creator,
+    String? sub,
+  }) {
+    return Playlist(
+      id: id,
+      source: source,
+      name: name ?? this.name,
+      coverUrl: coverUrl ?? this.coverUrl,
+      trackCount: trackCount ?? this.trackCount,
+      creator: creator ?? this.creator,
+      kind: kind,
+      meta: meta,
+      sub: sub ?? this.sub,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'source': source.name,
+        'name': name,
+        'coverUrl': coverUrl,
+        'trackCount': trackCount,
+        'creator': creator,
+        'kind': kind,
+        'meta': meta,
+        'sub': sub,
+      };
+
+  factory Playlist.fromJson(Map<String, dynamic> json) => Playlist(
+        id: '${json['id'] ?? ''}',
+        source: MusicSourceX.fromStorage(json['source'] as String?),
+        name: '${json['name'] ?? '未命名歌单'}',
+        coverUrl: json['coverUrl'] as String?,
+        trackCount: (json['trackCount'] as num?)?.toInt() ?? 0,
+        creator: '${json['creator'] ?? ''}',
+        kind: '${json['kind'] ?? 'mine'}',
+        meta: '${json['meta'] ?? ''}',
+        sub: '${json['sub'] ?? ''}',
+      );
+}
+
+/// 本机自建歌单（持久化在应用私有存储，不随安装包分发）。
+class LocalPlaylist {
+  final String id;
+  String name;
+  final List<Song> songs;
+  final int createdAt;
+
+  LocalPlaylist({
+    required this.id,
+    required this.name,
+    List<Song>? songs,
+    int? createdAt,
+  })  : songs = songs ?? [],
+        createdAt = createdAt ?? DateTime.now().millisecondsSinceEpoch;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'songs': songs.map((e) => e.toJson()).toList(),
+        'createdAt': createdAt,
+      };
+
+  factory LocalPlaylist.fromJson(Map<String, dynamic> json) => LocalPlaylist(
+        id: '${json['id'] ?? ''}',
+        name: '${json['name'] ?? '未命名歌单'}',
+        songs: ((json['songs'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => Song.fromJson(e.map((k, v) => MapEntry('$k', v))))
+            .toList(),
+        createdAt: (json['createdAt'] as num?)?.toInt(),
+      );
 }
 
 class SearchNotice {

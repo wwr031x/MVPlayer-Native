@@ -2,13 +2,17 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'core/app_info.dart';
 import 'core/app_state.dart';
+import 'core/platform_services.dart';
 import 'core/playback_service.dart';
 import 'screens/home_shell.dart';
 import 'theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  unawaited(PlatformServices.instance.setWindowTitle(kAppProduct));
+  unawaited(PlatformServices.instance.setMinSize(960, 640));
   final bridge = PlaybackBridge();
   final handler = await initPlaybackService(bridge);
   final state = AppState(playbackBridge: bridge, audioHandler: handler);
@@ -50,10 +54,18 @@ class _MvPlayerAppState extends State<MvPlayerApp> {
     return AppScope(
       state: _state,
       child: MaterialApp(
-        title: 'MVPlayer',
+        title: kAppProduct,
         debugShowCheckedModeBanner: false,
         theme: buildAppTheme(),
         scaffoldMessengerKey: _state.messengerKey,
+        builder: (context, child) {
+          final app = AppScope.of(context);
+          final mq = MediaQuery.of(context);
+          return MediaQuery(
+            data: mq.copyWith(textScaler: TextScaler.linear(app.fontScale)),
+            child: child ?? const SizedBox.shrink(),
+          );
+        },
         home: const HomeShell(),
       ),
     );

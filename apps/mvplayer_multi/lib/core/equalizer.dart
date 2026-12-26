@@ -1,4 +1,4 @@
-/// 跨端 10 段均衡器：频率与预设与 Windows 端 Equalizer.cs 对齐。
+/// 跨端 10 段均衡器：频率与预设与 Windows 端 Equalizer.cs / Settings.cs 对齐。
 library;
 
 const List<double> kEqFrequencies = [
@@ -38,13 +38,30 @@ class EqPreset {
   const EqPreset(this.key, this.label, this.gains);
 }
 
+/// 22 个预设逐项对齐 Windows v1.0.7 `Settings.Presets`（键名保持跨端旧键以兼容已有本地数据）。
 const List<EqPreset> kEqPresets = [
-  EqPreset('flat', '默认', [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+  EqPreset('flat', '平直', [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+  EqPreset('pop', '流行', [-1, -1, 0, 2, 4, 4, 2, 0, -1, -1]),
+  EqPreset('rock', '摇滚', [4, 3, 2, 0, -1, -1, 0, 2, 3, 4]),
+  EqPreset('vocal', '人声', [-2, -2, -1, 1, 3, 4, 4, 2, 0, -2]),
   EqPreset('bass', '低音增强', [6, 5, 4, 2, 0, 0, 0, 0, 0, 0]),
-  EqPreset('vocal', '人声清晰', [-2, -1, 0, 2, 4, 4, 3, 1, 0, 0]),
-  EqPreset('classical', '古典', [4, 3, 1, 0, 0, 0, 0, 2, 3, 4]),
-  EqPreset('rock', '摇滚', [5, 4, 2, 0, -1, 0, 2, 3, 4, 4]),
-  EqPreset('electronic', '电子', [5, 3, 0, -1, 1, 2, 3, 5, 5, 4]),
+  EqPreset('treble', '高音增强', [0, 0, 0, 0, 0, 1, 2, 4, 5, 6]),
+  EqPreset('soft', '柔和', [2, 1, 0, -1, -2, -2, -1, 0, 1, 2]),
+  EqPreset('electronic', '电子', [5, 4, 1, 0, -1, 1, 0, 2, 4, 5]),
+  EqPreset('classical', '古典', [3, 2, 1, 0, 0, 0, -1, 1, 2, 3]),
+  EqPreset('jazz', '爵士', [3, 2, 1, 2, -1, -1, 0, 1, 2, 3]),
+  EqPreset('acoustic', '原声', [-1, 0, 1, 2, 2, 2, 1, 0, -1, -1]),
+  EqPreset('midnight', '深夜', [-3, -2, -1, 0, 1, 2, 1, 0, -2, -3]),
+  EqPreset('heavybass', '重低音', [8, 7, 5, 2, 0, -1, 0, 0, 0, 0]),
+  EqPreset('party', '派对', [5, 4, 2, 0, 1, 2, 3, 4, 4, 3]),
+  EqPreset('hiphop', '嘻哈', [7, 6, 3, 0, -1, 1, 2, 3, 4, 3]),
+  EqPreset('folk', '民谣', [-1, -1, 0, 1, 3, 3, 2, 1, 0, -1]),
+  EqPreset('metal', '金属', [5, 4, 1, -2, -3, -1, 2, 4, 5, 5]),
+  EqPreset('light', '轻音乐', [2, 1, 0, 0, 1, 2, 2, 1, 0, 1]),
+  EqPreset('car', '车载', [4, 3, 2, -1, -2, 0, 1, 2, 3, 4]),
+  EqPreset('headphone', '耳机', [2, 3, 1, 0, 1, 2, 1, 2, 3, 2]),
+  EqPreset('speaker', '外放', [-3, -2, 0, 2, 5, 5, 3, 1, 0, -1]),
+  EqPreset('midnightvocal', '深夜人声', [-4, -3, -1, 1, 3, 4, 3, 1, -1, -3]),
 ];
 
 EqPreset? eqPresetByKey(String key) {

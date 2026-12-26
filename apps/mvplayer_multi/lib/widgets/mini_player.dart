@@ -45,6 +45,42 @@ class _MiniPlayerState extends State<MiniPlayer> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (app.loadError != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6, left: 8, right: 8),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(11, 5, 6, 5),
+                decoration: BoxDecoration(
+                  color: fade(AppColors.pink, 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: fade(AppColors.pink, 0.42)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.error_outline_rounded, size: 15, color: AppColors.pink),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        '播放失败：${app.loadError}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 11.5, color: AppColors.soft),
+                      ),
+                    ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () => app.retryPlayback(),
+                      child: const Text('重试', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.pink)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ValueListenableBuilder<Duration>(
             valueListenable: app.positionNotifier,
             builder: (context, pos, __) {
@@ -238,9 +274,19 @@ class _MiniPlayerState extends State<MiniPlayer> {
                             ),
                             if (veryWide) ...[
                               const SizedBox(width: 4),
-                              const Icon(Icons.volume_up_rounded, size: 18, color: AppColors.soft),
+                              WinIconButton(
+                                icon: app.muted || app.volume <= 0.001
+                                    ? Icons.volume_off_rounded
+                                    : (app.volume < 0.5
+                                        ? Icons.volume_down_rounded
+                                        : Icons.volume_up_rounded),
+                                tooltip: app.muted ? '取消静音' : '静音',
+                                size: 30,
+                                color: app.muted ? AppColors.pink : AppColors.soft,
+                                onTap: () => app.toggleMute(),
+                              ),
                               SizedBox(
-                                width: 92,
+                                width: 86,
                                 child: SliderTheme(
                                   data: SliderTheme.of(context).copyWith(
                                     trackHeight: 3,
@@ -251,9 +297,20 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                     overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
                                   ),
                                   child: Slider(
-                                    value: app.volume.clamp(0.0, 1.0),
-                                    onChanged: (v) => app.setVolume(v),
+                                    value: (app.muted ? 0.0 : app.volume).clamp(0.0, 1.0),
+                                    onChanged: (v) {
+                                      if (app.muted) app.toggleMute();
+                                      app.setVolume(v);
+                                    },
                                   ),
+                                ),
+                              ),
+                              const SizedBox(width: 2),
+                              SizedBox(
+                                width: 30,
+                                child: Text(
+                                  '${((app.muted ? 0 : app.volume) * 100).round()}%',
+                                  style: const TextStyle(fontSize: 10, color: AppColors.dim),
                                 ),
                               ),
                             ],
@@ -313,6 +370,7 @@ class _MiniPlayerState extends State<MiniPlayer> {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () => _openNowPlaying(context),
+            onSecondaryTapDown: (d) => showSongContextMenu(context, song, position: d.globalPosition),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.center,
@@ -377,7 +435,7 @@ class _MiniPlayerState extends State<MiniPlayer> {
         child: InkWell(
           onTap: app.togglePlay,
           child: Center(
-            child: app.loading
+            child: (app.loading || app.buffering)
                 ? SizedBox(
                     width: size * 0.38,
                     height: size * 0.38,
