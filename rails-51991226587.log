@@ -1,0 +1,45 @@
+
+Running pod install...                                              5.8s
+Building macOS application...                                   
+/Users/runner/.pub-cache/hosted/pub.dev/audio_session-0.1.25/macos/audio_session/Sources/audio_session/AudioSessionPlugin.m:14:5: warning: expression result unused [-Wunused-value]
+   14 |     [[AudioSessionPlugin alloc] initWithRegistrar:registrar];
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1 warning generated.
+integration_test/macos_full_player_test.dart:456:28: Error: Too few positional arguments: 1 required, 0 given.
+  }, timeout: const Timeout(minutes: 5));
+                           ^
+../../../../../.pub-cache/hosted/pub.dev/test_api-0.7.2/lib/src/backend/configuration/timeout.dart:48:9: Context: Found this candidate, but the arguments don't match.
+  const Timeout(this.duration) : scaleFactor = null;
+        ^^^^^^^
+Target kernel_snapshot_program failed: Exception
+
+Command PhaseScriptExecution failed with a nonzero exit code
+warning: Run script build phase 'Run Script' will be run during every build because it does not specify any outputs. To address this issue, either add output dependencies to the script phase, or configure it to run in every build by unchecking "Based on dependency analysis" in the script phase. (in target 'Flutter Assemble' from project 'Runner')
+** BUILD FAILED **
+
+::group::❌ loading /Users/runner/work/MVPlayer-Native/MVPlayer-Native/apps/mvplayer_multi/integration_test/macos_full_player_test.dart (failed)
+Error: Build process failed
+package:flutter_tools/src/base/common.dart 10:3                    throwToolExit
+package:flutter_tools/src/macos/build_macos.dart 200:5             buildMacOS
+===== asynchronous gap ===========================
+package:flutter_tools/src/macos/macos_device.dart 75:5             MacOSDevice.buildForDevice
+===== asynchronous gap ===========================
+package:flutter_tools/src/desktop_device.dart 121:7                DesktopDevice.startApp
+===== asynchronous gap ===========================
+package:flutter_tools/src/test/integration_test_device.dart 55:39  IntegrationTestTestDevice.start
+TimeoutException after 0:12:00.000000: Test timed out after 12 minutes.
+package:test_api/src/backend/invoker.dart 338:28  Invoker._handleError.<fn>
+dart:async/zone.dart 1391:47                      _rootRun
+dart:async/zone.dart 1301:19                      _CustomZone.run
+package:test_api/src/backend/invoker.dart 336:10  Invoker._handleError
+package:test_api/src/backend/invoker.dart 291:9   Invoker.heartbeat.<fn>.<fn>
+dart:async/zone.dart 1399:13                      _rootRun
+dart:async/zone.dart 1301:19                      _CustomZone.run
+package:test_api/src/backend/invoker.dart 290:38  Invoker.heartbeat.<fn>
+dart:async-patch/timer_patch.dart 18:15           Timer._createTimer.<fn>
+dart:isolate-patch/timer_impl.dart 398:19         _Timer._runTimers
+dart:isolate-patch/timer_impl.dart 429:5          _Timer._handleMessage
+dart:isolate-patch/isolate_patch.dart 184:12      _RawReceivePort._handleMessage
+::endgroup::
+
+::error::0 tests passed, 1 failed.
