@@ -194,7 +194,7 @@ class _SearchPageState extends State<SearchPage> {
       (MusicSource.netease, '网易云'),
       (MusicSource.qq, 'QQ音乐'),
       (MusicSource.kugou, '酷狗'),
-      (MusicSource.qishui, '汽水 · 适配中'),
+      (MusicSource.qishui, '汽水'),
     ];
     return ListView.separated(
       scrollDirection: Axis.horizontal,
@@ -327,10 +327,10 @@ class _SearchPageState extends State<SearchPage> {
                 ],
               ),
               SizedBox(height: 9),
-              _Bullet(text: '各来源结果轮流交错展示，完整看完三个平台的命中'),
+              _Bullet(text: '各来源结果轮流交错展示，完整看完四个平台的命中'),
               _Bullet(text: '同名歌曲按“歌名 + 主歌手”软去重合并，优先保留可直接播放的网易云音源'),
-              _Bullet(text: '带 VIP 标签的歌曲需要会员；带“需登录”标签的 QQ / 酷狗歌曲点播时会自动到网易云匹配同名曲'),
-              _Bullet(text: '汽水音乐跨端签名与登录仍在适配中，Windows 版已完整接入'),
+              _Bullet(text: '带 VIP 标签的歌曲需要对应平台会员；可到「设置 → 账号登录」扫码或粘贴 Cookie 登录'),
+              _Bullet(text: 'QQ / 酷狗 / 汽水暂不可播时会自动到网易云匹配同名曲播放'),
             ],
           ),
         ),

@@ -306,6 +306,11 @@ class _NowPlayingPageState extends State<NowPlayingPage>
       accent: app.accentNotifier,
       song: song,
       playing: app.playing,
+      intensity: app.visualIntensity,
+      palette: app.visualPalette,
+      pluginLabel: app.visualPalette == null && app.visualIntensity == 1.0
+          ? null
+          : 'MuseViz ×${app.visualIntensity.toStringAsFixed(2)}',
     );
   }
 
@@ -318,6 +323,8 @@ class _NowPlayingPageState extends State<NowPlayingPage>
       loading: app.lyricsLoading,
       songKey: song.key,
       onSeek: app.seek,
+      scale: app.lyricScale,
+      glow: app.lyricGlow,
     );
     if (app.loadError == null) return panel;
     return Column(

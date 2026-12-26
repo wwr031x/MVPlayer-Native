@@ -1,8 +1,8 @@
 # MVPlayer Native
 
-> 当前版本：**v1.0.6 测试版** · Windows 10/11 · macOS / iOS / Android 跨端版 v0.2.0 · MIT License
+> 当前版本：**v1.0.6 测试版**（Windows） · macOS / iOS / Android 跨端版 **v0.3.0** · MIT License
 
-Windows 端使用纯 .NET Framework 4.8 / WinForms 原生编写，通过 `csc.exe` 单文件编译，**不依赖 Electron / Node / WebView2 运行时**。界面全部由 GDI+ 即时模式自绘，音频走 WPF `MediaPlayer` / waveOut 双后端与本地代理。macOS / iOS / Android 使用同源 Flutter 工程（`apps/mvplayer_multi`），支持本地音乐、后台播放与锁屏控制。
+Windows 端使用纯 .NET Framework 4.8 / WinForms 原生编写，通过 `csc.exe` 单文件编译，**不依赖 Electron / Node / WebView2 运行时**。界面全部由 GDI+ 即时模式自绘，音频走 WPF `MediaPlayer` / waveOut 双后端与本地代理。macOS / iOS / Android 使用同源 Flutter 工程（`apps/mvplayer_multi`），支持四平台搜索与账号登录（扫码 / Cookie）、汽水音乐免登录取流、本地音乐、后台播放、锁屏控制、声明式插件中心与 10 段 EQ 均衡器。
 
 > ⚠️ **免责声明**
 > 本项目仅用于个人学习、研究与界面/音频技术交流，**不提供、不存储、不传播任何音乐音频资源**。
@@ -39,13 +39,21 @@ Windows 端使用纯 .NET Framework 4.8 / WinForms 原生编写，通过 `csc.ex
 
 系统要求：Windows 10 及以上（自带 .NET Framework 4.8 与 WPF 程序集），无需额外安装运行时。
 
-### 跨端版本（v0.2.0）
+### 跨端版本（v0.3.0）
 
 到 [Releases](../../releases) 或官网「多端下载」查看对应安装包：
 
-- **macOS**：下载 `MVPlayer-0.2.0-macos.zip`，解压得到 `MVPlayer.app`；首次打开若被 Gatekeeper 拦截，请右键选择「打开」，或执行 `xattr -dr com.apple.quarantine MVPlayer.app`。
-- **iOS**：下载 `MVPlayer-0.2.0-ios-unsigned.ipa`（未签名构建），需要借助 AltStore / Sideloadly 等工具使用自己的 Apple ID 自签安装。
-- **Android**：下载 `MVPlayer-0.2.0-android.apk`，允许「安装未知来源应用」后直接安装（最低 Android 6.0）。
+- **macOS**：下载 `MVPlayer-0.3.0-macos.zip`，解压得到 `MVPlayer.app`；首次打开若被 Gatekeeper 拦截，请右键选择「打开」，或执行 `xattr -dr com.apple.quarantine MVPlayer.app`。
+- **iOS**：下载 `MVPlayer-0.3.0-ios-unsigned.ipa`（未签名构建），需要借助 AltStore / Sideloadly 等工具使用自己的 Apple ID 自签安装。
+- **Android**：下载 `MVPlayer-0.3.0-android.apk`，允许「安装未知来源应用」后直接安装（最低 Android 6.0）。
+
+跨端版 v0.3.0 新增：
+
+- **汽水音乐**：免登录搜索 / 取流 / 歌词（API 3.5s → beta 2.8s 双通道），支持抖音扫码或粘贴 Cookie 登录；
+- **多平台账号登录**：网易云（扫码 / Cookie，登录后 eapi 会员取流）、QQ 音乐（Cookie，CgiGetVkey 取流）、酷狗（扫码 / Cookie，kgcloud 取流）、汽水（扫码 / Cookie）；Cookie 只保存在本机应用私有存储，不随安装包分发；
+- **跨端插件中心**：官方内置 5 个声明式插件（主题 / 可视化 / 歌词 / 工具栏 / 数据面板），支持从文件（JSON / `.mvplugin` / zip）或网址导入第三方插件，效果实时生效；
+- **10 段 EQ 均衡器**：Android 使用 `DynamicsProcessing`（10 段，低版本回退系统 `Equalizer`）；iOS / macOS 通过随工程携带的 `packages/just_audio` 注入 `MTAudioProcessingTap` 10 段峰值滤波 + 自动预衰减 + tanh 软限幅；6 套预设与自定义推子，参数本机持久化；
+- QQ / 酷狗 / 汽水不可播时仍会自动换源到网易云同名曲。跨端版不支持加载 Windows 的 .NET DLL 插件，插件格式见 `apps/mvplayer_multi/README.md`。
 
 > 程序未做代码签名，首次运行 SmartScreen 可能提示「未知发布者」，选择「更多信息 → 仍要运行」即可。
 

@@ -12,6 +12,8 @@ class LyricPanel extends StatefulWidget {
   final bool loading;
   final String songKey;
   final ValueChanged<Duration>? onSeek;
+  final double scale;
+  final double glow;
 
   const LyricPanel({
     super.key,
@@ -22,6 +24,8 @@ class LyricPanel extends StatefulWidget {
     required this.loading,
     required this.songKey,
     this.onSeek,
+    this.scale = 1.0,
+    this.glow = 1.0,
   });
 
   @override
@@ -161,7 +165,9 @@ class _LyricPanelState extends State<LyricPanel> {
                           duration: const Duration(milliseconds: 280),
                           curve: Curves.easeOutCubic,
                           style: TextStyle(
-                            fontSize: current ? 18.5 : 13.6,
+                            fontSize: current
+                                ? 18.5 * widget.scale
+                                : 13.6 * (0.55 + 0.45 * widget.scale),
                             fontWeight: current ? FontWeight.w800 : FontWeight.w500,
                             color: textColor,
                             height: 1.28,
@@ -169,8 +175,8 @@ class _LyricPanelState extends State<LyricPanel> {
                             shadows: current
                                 ? [
                                     Shadow(
-                                      color: fade(accent, 0.45),
-                                      blurRadius: 16,
+                                      color: fade(accent, (0.45 * widget.glow).clamp(0.0, 0.95)),
+                                      blurRadius: 16 * widget.glow,
                                     ),
                                   ]
                                 : null,
@@ -193,7 +199,9 @@ class _LyricPanelState extends State<LyricPanel> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: current ? 12.2 : 10.8,
+                                fontSize: current
+                                    ? 12.2 * (0.75 + 0.25 * widget.scale)
+                                    : 10.8,
                                 fontWeight: current ? FontWeight.w600 : FontWeight.w400,
                                 color: current
                                     ? Color.lerp(accent, Colors.white, 0.55)

@@ -99,7 +99,7 @@ class DiscoverPage extends StatelessWidget {
                         border: Border.all(color: fade(AppColors.cyan, 0.36), width: 0.7),
                       ),
                       child: const Text(
-                        'v0.2.0 预览版',
+                        'v0.3.0 测试版',
                         maxLines: 1,
                         style: TextStyle(
                           fontSize: 9.5,
@@ -177,7 +177,7 @@ class DiscoverPage extends StatelessWidget {
                     spacing: 6,
                     runSpacing: 6,
                     children: [
-                      TagPill('跨端预览版', color: AppColors.cyan),
+                      TagPill('跨端测试版', color: AppColors.cyan),
                       TagPill('Flutter 同源', color: AppColors.violet),
                       TagPill('三端开发中', color: AppColors.green),
                     ],
@@ -373,7 +373,7 @@ class DiscoverPage extends StatelessWidget {
         Icons.travel_explore_rounded,
         AppColors.cyan,
         '三源聚合搜索',
-        '网易云、QQ音乐、酷狗并行检索，同名曲跨源软去重合并，优先保留可免登录播放的网易云音源。',
+        '网易云、QQ音乐、酷狗、汽水音乐四平台并行检索，同名曲跨源软去重合并，优先保留可免登录播放的网易云音源。',
       ),
       (
         Icons.auto_awesome_rounded,
@@ -391,7 +391,7 @@ class DiscoverPage extends StatelessWidget {
         Icons.swap_horiz_rounded,
         AppColors.green,
         '失败自动换源',
-        'QQ音乐、酷狗需登录取流的歌曲，点播时自动到网易云匹配同名曲切换播放，减少点空。',
+        '任一平台暂不可播时自动到网易云匹配同名曲切换播放；登录后 QQ / 酷狗 / 汽水可直接走会员取流。',
       ),
     ];
     return LayoutBuilder(
@@ -483,11 +483,11 @@ class DiscoverPage extends StatelessWidget {
             style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppColors.cyan),
           ),
           const SizedBox(height: 8),
-          _roadRow(Icons.check_circle_rounded, AppColors.green, '已完成：聚合搜索、歌词、3 种可视化、队列、收藏与最近播放、本地持久化'),
+          _roadRow(Icons.check_circle_rounded, AppColors.green, '已完成：四平台聚合搜索、歌词、3 种可视化、队列、收藏与最近播放、本地持久化'),
           const SizedBox(height: 6),
-          _roadRow(Icons.pending_rounded, AppColors.amber, '下一阶段：网易云扫码登录、QQ/酷狗/汽水取流登录、插件系统、后台播放与系统媒体控制'),
+          _roadRow(Icons.check_circle_rounded, AppColors.green, '0.3.0：四平台登录（扫码 / Cookie）、会员取流、汽水音乐接入、跨端插件中心与 10 段 EQ 均衡器'),
           const SizedBox(height: 6),
-          _roadRow(Icons.info_outline_rounded, AppColors.muted, '预览版：QQ/酷狗点播会自动换源到网易云同名曲；汽水音乐跨端签名适配中'),
+          _roadRow(Icons.info_outline_rounded, AppColors.muted, 'QQ / 酷狗 / 汽水暂不可播时仍会自动换源到网易云同名曲'),
         ],
       ),
     );

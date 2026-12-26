@@ -14,6 +14,9 @@ class VisualizerPanel extends StatelessWidget {
   final ValueNotifier<Color> accent;
   final Song? song;
   final bool playing;
+  final double intensity;
+  final List<Color>? palette;
+  final String? pluginLabel;
 
   const VisualizerPanel({
     super.key,
@@ -23,6 +26,9 @@ class VisualizerPanel extends StatelessWidget {
     required this.accent,
     required this.song,
     required this.playing,
+    this.intensity = 1.0,
+    this.palette,
+    this.pluginLabel,
   });
 
   @override
@@ -31,18 +37,39 @@ class VisualizerPanel extends StatelessWidget {
     switch (mode) {
       case VisualMode.stage:
         canvas = CustomPaint(
-          painter: StagePainter(beat: beat, phase: phase, accent: accent),
+          painter: StagePainter(
+            beat: beat,
+            phase: phase,
+            accent: accent,
+            intensity: intensity,
+            palette: palette,
+          ),
           size: Size.infinite,
         );
         break;
       case VisualMode.mobius:
         canvas = CustomPaint(
-          painter: MobiusPainter(beat: beat, phase: phase, accent: accent),
+          painter: MobiusPainter(
+            beat: beat,
+            phase: phase,
+            accent: accent,
+            intensity: intensity,
+            palette: palette,
+          ),
           size: Size.infinite,
         );
         break;
       case VisualMode.cover:
-        canvas = CoverHalo(mode: mode, beat: beat, phase: phase, accent: accent, song: song, playing: playing);
+        canvas = CoverHalo(
+          mode: mode,
+          beat: beat,
+          phase: phase,
+          accent: accent,
+          song: song,
+          playing: playing,
+          intensity: intensity,
+          palette: palette,
+        );
         break;
     }
     return ValueListenableBuilder<Color>(
@@ -81,12 +108,19 @@ class VisualizerPanel extends StatelessWidget {
                     children: [
                       Icon(mode.icon, size: 12, color: color),
                       const SizedBox(width: 5),
-                      Text(
-                        '${mode.label} · 节拍驱动',
-                        style: TextStyle(
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 210),
+                        child: Text(
+                          pluginLabel == null
+                              ? '${mode.label} · 节拍驱动'
+                              : '${mode.label} · $pluginLabel',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
                           fontSize: 10.5,
-                          color: fade(Colors.white, 0.86),
-                          fontWeight: FontWeight.w600,
+                            color: fade(Colors.white, 0.86),
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ],
@@ -108,6 +142,8 @@ class CoverHalo extends StatelessWidget {
   final ValueNotifier<Color> accent;
   final Song? song;
   final bool playing;
+  final double intensity;
+  final List<Color>? palette;
 
   const CoverHalo({
     super.key,
@@ -117,6 +153,8 @@ class CoverHalo extends StatelessWidget {
     required this.accent,
     required this.song,
     required this.playing,
+    this.intensity = 1.0,
+    this.palette,
   });
 
   @override
@@ -130,13 +168,13 @@ class CoverHalo extends StatelessWidget {
           children: [
             Positioned.fill(
               child: CustomPaint(
-                painter: _CoverHaloPainter(beat: beat, phase: phase, accent: accent),
+                painter: _CoverHaloPainter(beat: beat, phase: phase, accent: accent, palette: palette, intensity: intensity),
               ),
             ),
             ValueListenableBuilder<double>(
               valueListenable: beat,
               builder: (_, b, child) {
-                return Transform.scale(scale: 1.0 + 0.045 * b, child: child);
+                return Transform.scale(scale: 1.0 + 0.045 * b * intensity, child: child);
               },
               child: Container(
                 decoration: BoxDecoration(
@@ -163,14 +201,21 @@ class _CoverHaloPainter extends CustomPainter {
   final ValueNotifier<double> beat;
   final ValueNotifier<double> phase;
   final ValueNotifier<Color> accent;
+  final List<Color>? palette;
+  final double intensity;
 
-  _CoverHaloPainter({required this.beat, required this.phase, required this.accent})
-      : super(repaint: Listenable.merge([beat, phase, accent]));
+  _CoverHaloPainter({
+    required this.beat,
+    required this.phase,
+    required this.accent,
+    this.palette,
+    this.intensity = 1.0,
+  }) : super(repaint: Listenable.merge([beat, phase, accent]));
 
   @override
   void paint(Canvas canvas, Size size) {
     final c = accent.value;
-    final b = beat.value.clamp(0.0, 1.2);
+    final b = (beat.value * intensity).clamp(0.0, 1.35);
     final ph = phase.value;
     final center = Offset(size.width / 2, size.height / 2);
     final baseR = math.min(size.width, size.height) * 0.30;
@@ -192,13 +237,20 @@ class _CoverHaloPainter extends CustomPainter {
       final t = (ph + i / 3) % 1.0;
       final r = baseR * (1.10 + t * 0.62 + 0.08 * b);
       final a = (1 - t) * (0.30 + 0.32 * b);
+      final ringBase = (palette != null && palette!.isNotEmpty)
+          ? palette![i % palette!.length]
+          : c;
       canvas.drawCircle(
         center,
         r,
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.4 + 1.8 * (1 - t)
-          ..color = fade(Color.lerp(c, Colors.white, 0.25 * (1 - t))!, a)
+          ..color = fade(
+              (palette != null && palette!.isNotEmpty)
+                  ? ringBase
+                  : Color.lerp(c, Colors.white, 0.25 * (1 - t))!,
+              a)
           ..blendMode = BlendMode.plus,
       );
     }
@@ -225,13 +277,17 @@ class _CoverHaloPainter extends CustomPainter {
           Rect.fromLTWH(x - 1.6, barBase - h, 3.2, h),
           const Radius.circular(2),
         ),
-        Paint()..color = fade(c, 0.38 + 0.35 * n * b),
+        Paint()
+          ..color = fade(
+              (palette != null && palette!.isNotEmpty) ? palette![i % palette!.length] : c,
+              0.38 + 0.35 * n * b),
       );
     }
   }
 
   @override
-  bool shouldRepaint(covariant _CoverHaloPainter oldDelegate) => false;
+  bool shouldRepaint(covariant _CoverHaloPainter oldDelegate) =>
+      oldDelegate.palette != palette || oldDelegate.intensity != intensity;
 }
 
 /// 3D 舞台：透视网格 + 光束 + 频谱柱 + 上升粒子。
@@ -239,14 +295,26 @@ class StagePainter extends CustomPainter {
   final ValueNotifier<double> beat;
   final ValueNotifier<double> phase;
   final ValueNotifier<Color> accent;
+  final List<Color>? palette;
+  final double intensity;
 
-  StagePainter({required this.beat, required this.phase, required this.accent})
-      : super(repaint: Listenable.merge([beat, phase, accent]));
+  StagePainter({
+    required this.beat,
+    required this.phase,
+    required this.accent,
+    this.palette,
+    this.intensity = 1.0,
+  }) : super(repaint: Listenable.merge([beat, phase, accent]));
+
+  Color _paletteColor(Color fallback, int index) {
+    if (palette == null || palette!.isEmpty) return fallback;
+    return palette![index % palette!.length];
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
     final c = accent.value;
-    final b = beat.value.clamp(0.0, 1.2);
+    final b = (beat.value * intensity).clamp(0.0, 1.35);
     final ph = phase.value;
     final w = size.width;
     final h = size.height;
@@ -302,7 +370,8 @@ class StagePainter extends CustomPainter {
       final dir = -1.0 + i * 0.4 + math.sin(ph * math.pi * 2 + i * 1.3) * 0.12;
       final spread = w * (0.10 + 0.03 * (i % 3));
       final bx = w / 2 + dir * w * 0.34;
-      final beamColor = i.isEven ? c : Color.lerp(c, AppColors.violet, 0.55)!;
+      final beamColor = _paletteColor(
+          i.isEven ? c : Color.lerp(c, AppColors.violet, 0.55)!, i);
       final path = Path()
         ..moveTo(w / 2 + dir * 18, -12)
         ..lineTo(bx - spread, bottomY)
@@ -337,7 +406,7 @@ class StagePainter extends CustomPainter {
         Offset(px, py),
         1.0 + seed * 1.8,
         Paint()
-          ..color = fade(Color.lerp(c, Colors.white, seed)! , a)
+          ..color = fade(Color.lerp(_paletteColor(c, i), Colors.white, seed)!, a)
           ..blendMode = BlendMode.plus,
       );
     }
@@ -357,7 +426,15 @@ class StagePainter extends CustomPainter {
         ..shader = LinearGradient(
           begin: Alignment.bottomCenter,
           end: Alignment.topCenter,
-          colors: [fade(c, 0.92), fade(Color.lerp(c, AppColors.pink, 0.35)!, 0.55), fade(c, 0.05)],
+          colors: [
+            fade(_paletteColor(c, i), 0.92),
+            fade(
+                (palette != null && palette!.isNotEmpty)
+                    ? _paletteColor(c, i + 1)
+                    : Color.lerp(c, AppColors.pink, 0.35)!,
+                0.55),
+            fade(_paletteColor(c, i), 0.05),
+          ],
         ).createShader(barRect)
         ..blendMode = BlendMode.plus;
       canvas.drawRRect(
@@ -374,7 +451,8 @@ class StagePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant StagePainter oldDelegate) => false;
+  bool shouldRepaint(covariant StagePainter oldDelegate) =>
+      oldDelegate.palette != palette || oldDelegate.intensity != intensity;
 }
 
 /// 莫比乌斯环：参数化半扭转带 + 深度排序着色 + 节拍呼吸缩放。
@@ -382,9 +460,16 @@ class MobiusPainter extends CustomPainter {
   final ValueNotifier<double> beat;
   final ValueNotifier<double> phase;
   final ValueNotifier<Color> accent;
+  final List<Color>? palette;
+  final double intensity;
 
-  MobiusPainter({required this.beat, required this.phase, required this.accent})
-      : super(repaint: Listenable.merge([beat, phase, accent]));
+  MobiusPainter({
+    required this.beat,
+    required this.phase,
+    required this.accent,
+    this.palette,
+    this.intensity = 1.0,
+  }) : super(repaint: Listenable.merge([beat, phase, accent]));
 
   static const int _segs = 60;
   static const int _strips = 3;
@@ -392,7 +477,7 @@ class MobiusPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final c = accent.value;
-    final b = beat.value.clamp(0.0, 1.2);
+    final b = (beat.value * intensity).clamp(0.0, 1.35);
     final ph = phase.value;
     final w = size.width;
     final h = size.height;
@@ -482,7 +567,10 @@ class MobiusPainter extends CustomPainter {
     quads.sort((a, b) => a.depth.compareTo(b.depth));
 
     for (final q in quads) {
-      final hued = Color.lerp(c, AppColors.violet, 0.5 + 0.5 * math.sin(q.u * math.pi * 2))!;
+      final baseHue = (palette != null && palette!.isNotEmpty)
+          ? palette![((q.u % 1.0) * palette!.length).floor() % palette!.length]
+          : Color.lerp(c, AppColors.violet, 0.5 + 0.5 * math.sin(q.u * math.pi * 2))!;
+      final hued = baseHue;
       final shimmer = 0.55 + 0.45 * math.sin(q.u * math.pi * 4 + ph * math.pi * 2);
       final brightness = (1.0 - q.centerDist.clamp(0.0, 1.0) * 0.55);
       final alpha = (0.11 + 0.20 * shimmer * (0.45 + 0.55 * b)) * brightness;
@@ -527,7 +615,8 @@ class MobiusPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant MobiusPainter oldDelegate) => false;
+  bool shouldRepaint(covariant MobiusPainter oldDelegate) =>
+      oldDelegate.palette != palette || oldDelegate.intensity != intensity;
 }
 
 class _Quad {

@@ -141,7 +141,7 @@ class _SideNav extends StatelessWidget {
                       ),
                       SizedBox(height: 1),
                       Text(
-                        '跨端预览版',
+                        '跨端测试版',
                         style: TextStyle(fontSize: 10, color: AppColors.muted),
                       ),
                     ],
@@ -158,7 +158,7 @@ class _SideNav extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'v0.2.0 · $kPlatformLabel',
+                  'v0.3.0 · $kPlatformLabel',
                   style: const TextStyle(fontSize: 10.5, color: AppColors.muted),
                 ),
                 const SizedBox(height: 3),

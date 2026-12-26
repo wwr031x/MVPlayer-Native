@@ -86,6 +86,8 @@ class Song {
   final List<MusicSource> alsoOn;
   final String? assetPath;
   final String? localPath;
+  /// QQ 音乐取流用的 media_mid（filename 用 mediaMid，songmid 仍是 id）。
+  final String? mediaMid;
 
   const Song({
     required this.id,
@@ -100,6 +102,7 @@ class Song {
     this.alsoOn = const [],
     this.assetPath,
     this.localPath,
+    this.mediaMid,
   });
 
   String get key => '${source.name}:$id';
@@ -124,6 +127,7 @@ class Song {
     bool? playable,
     List<MusicSource>? alsoOn,
     String? localPath,
+    String? mediaMid,
   }) {
     return Song(
       id: id,
@@ -138,6 +142,7 @@ class Song {
       alsoOn: alsoOn ?? this.alsoOn,
       assetPath: assetPath,
       localPath: localPath ?? this.localPath,
+      mediaMid: mediaMid ?? this.mediaMid,
     );
   }
 
@@ -154,6 +159,7 @@ class Song {
         'alsoOn': alsoOn.map((e) => e.name).toList(),
         'assetPath': assetPath,
         'localPath': localPath,
+        'mediaMid': mediaMid,
       };
 
   factory Song.fromJson(Map<String, dynamic> json) {
@@ -172,6 +178,7 @@ class Song {
           .toList(),
       assetPath: json['assetPath'] as String?,
       localPath: json['localPath'] as String?,
+      mediaMid: json['mediaMid'] as String?,
     );
   }
 }

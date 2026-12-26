@@ -6,18 +6,24 @@ import 'dart:math';
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:palette_generator/palette_generator.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'accounts.dart';
+import 'equalizer.dart';
+import 'auth.dart';
 import 'http_transport.dart';
 import 'lrc.dart';
 import 'models.dart';
 import 'platforms.dart';
 import 'playback_service.dart';
+import 'plugin_system.dart';
 
 const Color kDefaultAccent = Color(0xFF46E3FF);
 
@@ -78,6 +84,22 @@ class AppState extends ChangeNotifier {
   bool _disposed = false;
   int _failStreak = 0;
 
+  // 账号登录态（只保存在本机应用私有存储，不随安装包分发）
+  final Map<MusicSource, PlatformAccount> accounts = {};
+  bool loggingIn = false;
+
+  // 跨端插件（声明式，不执行任意代码）
+  final List<InstalledPlugin> plugins = [];
+
+  // 10 段均衡器（Dart 侧参数；原生侧接入 just_audio 播放链路）
+  static const MethodChannel _eqChannel = MethodChannel('com.mvplayer/eq');
+  bool eqEnabled = false;
+  List<double> eqBands = List<double>.filled(10, 0.0);
+  String eqPreset = 'flat';
+  bool eqNativeSupported = true;
+  String eqStatus = '均衡器已关闭';
+  Timer? _eqDebounce;
+
   // 资料库
   final List<String> searchHistory = [];
   final List<Song> favorites = [];
@@ -127,6 +149,8 @@ class AppState extends ChangeNotifier {
       // 提前初始化播放器并绑定流。
       if (player == null) _playerInitFailed = true;
     }
+    accentColor = pluginAccent ?? kDefaultAccent;
+    accentNotifier.value = accentColor;
     _initialized = true;
     _syncPlaybackState();
     notifyListeners();
@@ -324,9 +348,384 @@ class AppState extends ChangeNotifier {
       visualMode = VisualModeX.fromName(p.getString('mvp_visual_mode_v1'));
       showTranslation = p.getBool('mvp_show_translation_v1') ?? true;
       playMode = _playModeFromName(p.getString('mvp_play_mode_v1'));
+      _loadAccounts();
     } catch (_) {
       // 本地数据损坏时忽略，使用默认值。
     }
+    _loadPlugins();
+    _loadEq();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 均衡器 EQ
+  // ---------------------------------------------------------------------------
+
+  void _loadEq() {
+    final raw = _prefs?.getString('mvp_eq_v1');
+    if (raw == null || raw.isEmpty) {
+      eqBands = List<double>.filled(10, 0.0);
+      eqPreset = 'flat';
+      eqEnabled = false;
+      return;
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        final gains = (decoded['gains'] as List?) ?? const [];
+        eqBands = clampEqBands(gains.map((e) => (e as num).toDouble()));
+        eqPreset = '${decoded['preset'] ?? 'custom'}';
+        eqEnabled = decoded['enabled'] == true;
+      }
+    } catch (_) {
+      eqBands = List<double>.filled(10, 0.0);
+      eqPreset = 'flat';
+      eqEnabled = false;
+    }
+  }
+
+  Future<void> _saveEq() async {
+    try {
+      await _prefs?.setString(
+        'mvp_eq_v1',
+        jsonEncode({
+          'enabled': eqEnabled,
+          'gains': eqBands,
+          'preset': eqPreset,
+        }),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _applyEqToNative({int? sessionId, bool persist = false}) async {
+    try {
+      final res = await _eqChannel.invokeMethod<Map<dynamic, dynamic>>('apply', {
+        'enabled': eqEnabled,
+        'gains': eqBands,
+        'sessionId': sessionId ?? 0,
+      });
+      final supported = res?['supported'] != false;
+      final engine = '${res?['engine'] ?? ''}'.trim();
+      final message = '${res?['message'] ?? ''}'.trim();
+      eqNativeSupported = supported;
+      if (!eqEnabled) {
+        eqStatus = '均衡器已关闭';
+      } else if (message.isNotEmpty) {
+        eqStatus = message;
+      } else if (engine.isNotEmpty) {
+        eqStatus = engine;
+      } else if (supported) {
+        eqStatus = '10 段 EQ 已接入播放输出';
+      } else {
+        eqStatus = '当前输出设备暂不支持系统 EQ';
+      }
+      if (!_disposed) _notify();
+    } on MissingPluginException {
+      eqNativeSupported = false;
+      eqStatus = '当前平台未提供原生 EQ 通道';
+      if (!_disposed) _notify();
+    } catch (_) {
+      eqStatus = 'EQ 应用失败，请稍后重试';
+      if (!_disposed) _notify();
+    }
+    if (persist) await _saveEq();
+  }
+
+  void _scheduleEqApply({bool immediate = false}) {
+    _eqDebounce?.cancel();
+    if (immediate) {
+      unawaited(_applyEqToNative(persist: true));
+    } else {
+      _eqDebounce = Timer(const Duration(milliseconds: 90), () {
+        unawaited(_applyEqToNative(persist: true));
+      });
+    }
+  }
+
+  void setEqEnabled(bool value) {
+    eqEnabled = value;
+    _notify();
+    _scheduleEqApply(immediate: true);
+  }
+
+  void setEqBand(int index, double db) {
+    if (index < 0 || index >= eqBands.length) return;
+    final next = List<double>.from(eqBands);
+    next[index] = db.clamp(kEqMinGain, kEqMaxGain).toDouble();
+    eqBands = next;
+    eqPreset = 'custom';
+    _notify();
+    _scheduleEqApply();
+  }
+
+  void setEqPreset(String key) {
+    final preset = eqPresetByKey(key);
+    if (preset == null) return;
+    eqBands = clampEqBands(preset.gains);
+    eqPreset = preset.key;
+    eqEnabled = true;
+    _notify();
+    _scheduleEqApply(immediate: true);
+  }
+
+  void resetEq() {
+    eqBands = List<double>.filled(10, 0.0);
+    eqPreset = 'flat';
+    _notify();
+    _scheduleEqApply(immediate: true);
+  }
+
+  void _loadAccounts() {
+    final raw = _prefs?.getString('mvp_accounts_v1');
+    accounts.clear();
+    PlatformCookies.clear();
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          for (final item in decoded.whereType<Map>()) {
+            final acc = PlatformAccount.fromJson(
+                item.map((k, v) => MapEntry('$k', v)));
+            if (acc.loggedIn && AuthProviderRegistry.supports(acc.source)) {
+              accounts[acc.source] = acc;
+              PlatformCookies.set(acc.source, acc.cookie);
+            }
+          }
+        }
+      } catch (_) {
+        // 账号缓存损坏时按未登录处理，用户重新登录即可。
+      }
+    }
+  }
+
+  Future<void> _saveAccounts() async {
+    try {
+      final raw = jsonEncode(accounts.values.map((e) => e.toJson()).toList());
+      await _prefs?.setString('mvp_accounts_v1', raw);
+    } catch (_) {}
+  }
+
+  PlatformAccount? accountOf(MusicSource source) => accounts[source];
+
+  bool isLoggedIn(MusicSource source) => accounts[source]?.loggedIn ?? false;
+
+  Future<PlatformAccount> loginByCookie(MusicSource source, String cookie) async {
+    final acc = await AuthProviderRegistry.of(source).loginByCookie(cookie);
+    await saveAccount(acc);
+    return acc;
+  }
+
+  /// 扫码流程拿到账号后由界面调用：落盘并让所有平台请求立即带上新 Cookie。
+  Future<void> saveAccount(PlatformAccount account) async {
+    accounts[account.source] = account;
+    PlatformCookies.set(account.source, account.cookie);
+    await _saveAccounts();
+    _notify();
+  }
+
+  Future<void> logoutAccount(MusicSource source) async {
+    accounts.remove(source);
+    PlatformCookies.set(source, null);
+    await _saveAccounts();
+    _notify();
+    showToast('已退出${source.label}，本机保存的 Cookie 已清除');
+  }
+
+  // ---------------------------------------------------------------------------
+  // 插件系统
+  // ---------------------------------------------------------------------------
+
+  InstalledPlugin? _activePlugin(PluginType type) {
+    for (final p in plugins) {
+      if (p.enabled && p.def.type == type) return p;
+    }
+    return null;
+  }
+
+  Color? get pluginAccent => _activePlugin(PluginType.theme)?.def.accent;
+
+  double get lyricScale => _activePlugin(PluginType.lyric)?.def.lyricScale ?? 1.0;
+
+  double get lyricGlow => _activePlugin(PluginType.lyric)?.def.lyricGlow ?? 1.0;
+
+  double get visualIntensity =>
+      _activePlugin(PluginType.visualizer)?.def.visualIntensity ?? 1.0;
+
+  List<Color>? get visualPalette {
+    final palette = _activePlugin(PluginType.visualizer)?.def.palette;
+    return (palette == null || palette.isEmpty) ? null : palette;
+  }
+
+  bool get statsPluginEnabled => _activePlugin(PluginType.stats) != null;
+
+  List<PluginActionDef> get toolActions {
+    final out = <PluginActionDef>[];
+    final seen = <String>{};
+    for (final p in plugins) {
+      if (!p.enabled || p.def.type != PluginType.tools) continue;
+      for (final a in p.def.actions) {
+        if (seen.add(a.id)) out.add(a);
+      }
+    }
+    return out;
+  }
+
+  int get enabledPluginCount => plugins.where((p) => p.enabled).length;
+
+  int get cachedLyricCount => _lyricCache.length;
+
+  void _loadPlugins() {
+    // 先放入官方内置插件（默认启用），再合并本机保存的启用状态与外部插件。
+    final persisted = <String, InstalledPlugin>{};
+    final raw = _prefs?.getString('mvp_plugins_v1');
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          for (final item in decoded.whereType<Map>()) {
+            try {
+              final p = InstalledPlugin.fromJson(item.map((k, v) => MapEntry('$k', v)));
+              if (p.def.id.isNotEmpty) persisted[p.def.id] = p;
+            } catch (_) {
+              // 单条损坏不影响其它插件。
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    plugins.clear();
+    for (final def in kBuiltinPlugins) {
+      final saved = persisted.remove(def.id);
+      plugins.add(InstalledPlugin(
+        def: def,
+        builtin: true,
+        enabled: saved?.enabled ?? true,
+      ));
+    }
+    for (final p in persisted.values) {
+      if (p.def.id.startsWith('official.')) continue;
+      plugins.add(InstalledPlugin(def: p.def, builtin: false, enabled: p.enabled));
+    }
+  }
+
+  Future<void> _savePlugins() async {
+    try {
+      await _prefs?.setString(
+        'mvp_plugins_v1',
+        jsonEncode(plugins.map((p) => p.toJson()).toList()),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _refreshAccentForPlugins() async {
+    final song = current;
+    if (song != null) {
+      await _loadAccentAsync(_playToken, song.coverUrl);
+    } else {
+      accentColor = pluginAccent ?? kDefaultAccent;
+      accentNotifier.value = accentColor;
+      _notify();
+    }
+  }
+
+  Future<void> setPluginEnabled(String id, bool enabled) async {
+    final idx = plugins.indexWhere((p) => p.def.id == id);
+    if (idx < 0) return;
+    plugins[idx] = plugins[idx].copyWith(enabled: enabled);
+    await _savePlugins();
+    await _refreshAccentForPlugins();
+    showToast('${enabled ? '已启用' : '已停用'}插件「${plugins[idx].def.name}」');
+  }
+
+  Future<void> removePlugin(String id) async {
+    final idx = plugins.indexWhere((p) => p.def.id == id);
+    if (idx < 0 || plugins[idx].builtin) return;
+    final name = plugins[idx].def.name;
+    plugins.removeAt(idx);
+    await _savePlugins();
+    await _refreshAccentForPlugins();
+    showToast('已移除插件「$name」');
+  }
+
+  Future<String> _installPluginDef(MvPluginDef def) async {
+    final existing = plugins.indexWhere((p) => p.def.id == def.id);
+    if (existing >= 0 && plugins[existing].builtin) {
+      throw const PluginFormatException('该 id 与官方内置插件冲突，无法覆盖');
+    }
+    if (existing >= 0) {
+      plugins[existing] = InstalledPlugin(def: def, builtin: false, enabled: true);
+    } else {
+      plugins.add(InstalledPlugin(def: def, builtin: false, enabled: true));
+    }
+    await _savePlugins();
+    await _refreshAccentForPlugins();
+    return existing >= 0 ? '已更新并启用插件「${def.name}」' : '已安装并启用插件「${def.name}」';
+  }
+
+  Future<String> installPluginFromFile() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['json', 'mvplugin', 'zip'],
+      withData: true,
+    );
+    if (result == null || result.files.isEmpty) return '';
+    final file = result.files.first;
+    final bytes = file.bytes;
+    if (bytes == null || bytes.isEmpty) {
+      throw const PluginFormatException('无法读取插件文件内容');
+    }
+    final def = parsePluginBundleBytes(bytes);
+    return _installPluginDef(def);
+  }
+
+  Future<String> installPluginFromUrl(String rawUrl) async {
+    var url = rawUrl.trim();
+    if (url.isEmpty) throw const PluginFormatException('请输入插件清单或压缩包网址');
+    if (url.startsWith('//')) url = 'https:$url';
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+      url = 'https://$url';
+    }
+    if (url.startsWith('http://')) url = 'https://${url.substring(7)}';
+    final res = await httpGet(
+      url,
+      timeout: const Duration(seconds: 12),
+      maxBytes: 256 * 1024,
+    );
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw PluginFormatException('下载插件失败：HTTP ${res.statusCode}');
+    }
+    final bytes = res.bytes is Uint8List
+        ? res.bytes as Uint8List
+        : Uint8List.fromList(res.bytes);
+    if (bytes.isEmpty) throw const PluginFormatException('下载到的插件文件为空');
+    final def = parsePluginBundleBytes(bytes);
+    return _installPluginDef(def);
+  }
+
+  Future<String> runPluginAction(String id) async {
+    switch (id) {
+      case 'clear_lyric_cache':
+        _lyricCache.clear();
+        try {
+          await _prefs?.remove('mvp_lyric_cache_v1');
+        } catch (_) {}
+        showToast('已清理全部歌词缓存');
+        return '已清理全部歌词缓存';
+      case 'toggle_translation':
+        setShowTranslation(!showTranslation);
+        final msg = showTranslation ? '已开启歌词译文' : '已关闭歌词译文';
+        showToast(msg);
+        return msg;
+      case 'cycle_play_mode':
+        cyclePlayMode();
+        return '当前模式：${playMode.label}';
+      case 'clear_search_history':
+        clearSearchHistory();
+        return '已清空搜索历史';
+      case 'clear_recent':
+        clearRecent();
+        return '已清空最近播放';
+    }
+    return '未知命令';
   }
 
   List<Song> _decodeSongs(String raw) {
@@ -577,7 +976,26 @@ class AppState extends ChangeNotifier {
   // 播放器事件
   // ---------------------------------------------------------------------------
 
+  void _wireEq(AudioPlayer p) {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        _subs.add(p.androidAudioSessionIdStream.listen((id) {
+          if (id != null && id > 0) {
+            unawaited(_applyEqToNative(sessionId: id));
+          }
+        }, onError: (_) {}));
+        final id = p.androidAudioSessionId;
+        if (id != null && id > 0) {
+          unawaited(_applyEqToNative(sessionId: id));
+          return;
+        }
+      } catch (_) {}
+    }
+    unawaited(_applyEqToNative());
+  }
+
   void _bindPlayer(AudioPlayer p) {
+    _wireEq(p);
     _subs.add(p.playerStateStream.listen((state) {
       final newPlaying = state.playing;
       final proc = state.processingState;
@@ -701,39 +1119,6 @@ class AppState extends ChangeNotifier {
     _completionHandled = false;
     if (!skipOnFailure) _failStreak = 0;
 
-    // 对已知不可播的歌曲（QQ/酷狗/汽水），先尝试跨源回退到网易云同名曲。
-    if (!song.playable &&
-        allowFallback &&
-        song.source != MusicSource.demo &&
-        song.source != MusicSource.local) {
-      loading = true;
-      buffering = false;
-      loadError = null;
-      current = song;
-      _syncMediaItem(song);
-      _notify();
-      Song? alt;
-      try {
-        alt = await _findNeteaseAlternative(song);
-      } catch (_) {
-        alt = null;
-      }
-      if (token != _playToken) return;
-      if (alt != null) {
-        if (queueIndex >= 0 &&
-            queueIndex < queue.length &&
-            queue[queueIndex].key == song.key) {
-          queue[queueIndex] = alt;
-        }
-        showToast('${song.source.shortLabel} 需登录，已自动切换到网易云同名曲播放');
-        await _startSong(alt, skipOnFailure: skipOnFailure, allowFallback: false);
-        return;
-      }
-      _failWithMessage(token, _unplayableMessage(song),
-          skipOnFailure: skipOnFailure);
-      return;
-    }
-
     current = song;
     if (queueIndex < 0 || queueIndex >= queue.length || queue[queueIndex].key != song.key) {
       final i = queue.indexWhere((s) => s.key == song.key);
@@ -802,11 +1187,53 @@ class AppState extends ChangeNotifier {
       _pushRecent(song);
     } on PlaybackUnavailable catch (e) {
       if (token != _playToken) return;
-      _failWithMessage(token, e.message, skipOnFailure: skipOnFailure);
+      await _failOrFallback(token, song, e.message,
+          skipOnFailure: skipOnFailure, allowFallback: allowFallback);
     } catch (e) {
       if (token != _playToken) return;
-      _failWithMessage(token, '播放失败：${_friendlyError(e)}', skipOnFailure: skipOnFailure);
+      final msg = _friendlyError(e);
+      if (e is HttpFetchException) {
+        await _failOrFallback(token, song, msg,
+            skipOnFailure: skipOnFailure, allowFallback: allowFallback);
+      } else {
+        _failWithMessage(token, '播放失败：$msg', skipOnFailure: skipOnFailure);
+      }
     }
+  }
+
+  /// 非网易云歌曲取流失败时尝试换源到网易云同名曲；找不到可播替代再抛出原始错误。
+  Future<void> _failOrFallback(
+    int token,
+    Song song,
+    String message, {
+    required bool skipOnFailure,
+    required bool allowFallback,
+  }) async {
+    if (allowFallback &&
+        song.source != MusicSource.netease &&
+        song.source != MusicSource.local &&
+        song.source != MusicSource.demo) {
+      Song? alt;
+      try {
+        alt = await _findNeteaseAlternative(song);
+      } catch (_) {
+        alt = null;
+      }
+      if (token != _playToken) return;
+      if (alt != null) {
+        if (queueIndex >= 0 &&
+            queueIndex < queue.length &&
+            queue[queueIndex].key == song.key) {
+          queue[queueIndex] = alt;
+        }
+        showToast(
+            '${song.source.shortLabel} 暂不可播，已自动切换到网易云同名曲播放');
+        await _startSong(alt,
+            skipOnFailure: skipOnFailure, allowFallback: false);
+        return;
+      }
+    }
+    _failWithMessage(token, message, skipOnFailure: skipOnFailure);
   }
 
   Future<Song?> _findNeteaseAlternative(Song song) async {
@@ -817,13 +1244,6 @@ class AppState extends ChangeNotifier {
       if (s.softKey == song.softKey) return s;
     }
     return list.first;
-  }
-
-  String _unplayableMessage(Song song) {
-    if (song.source == MusicSource.qishui) {
-      return '汽水音乐跨端签名与登录适配中，将在后续版本开放';
-    }
-    return '${song.source.label} 取流需要登录，且未在网易云找到可播放的同名歌曲';
   }
 
   void _failWithMessage(int token, String message, {required bool skipOnFailure}) {
@@ -900,9 +1320,10 @@ class AppState extends ChangeNotifier {
 
   Future<void> _loadAccentAsync(int token, String? coverUrl) async {
     final source = current?.source ?? MusicSource.netease;
-    final base = source == MusicSource.demo
-        ? kDefaultAccent
-        : Color.lerp(source.color, kDefaultAccent, 0.35)!;
+    final base = pluginAccent ??
+        (source == MusicSource.demo
+            ? kDefaultAccent
+            : Color.lerp(source.color, kDefaultAccent, 0.35)!);
     accentColor = base;
     accentNotifier.value = base;
     _notify();
@@ -921,10 +1342,12 @@ class AppState extends ChangeNotifier {
       if (raw == null) return;
       final hsl = HSLColor.fromColor(raw);
       if (hsl.lightness < 0.18 || hsl.lightness > 0.9) return;
-      final tuned = hsl
+      var tuned = hsl
           .withSaturation(hsl.saturation.clamp(0.45, 0.95))
           .withLightness(hsl.lightness.clamp(0.52, 0.68))
           .toColor();
+      final override = pluginAccent;
+      if (override != null) tuned = Color.lerp(tuned, override, 0.55)!;
       accentColor = tuned;
       accentNotifier.value = tuned;
       _notify();
@@ -1357,6 +1780,7 @@ class AppState extends ChangeNotifier {
     for (final s in _subs) {
       s.cancel();
     }
+    _eqDebounce?.cancel();
     _player?.dispose();
     positionNotifier.dispose();
     accentNotifier.dispose();

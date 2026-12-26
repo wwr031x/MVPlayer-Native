@@ -25,9 +25,9 @@ String get kPlatformLabel {
 }
 
 String get kTargetBadge {
-  if (kIsWeb) return '跨端预览版';
-  if (kIsAndroidClient) return 'Android 预览版';
-  if (kIsIOSClient) return 'iOS 预览版';
-  if (kIsMacOSClient) return 'macOS 预览版';
-  return '跨端预览版';
+  if (kIsWeb) return '跨端测试版';
+  if (kIsAndroidClient) return 'Android 测试版';
+  if (kIsIOSClient) return 'iOS 测试版';
+  if (kIsMacOSClient) return 'macOS 测试版';
+  return '跨端测试版';
 }
