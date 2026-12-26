@@ -1,0 +1,67 @@
+name: Apple Build Diag
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/apple-diag.yml'
+  workflow_dispatch:
+
+jobs:
+  diag-macos:
+    name: Diag macOS build
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+      - name: Pub get
+        working-directory: apps/mvplayer_multi
+        run: flutter pub get
+      - name: Build macOS (capture log)
+        shell: bash
+        working-directory: apps/mvplayer_multi
+        run: |
+          set +e
+          flutter build macos --release > /tmp/macos_build.log 2>&1
+          rc=$?
+          tail -c 3000 /tmp/macos_build.log
+          if [ $rc -ne 0 ]; then
+            tail -c 3500 /tmp/macos_build.log | curl -s -H "Title: macos-build-failed" -d @- "https://ntfy.sh/mvp-v030-diag-4f82a1" || true
+            exit $rc
+          fi
+          ls -la build/macos/Build/Products/Release/
+
+  diag-ios:
+    name: Diag iOS build
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+      - name: Pub get
+        working-directory: apps/mvplayer_multi
+        run: flutter pub get
+      - name: Build iOS simulator (capture log)
+        shell: bash
+        working-directory: apps/mvplayer_multi
+        run: |
+          set +e
+          flutter build ios --simulator --debug > /tmp/ios_sim_build.log 2>&1
+          rc=$?
+          tail -c 3000 /tmp/ios_sim_build.log
+          if [ $rc -ne 0 ]; then
+            tail -c 3500 /tmp/ios_sim_build.log | curl -s -H "Title: ios-sim-build-failed" -d @- "https://ntfy.sh/mvp-v030-diag-4f82a1" || true
+            exit $rc
+          fi
