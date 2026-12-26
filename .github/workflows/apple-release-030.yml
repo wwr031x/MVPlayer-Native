@@ -108,27 +108,46 @@ jobs:
           echo "using simulator $UDID"
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
-          flutter run -d "$UDID" --debug --no-pub > /tmp/flutter_run.log 2>&1 &
-          FPID=$!
+          APP_PATH="build/ios/iphonesimulator/Runner.app"
+          APP_ID="com.mvplayer.mvplayer"
+          EVIDENCE_DIR="$GITHUB_WORKSPACE/ios-smoke-evidence"
+          mkdir -p "$EVIDENCE_DIR"
+          ls -d "$APP_PATH"
+          xcrun simctl install "$UDID" "$APP_PATH"
+          INSTALL_RC=$?
+          echo "simctl install rc=$INSTALL_RC"
+          LAUNCH_OUT=$(xcrun simctl launch "$UDID" "$APP_ID" 2>&1)
+          LAUNCH_RC=$?
+          echo "$LAUNCH_OUT"
+          APP_PID=$(echo "$LAUNCH_OUT" | awk '{print $2}')
           ok=0
-          for i in $(seq 1 90); do
-            if grep -qE "Dart VM Service|Flutter run key commands|A Dart VM Service" /tmp/flutter_run.log; then ok=1; break; fi
-            if ! kill -0 "$FPID" 2>/dev/null; then break; fi
-            sleep 1
-          done
-          echo "smoke ok=$ok after ${i}s"
-          kill "$FPID" 2>/dev/null || true
-          sleep 1
-          wait "$FPID" 2>/dev/null || true
-          tail -c 2500 /tmp/flutter_run.log || true
+          if [ "$INSTALL_RC" -eq 0 ] && [ "$LAUNCH_RC" -eq 0 ] && [ -n "$APP_PID" ]; then
+            sleep 10
+            if kill -0 "$APP_PID" 2>/dev/null; then
+              echo "iOS simulator app stayed alive for 10s (pid $APP_PID)"
+              ok=1
+            else
+              echo "iOS simulator app exited before 10s"
+            fi
+          fi
+          xcrun simctl io "$UDID" screenshot "$EVIDENCE_DIR/ios_smoke.png" || true
+          xcrun simctl spawn "$UDID" log show --last 20s --style compact --predicate 'process == "Runner"' > "$EVIDENCE_DIR/ios_smoke_oslog.txt" 2>&1 || true
+          tail -c 3000 "$EVIDENCE_DIR/ios_smoke_oslog.txt" || true
           if [ "$ok" = "1" ]; then
-            curl -s -H "Title: rel-ios-smoke-ok" -d "flutter run attached on simulator" "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
+            curl -s -H "Title: rel-ios-smoke-ok" -d "simctl launch alive 10s" "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
           else
-            echo "iOS simulator app did not attach"
-            tail -c 3500 /tmp/flutter_run.log | curl -s -H "Title: rel-ios-smoke-failed-1" -d @- "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
-            head -c 3500 /tmp/flutter_run.log | curl -s -H "Title: rel-ios-smoke-failed-0" -d @- "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
+            echo "iOS simulator app smoke failed"
+            tail -c 3500 "$EVIDENCE_DIR/ios_smoke_oslog.txt" | curl -s -H "Title: rel-ios-smoke-failed" -d @- "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
+            xcrun simctl terminate "$UDID" "$APP_ID" >/dev/null 2>&1 || true
             exit 1
           fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MVPlayer-ios-smoke-evidence
+          path: ios-smoke-evidence
+          if-no-files-found: warn
+          retention-days: 7
       - name: Build iOS release (no codesign)
         shell: bash
         working-directory: apps/mvplayer_multi
@@ -193,11 +212,15 @@ jobs:
           - 修复：macOS / iOS 音频处理链路编译问题并补充 Apple CI 构建、模拟器启动验证
 
           说明：跨端版仍是测试版，部分功能（如汽水音乐与部分平台登录）受平台接口变化影响，如遇问题请反馈。
+          - macOS：解压后打开 MVPlayer.app（首次打开如被 Gatekeeper 拦截，请右键打开或在系统设置中允许）
+          - iOS：未签名 IPA，需要自备签名工具（如 AltStore / TrollStore / 开发者证书重签）后安装
+          - Android：直接安装 APK，需允许「安装未知来源应用」
+          发布包均不包含任何用户登录态、Cookie 或本地设置文件。
           EOF
           if gh release view v0.3.0 >/dev/null 2>&1; then
-            gh release edit v0.3.0 --title "MVPlayer 跨端版 v0.3.0" --notes-file /tmp/notes.md
+            gh release edit v0.3.0 --title "MVPlayer 跨端测试版 v0.3.0" --notes-file /tmp/notes.md --prerelease
           else
-            gh release create v0.3.0 --target main --title "MVPlayer 跨端版 v0.3.0" --notes-file /tmp/notes.md
+            gh release create v0.3.0 --target main --title "MVPlayer 跨端测试版 v0.3.0" --notes-file /tmp/notes.md --prerelease
           fi
           gh release upload v0.3.0 dist/MVPlayer-0.3.0-macos.zip dist/MVPlayer-0.3.0-ios-unsigned.ipa dist/MVPlayer-0.3.0-android.apk dist/SHA256SUMS.txt --clobber
           gh release view v0.3.0 --json url,assets --jq '.url, (.assets[] | .name + " " + (.size|tostring))'
