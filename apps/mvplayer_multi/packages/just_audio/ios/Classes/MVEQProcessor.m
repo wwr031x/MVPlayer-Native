@@ -293,7 +293,7 @@ static void mv_eq_process(MTAudioProcessingTapRef tap,
     if (status != noErr || tap == NULL) return;
 
     AVMutableAudioMixInputParameters *params =
-        [[AVMutableAudioMixInputParameters alloc] initWithTrack:audioTrack];
+        [AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:audioTrack];
     params.audioTapProcessor = tap;
     CFRelease(tap);
 
