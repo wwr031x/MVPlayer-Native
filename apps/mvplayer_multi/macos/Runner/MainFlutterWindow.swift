@@ -237,10 +237,18 @@ class MainFlutterWindow: NSWindow {
   }
 
   private func toggleFullscreen() {
-    self.toggleFullScreen(nil)
+    setFullscreen(!fullscreenActive)
   }
 
+  /// 立即同步对外状态并触发系统全屏切换。
+  /// `NSWindow.toggleFullScreen` 的进入/退出动画是异步的，之前同步返回旧的
+  /// `fullscreenActive` 会让 Dart 侧误判全屏失败（UI 图标/提示与实际相反）。
   private func setFullscreen(_ want: Bool) {
+    if want == fullscreenActive {
+      return
+    }
+    fullscreenActive = want
+    eventBridge.send("fullscreen", data: want)
     let isFull = self.styleMask.contains(.fullScreen)
     if want != isFull {
       self.toggleFullScreen(nil)

@@ -280,7 +280,6 @@ void main() {
       var totalAdvanceMs = 0;
       var wraps = 0;
       var ticks = 0;
-      Duration? maxPos = Duration.zero;
       while (sw.elapsed.inSeconds < soakSeconds) {
         await Future<void>.delayed(const Duration(milliseconds: 500));
         if (s.loadError != null) {
@@ -290,14 +289,13 @@ void main() {
           fail('长稳期间当前歌曲异常变化：${s.current?.id}');
         }
         final pos = s.position;
-        if (pos < maxPos!) wraps++;
-        if (pos > maxPos) maxPos = pos;
         final delta = pos - lastPos;
         if (delta > Duration.zero && delta < const Duration(seconds: 4)) {
           totalAdvanceMs += delta.inMilliseconds;
           stallStart = DateTime.now();
         } else if (delta < Duration.zero) {
           // 曲目播放完毕自动循环回到开头。
+          wraps++;
           totalAdvanceMs += pos.inMilliseconds;
           stallStart = DateTime.now();
         } else if (delta == Duration.zero) {
