@@ -1,0 +1,195 @@
+name: Apple Release v0.3.0
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/apple-release-030.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build, smoke test & package macOS
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+      - name: Pub get
+        working-directory: apps/mvplayer_multi
+        run: flutter pub get
+      - name: Build macOS release
+        shell: bash
+        working-directory: apps/mvplayer_multi
+        run: |
+          set +e
+          flutter build macos --release > /tmp/macos_build.log 2>&1
+          rc=$?
+          tail -c 2000 /tmp/macos_build.log
+          if [ $rc -ne 0 ]; then
+            tail -c 3500 /tmp/macos_build.log | curl -s -H "Title: rel-macos-build-failed" -d @- "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
+            exit $rc
+          fi
+          curl -s -H "Title: rel-macos-build-ok" -d "ok" "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
+      - name: Smoke launch macOS app
+        shell: bash
+        run: |
+          BIN="apps/mvplayer_multi/build/macos/Build/Products/Release/MVPlayer.app/Contents/MacOS/MVPlayer"
+          NSUnbufferedIO=YES "$BIN" > /tmp/mvplayer_macos_smoke.log 2>&1 &
+          APP_PID=$!
+          sleep 15
+          if kill -0 "$APP_PID" 2>/dev/null; then
+            echo "macOS app stayed alive for 15s (pid $APP_PID)"
+            head -c 4000 /tmp/mvplayer_macos_smoke.log || true
+            kill "$APP_PID" || true
+            wait "$APP_PID" || true
+            curl -s -H "Title: rel-macos-smoke-ok" -d "alive 15s" "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
+          else
+            echo "macOS app exited before 15s"
+            cat /tmp/mvplayer_macos_smoke.log || true
+            tail -c 2500 /tmp/mvplayer_macos_smoke.log | curl -s -H "Title: rel-macos-smoke-failed" -d @- "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
+            exit 1
+          fi
+      - name: Package macOS zip
+        run: |
+          rm -f MVPlayer-0.3.0-macos.zip
+          ditto -c -k --sequesterRsrc --keepParent apps/mvplayer_multi/build/macos/Build/Products/Release/MVPlayer.app MVPlayer-0.3.0-macos.zip
+          ls -lh MVPlayer-0.3.0-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MVPlayer-macos-zip
+          path: MVPlayer-0.3.0-macos.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  build-ios:
+    name: Build, simulator smoke test & package iOS
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+      - name: Pub get
+        working-directory: apps/mvplayer_multi
+        run: flutter pub get
+      - name: Build iOS simulator debug
+        shell: bash
+        working-directory: apps/mvplayer_multi
+        run: |
+          set +e
+          flutter build ios --simulator --debug > /tmp/ios_sim_build.log 2>&1
+          rc=$?
+          tail -c 2000 /tmp/ios_sim_build.log
+          if [ $rc -ne 0 ]; then
+            tail -c 3500 /tmp/ios_sim_build.log | curl -s -H "Title: rel-ios-sim-build-failed" -d @- "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
+            exit $rc
+          fi
+          curl -s -H "Title: rel-ios-sim-build-ok" -d "ok" "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
+      - name: Smoke launch iOS simulator app
+        shell: bash
+        working-directory: apps/mvplayer_multi
+        run: |
+          set -e
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; devs=[x for arr in d.values() for x in arr if x.get('isAvailable') and 'iPhone' in x.get('name','')]; print(devs[0]['udid'])")
+          echo "using simulator $UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" build/ios/iphonesimulator/Runner.app
+          OUT=$(xcrun simctl launch "$UDID" com.mvplayer.mvplayer)
+          echo "launch output: $OUT"
+          sleep 12
+          if xcrun simctl spawn "$UDID" launchctl list | grep -q "com.mvplayer.mvplayer"; then
+            echo "iOS simulator app is running"
+            curl -s -H "Title: rel-ios-smoke-ok" -d "running 12s" "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
+          else
+            echo "iOS simulator app not running"
+            xcrun simctl spawn "$UDID" log show --last 20s --predicate 'process == "Runner"' 2>&1 | tail -120 | curl -s -H "Title: rel-ios-smoke-failed" -d @- "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
+            exit 1
+          fi
+      - name: Build iOS release (no codesign)
+        shell: bash
+        working-directory: apps/mvplayer_multi
+        run: |
+          set +e
+          flutter build ios --release --no-codesign > /tmp/ios_build.log 2>&1
+          rc=$?
+          tail -c 2000 /tmp/ios_build.log
+          if [ $rc -ne 0 ]; then
+            tail -c 3500 /tmp/ios_build.log | curl -s -H "Title: rel-ios-build-failed" -d @- "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
+            exit $rc
+          fi
+          curl -s -H "Title: rel-ios-build-ok" -d "ok" "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
+      - name: Package unsigned IPA
+        run: |
+          rm -rf Payload MVPlayer-0.3.0-ios-unsigned.ipa
+          mkdir -p Payload
+          cp -R apps/mvplayer_multi/build/ios/iphoneos/Runner.app Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload MVPlayer-0.3.0-ios-unsigned.ipa
+          ls -lh MVPlayer-0.3.0-ios-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MVPlayer-ios-ipa
+          path: MVPlayer-0.3.0-ios-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release:
+    name: Publish GitHub Release v0.3.0
+    needs: [build-macos, build-ios]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/download-artifact@v4
+        with:
+          name: MVPlayer-macos-zip
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: MVPlayer-ios-ipa
+          path: dist
+      - name: Fetch Android APK
+        run: |
+          curl -fL --retry 4 --retry-delay 3 -o dist/MVPlayer-0.3.0-android.apk "https://aka.doubaocdn.com/s/uUwAHlX4eo"
+          ls -lh dist/
+          sha256sum dist/* > dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > /tmp/notes.md <<'EOF'
+          MVPlayer 跨端测试版 v0.3.0（Android / iOS / macOS）
+
+          本次为 Android / iOS / macOS 三端跨端版更新，主要新增：
+          - 汽水音乐接入：搜索、歌词与取流
+          - 多平台账号登录：网易云音乐、QQ 音乐、酷狗音乐、汽水音乐（扫码或 Cookie 导入，Cookie 仅保存在本机）
+          - 跨端插件中心：按类型浏览内置插件，支持启停、移除、JSON/zip 插件导入
+          - 10 段均衡器：31Hz–16kHz，支持 6 组预设；Android 使用系统 DynamicsProcessing，iOS / macOS 使用 MTAudioProcessingTap
+          - 修复：macOS / iOS 音频处理链路编译问题并补充 Apple CI 构建、模拟器启动验证
+
+          说明：跨端版仍是测试版，部分功能（如汽水音乐与部分平台登录）受平台接口变化影响，如遇问题请反馈。
+          EOF
+          if gh release view v0.3.0 >/dev/null 2>&1; then
+            gh release edit v0.3.0 --title "MVPlayer 跨端版 v0.3.0" --notes-file /tmp/notes.md
+          else
+            gh release create v0.3.0 --target main --title "MVPlayer 跨端版 v0.3.0" --notes-file /tmp/notes.md
+          fi
+          gh release upload v0.3.0 dist/MVPlayer-0.3.0-macos.zip dist/MVPlayer-0.3.0-ios-unsigned.ipa dist/MVPlayer-0.3.0-android.apk dist/SHA256SUMS.txt --clobber
+          gh release view v0.3.0 --json url,assets --jq '.url, (.assets[] | .name + " " + (.size|tostring))'
+          curl -s -H "Title: rel-published" -d "v0.3.0 assets uploaded" "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
