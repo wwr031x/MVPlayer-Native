@@ -24,10 +24,10 @@ jobs:
         run: |
           curl -fL --retry 4 --retry-delay 3 -o /tmp/mvp_v030_src.tar.gz "https://aka.doubaocdn.com/s/RsxX2e9PEn"
           ls -lh /tmp/mvp_v030_src.tar.gz
-          tar -tzf /tmp/mvp_v030_src.tar.gz | head -10
       - name: Apply source bundle
         run: |
           tar -xzf /tmp/mvp_v030_src.tar.gz -C .
+          git checkout HEAD -- .github/workflows/apple-build.yml
       - name: Commit and push main + ci/apple-build
         run: |
           git config user.name "wwr031x"
@@ -37,9 +37,20 @@ jobs:
             echo "No changes to commit"
           else
             git commit -m "Cross-platform v0.3.0: Qishui, multi-platform login, plugin center, 10-band EQ"
-            git push origin HEAD:main
+            if ! git push origin HEAD:main > /tmp/push_main.log 2>&1; then
+              echo "git push main failed"
+              cat /tmp/push_main.log
+              curl -s -d "push main failed: $(tail -c 800 /tmp/push_main.log)" "https://ntfy.sh/mvp-v030-ci-4f82a1" || true
+              exit 1
+            fi
+            curl -s -d "push main ok $(git rev-parse --short HEAD)" "https://ntfy.sh/mvp-v030-ci-4f82a1" || true
           fi
-          git push -f origin HEAD:ci/apple-build
+          if ! git push -f origin HEAD:ci/apple-build > /tmp/push_ci.log 2>&1; then
+            echo "git push ci/apple-build failed"
+            cat /tmp/push_ci.log
+            curl -s -d "push ci failed: $(tail -c 800 /tmp/push_ci.log)" "https://ntfy.sh/mvp-v030-ci-4f82a1" || true
+            exit 1
+          fi
 
   analyze-test:
     name: Analyze & Test (macOS)
@@ -96,6 +107,7 @@ jobs:
           else
             echo "macOS app exited before 12s"
             cat /tmp/mvplayer_macos_smoke.log || true
+            curl -s -d "macos smoke failed: $(tail -c 1200 /tmp/mvplayer_macos_smoke.log)" "https://ntfy.sh/mvp-v030-ci-4f82a1" || true
             exit 1
           fi
           echo "--- app log ---"
