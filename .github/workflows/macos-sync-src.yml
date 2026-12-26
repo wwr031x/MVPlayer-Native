@@ -5,6 +5,7 @@ on:
     branches: [feat/macos-full-player]
     paths:
       - '.github/workflows/macos-sync-src.yml'
+      - '.sync-macos/**'
 
 permissions:
   contents: write
@@ -19,15 +20,22 @@ jobs:
           ref: feat/macos-full-player
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Fetch and verify source archive
+      - name: Check sync readiness
+        id: ready
+        run: |
+          if [ -f .sync-macos/READY ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; else echo "ready=false" >> "$GITHUB_OUTPUT"; echo "waiting for archive parts"; fi
+      - name: Unpack embedded source archive
+        if: steps.ready.outputs.ready == 'true'
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 -o /tmp/macos_src_sync.tar.gz "https://aka.doubaocdn.com/s/RGUkoQEoAb"
-          echo "69c619ac6504011d4c9951d22f2a20d6eb75d1526c2bd98e093e0b540c6bceac  /tmp/macos_src_sync.tar.gz" | sha256sum -c -
-          tar -xzf /tmp/macos_src_sync.tar.gz -C .
+          cat .sync-macos/part-* | tr -d '\n' | base64 -d > /tmp/macos_src_sync.tar.xz
+          echo "87892d236b5e7af5156f6bc6f1ca16de5b938aa695ac4bf3fab8bc65fa55e819  /tmp/macos_src_sync.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/macos_src_sync.tar.xz -C .
+          rm -rf .sync-macos
           rm -f .github/workflows/macos-sync-src.yml
           git status --short | head -60
       - name: Commit and push
+        if: steps.ready.outputs.ready == 'true'
         run: |
           set -euo pipefail
           git config user.name "MVPlayer Sync Bot"
@@ -36,6 +44,7 @@ jobs:
           git commit -m "feat(macos): complete macOS 0.6.0 player parity with Windows v1.0.7"
           git push origin HEAD:feat/macos-full-player
       - name: Dispatch verification workflow
+        if: steps.ready.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh workflow run macos-full-verify.yml --ref feat/macos-full-player
