@@ -1,0 +1,59 @@
+name: iOS Sim Smoke
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/ios-sim-smoke.yml'
+  workflow_dispatch:
+
+jobs:
+  ios-sim-smoke:
+    name: iOS simulator launch smoke
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+      - name: Pub get
+        working-directory: apps/mvplayer_multi
+        run: flutter pub get
+      - name: Build simulator debug
+        working-directory: apps/mvplayer_multi
+        run: flutter build ios --simulator --debug
+      - name: Boot simulator
+        id: sim
+        shell: bash
+        run: |
+          set -e
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; devs=[x for arr in d.values() for x in arr if x.get('isAvailable') and 'iPhone' in x.get('name','')]; print(devs[0]['udid'])")
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          echo "using simulator $UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+      - name: Launch app with flutter run (capture log)
+        shell: bash
+        working-directory: apps/mvplayer_multi
+        run: |
+          set +e
+          UDID="${{ steps.sim.outputs.udid }}"
+          timeout 75 flutter run -d "$UDID" --debug --no-pub > /tmp/flutter_run.log 2>&1
+          rc=$?
+          echo "flutter run exit: $rc"
+          tail -c 2500 /tmp/flutter_run.log
+          if grep -qE "Dart VM Service|Flutter run key commands|A Dart VM Service" /tmp/flutter_run.log; then
+            echo "iOS simulator app launched and Flutter engine attached"
+            curl -s -H "Title: ios-sim-run-ok" -d "flutter run attached successfully" "https://ntfy.sh/mvp-ios-smoke-4f82a1" || true
+          else
+            echo "iOS simulator app failed to launch"
+            tail -c 3500 /tmp/flutter_run.log | curl -s -H "Title: ios-sim-run-failed-1" -d @- "https://ntfy.sh/mvp-ios-smoke-4f82a1" || true
+            head -c 3500 /tmp/flutter_run.log | curl -s -H "Title: ios-sim-run-failed-0" -d @- "https://ntfy.sh/mvp-ios-smoke-4f82a1" || true
+            ls -t ~/Library/Logs/DiagnosticReports/ 2>/dev/null | head -5 || true
+            exit 1
+          fi
