@@ -388,7 +388,7 @@ class MainFlutterWindow: NSWindow {
 
   private func deviceName(_ device: AudioDeviceID) -> String {
     var addr = AudioObjectPropertyAddress(
-      mSelector: kAudioObjectPropertyDeviceNameCFString,
+      mSelector: kAudioDevicePropertyDeviceNameCFString,
       mScope: kAudioObjectPropertyScopeGlobal,
       mElement: AudioObjectPropertyElement(0)
     )
