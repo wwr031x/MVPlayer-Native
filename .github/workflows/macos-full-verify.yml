@@ -126,15 +126,23 @@ jobs:
           path: /tmp/integration.log
           if-no-files-found: error
           retention-days: 14
-      - name: Publish integration log to ci-debug-logs on failure
+      - name: Publish integration log to ci-debug-logs-integration on failure
         if: failure()
+        env:
+          TOKEN: ${{ github.token }}
         run: |
-          set -e
+          set -x
           mkdir -p /tmp/dbg && cp /tmp/integration.log "/tmp/dbg/integration-${GITHUB_RUN_ID}.log" || true
           cd /tmp/dbg
-          git init -q -b ci-debug-logs
+          git init -q
+          git checkout -q -b ci-debug-logs-integration
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           git commit -qm "ci: integration log for run ${GITHUB_RUN_ID}" || true
-          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/ci-debug-logs
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          for i in 1 2 3; do
+            if git push -f origin HEAD:refs/heads/ci-debug-logs-integration; then echo "pushed integration log"; break; fi
+            sleep 5
+          done
+          git ls-remote origin ci-debug-logs-integration || true
