@@ -1,0 +1,91 @@
+name: macOS Full Player Verify
+
+on:
+  push:
+    branches: [feat/macos-full-player]
+    paths:
+      - '.github/workflows/macos-full-verify.yml'
+      - 'apps/mvplayer_multi/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-and-build:
+    name: Analyze / test / build macOS / package
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+      - name: Analyze and unit tests
+        working-directory: apps/mvplayer_multi
+        run: |
+          set -o pipefail
+          flutter pub get
+          flutter analyze | tee /tmp/analyze.log
+          flutter test --reporter expanded | tee /tmp/test.log
+      - name: Build macOS release
+        working-directory: apps/mvplayer_multi
+        run: |
+          set -o pipefail
+          flutter build macos --release 2>&1 | tee /tmp/build_macos.log
+      - name: Smoke launch macOS app
+        working-directory: apps/mvplayer_multi
+        run: |
+          APP="build/macos/Build/Products/Release/MVPlayer.app"
+          BIN="$APP/Contents/MacOS/MVPlayer"
+          NSUnbufferedIO=YES "$BIN" > /tmp/macos_smoke.log 2>&1 &
+          PID=$!
+          sleep 18
+          if kill -0 "$PID" 2>/dev/null; then
+            echo "macOS app stayed alive 18s pid=$PID"
+            head -c 4000 /tmp/macos_smoke.log || true
+            kill "$PID" || true
+            wait "$PID" || true
+          else
+            echo "macOS app exited before 18s"
+            cat /tmp/macos_smoke.log || true
+            exit 1
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          cp /tmp/macos_smoke.log "$GITHUB_WORKSPACE/evidence/macos_smoke.log"
+      - name: Package MVPlayer-macos.zip and audit contents
+        working-directory: apps/mvplayer_multi
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          Z="$GITHUB_WORKSPACE/dist/MVPlayer-macos.zip"
+          rm -f "$Z"
+          ditto -c -k --sequesterRsrc --keepParent build/macos/Build/Products/Release/MVPlayer.app "$Z"
+          ls -lh "$Z"
+          unzip -l "$Z" > /tmp/zip_list.txt
+          echo "---- forbidden data audit ----"
+          if grep -Ei '(^|/)(settings\.json|cookies?\.(json|txt)|mvp_|shared_preferences|app\.log|labeled\.jsonl|d_packets\.jsonl|user_data|Library/Containers)' /tmp/zip_list.txt; then
+            echo "forbidden user-data file found in package"
+            exit 1
+          fi
+          echo "no cookie/settings/log/user-data files inside package"
+          cp /tmp/zip_list.txt "$GITHUB_WORKSPACE/evidence/zip_list.txt"
+          cp /tmp/analyze.log /tmp/test.log /tmp/build_macos.log "$GITHUB_WORKSPACE/evidence/" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MVPlayer-macos
+          path: dist/MVPlayer-macos.zip
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-evidence
+          path: |
+            evidence
+            /tmp/analyze.log
+            /tmp/test.log
+            /tmp/build_macos.log
+            /tmp/macos_smoke.log
+          if-no-files-found: warn
+          retention-days: 14
