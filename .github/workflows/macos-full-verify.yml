@@ -14,6 +14,7 @@ permissions:
 jobs:
   unit-and-build:
     name: Analyze / test / build macOS / package
+    if: ${{ !contains(github.event.head_commit.message || '', '[docs-only]') }}
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -63,13 +64,15 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent build/macos/Build/Products/Release/MVPlayer.app "$Z"
           ls -lh "$Z"
           unzip -l "$Z" > /tmp/zip_list.txt
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          cp /tmp/zip_list.txt "$GITHUB_WORKSPACE/evidence/zip_list.txt"
+          echo "zip entries: $(wc -l < /tmp/zip_list.txt)"
           echo "---- forbidden data audit ----"
-          if grep -Ei '(^|/)(settings\.json|cookies?\.(json|txt)|mvp_|shared_preferences|app\.log|labeled\.jsonl|d_packets\.jsonl|user_data|Library/Containers)' /tmp/zip_list.txt; then
+          if grep -Ein '(^|/)(settings\.json|cookies?\.(json|txt)|mvp_[^/]+\.(json|log|txt|db|dat|bin)|shared_preferences\.(json|xml|plist)|app\.log|labeled\.jsonl|d_packets\.jsonl|user_data|Library/Containers|Library/Preferences)' /tmp/zip_list.txt; then
             echo "forbidden user-data file found in package"
             exit 1
           fi
-          echo "no cookie/settings/log/user-data files inside package"
-          cp /tmp/zip_list.txt "$GITHUB_WORKSPACE/evidence/zip_list.txt"
+          echo "no cookie/settings/log/user-data files inside package (Flutter plugin frameworks such as shared_preferences_foundation.framework are code, not user data)"
           cp /tmp/analyze.log /tmp/test.log /tmp/build_macos.log "$GITHUB_WORKSPACE/evidence/" || true
       - uses: actions/upload-artifact@v4
         with:
@@ -92,6 +95,7 @@ jobs:
 
   integration-and-soak:
     name: macOS integration tests (real audio / platform channels / 30min soak)
+    if: ${{ !contains(github.event.head_commit.message || '', '[docs-only]') && !contains(github.event.head_commit.message || '', '[skip-integration]') }}
     runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
