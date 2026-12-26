@@ -1,0 +1,52 @@
+name: macOS Rails Verify
+
+on:
+  push:
+    branches: [feat/macos-full-player]
+    paths:
+      - '.github/workflows/macos-rails-verify.yml'
+      - 'apps/mvplayer_multi/integration_test/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  rails-integration:
+    name: macOS edge-hover rails integration (fast lane)
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+      - name: Run rails integration test only
+        working-directory: apps/mvplayer_multi
+        run: |
+          set -o pipefail
+          flutter config --enable-macos-desktop
+          flutter pub get
+          flutter test integration_test/macos_full_player_test.dart -d macos \
+            --dart-define=MVP_SOAK_SECONDS=1 \
+            --plain-name "macOS 播放页滑出栏" 2>&1 | tee /tmp/rails.log
+      - name: Publish rails log to ci-debug-logs branch
+        if: always()
+        run: |
+          set -x
+          mkdir -p /tmp/dbg && cp /tmp/rails.log "/tmp/dbg/rails-${GITHUB_RUN_ID}.log" || true
+          cd /tmp/dbg
+          git init -q
+          git checkout -q -b ci-debug-logs
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -qm "ci: rails log for run ${GITHUB_RUN_ID}" || true
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          for i in 1 2 3; do
+            if git push -f origin HEAD:refs/heads/ci-debug-logs; then echo "pushed"; break; fi
+            sleep 5
+          done
+          git ls-remote origin ci-debug-logs || true
