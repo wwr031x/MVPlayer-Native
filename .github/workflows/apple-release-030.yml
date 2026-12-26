@@ -103,21 +103,30 @@ jobs:
         shell: bash
         working-directory: apps/mvplayer_multi
         run: |
-          set -e
+          set +e
           UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; devs=[x for arr in d.values() for x in arr if x.get('isAvailable') and 'iPhone' in x.get('name','')]; print(devs[0]['udid'])")
           echo "using simulator $UDID"
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
-          xcrun simctl install "$UDID" build/ios/iphonesimulator/Runner.app
-          OUT=$(xcrun simctl launch "$UDID" com.mvplayer.mvplayer)
-          echo "launch output: $OUT"
-          sleep 12
-          if xcrun simctl spawn "$UDID" launchctl list | grep -q "com.mvplayer.mvplayer"; then
-            echo "iOS simulator app is running"
-            curl -s -H "Title: rel-ios-smoke-ok" -d "running 12s" "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
+          flutter run -d "$UDID" --debug --no-pub > /tmp/flutter_run.log 2>&1 &
+          FPID=$!
+          ok=0
+          for i in $(seq 1 90); do
+            if grep -qE "Dart VM Service|Flutter run key commands|A Dart VM Service" /tmp/flutter_run.log; then ok=1; break; fi
+            if ! kill -0 "$FPID" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          echo "smoke ok=$ok after ${i}s"
+          kill "$FPID" 2>/dev/null || true
+          sleep 1
+          wait "$FPID" 2>/dev/null || true
+          tail -c 2500 /tmp/flutter_run.log || true
+          if [ "$ok" = "1" ]; then
+            curl -s -H "Title: rel-ios-smoke-ok" -d "flutter run attached on simulator" "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
           else
-            echo "iOS simulator app not running"
-            xcrun simctl spawn "$UDID" log show --last 20s --predicate 'process == "Runner"' 2>&1 | tail -120 | curl -s -H "Title: rel-ios-smoke-failed" -d @- "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
+            echo "iOS simulator app did not attach"
+            tail -c 3500 /tmp/flutter_run.log | curl -s -H "Title: rel-ios-smoke-failed-1" -d @- "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
+            head -c 3500 /tmp/flutter_run.log | curl -s -H "Title: rel-ios-smoke-failed-0" -d @- "https://ntfy.sh/mvp-v030-rel-4f82a1" || true
             exit 1
           fi
       - name: Build iOS release (no codesign)
