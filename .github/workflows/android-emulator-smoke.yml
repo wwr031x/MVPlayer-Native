@@ -7,8 +7,8 @@ on:
 permissions:
   contents: write
 env:
-  APK_URL: https://aka.doubaocdn.com/s/dTk1YZZKde
-  APK_SHA256: b1bb0192d2cda2018e79a86e5d1a7cf45c89e26d9da470da280f9f5aa89c9909
+  APK_URL: https://aka.doubaocdn.com/s/nQPejmLc56
+  APK_SHA256: 22c68d9108f5db79382291a97d95194812efda03bdbd4f60df14b44ac41e6d47
   PKG: com.mvplayer.mvplayer
   ANDROID_AVD_HOME: /home/runner/.android/avd
 jobs:
@@ -20,19 +20,19 @@ jobs:
       - name: prep
         continue-on-error: true
         run: |
-          mkdir -p shots
+          rm -rf shots && mkdir -p shots
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules || true
           sudo udevadm control --reload-rules || true
           sudo udevadm trigger --name-match=kvm || true
           ls -l /dev/kvm | tee -a shots/progress.txt || true
           curl -sL --retry 3 -o mvplayer.apk "$APK_URL" || echo CURL_FAIL | tee -a shots/progress.txt
           echo "$APK_SHA256  mvplayer.apk" | sha256sum -c - | tee -a shots/progress.txt || true
+          ls -l mvplayer.apk | tee -a shots/progress.txt || true
           CD="$ANDROID_HOME/cmdline-tools/latest/bin"
           (yes | "$CD/sdkmanager" --licenses >/dev/null 2>&1) || true
           "$CD/sdkmanager" --install "platform-tools" "platforms;android-33" "emulator" "system-images;android-33;google_apis;x86_64" > shots/sdk.log 2>&1 || echo SDKFAIL | tee -a shots/progress.txt
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$CD/avdmanager" create avd -n smoke -k "system-images;android-33;google_apis;x86_64" -d pixel_5 -p "$ANDROID_AVD_HOME/smoke.avd" --force > shots/avd.log 2>&1 || echo AVDFAIL | tee -a shots/progress.txt
-          tail -3 shots/sdk.log shots/avd.log >> shots/progress.txt 2>&1 || true
       - name: walk
         continue-on-error: true
         run: |
@@ -41,76 +41,46 @@ jobs:
           nohup "$ANDROID_HOME/emulator/emulator" -avd smoke -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 -no-metrics > shots/emulator.log 2>&1 &
           "$ADB" start-server || true
           cap() { "$ADB" exec-out screencap -p > "shots/$1.png"; }
-          dump() { "$ADB" shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1; "$ADB" pull /sdcard/u.xml "shots/$1.xml" >/dev/null 2>&1; echo "dumpsize $1: $(wc -c < "shots/$1.xml" 2>/dev/null)"; }
-          focus() { "$ADB" shell dumpsys window 2>/dev/null | grep -m2 'mCurrentFocus' >> shots/focus.txt || true; }
+          tap() { "$ADB" shell input tap $1 $2 || true; }
+          key() { "$ADB" shell input keyevent $1 || true; }
+          focus() { "$ADB" shell dumpsys window 2>/dev/null | grep -m1 'mCurrentFocus' >> shots/focus.txt || true; }
           for i in $(seq 1 120); do sleep 5; b=$("$ADB" shell getprop sys.boot_completed | tr -d '\r'); echo "t=$((i*5)) boot=$b"; if [ "$b" = "1" ]; then break; fi; done
           "$ADB" install -r -g mvplayer.apk 2>&1 | tee shots/install.log || true
           "$ADB" shell wm size | tee shots/wm.txt || true
-          "$ADB" shell wm density | tee -a shots/wm.txt || true
-          "$ADB" shell settings put secure accessibility_enabled 1 || true
           "$ADB" logcat -c || true
           "$ADB" shell am start -W -n "$PKG/.MainActivity" 2>&1 | tee shots/start.log || true
           sleep 24
-          cap d01-first; focus
-          dump u01
-          "$ADB" shell input keyevent 4 || true
+          cap e01-announce; focus
+          key 4
           sleep 3
-          cap d02-home; focus
-          "$ADB" shell input tap 825 290 || true
-          sleep 3
-          cap d03-chip-qishui
-          "$ADB" shell input tap 242 290 || true
-          sleep 3
-          cap d04-chip-all
-          "$ADB" shell input tap 729 185 || true
-          sleep 4
-          cap d05-search
-          "$ADB" shell input tap 917 185 || true
-          sleep 4
-          cap d06-settings
-          "$ADB" shell input swipe 540 1800 540 700 350 || true
-          sleep 2
-          cap d07-settings-s1
-          "$ADB" shell input swipe 540 1800 540 700 350 || true
-          sleep 2
-          cap d08-settings-s2
-          "$ADB" shell input tap 190 185 || true
-          sleep 3
-          cap d09-home-back; focus
-          "$ADB" shell input tap 540 578 || true
-          sleep 4
-          cap d10-library-liked
-          "$ADB" shell input tap 495 289 || true
-          sleep 3
-          cap d11-library-recent
-          "$ADB" shell input tap 825 289 || true
-          sleep 3
-          cap d12-library-local
-          "$ADB" shell input tap 190 185 || true
-          sleep 3
-          "$ADB" shell input tap 540 1050 || true
-          sleep 8
-          cap d13-play-stayhome; focus
-          "$ADB" shell input tap 400 2180 || true
-          sleep 4
-          cap d14-player
-          sleep 25
-          cap d15-player-later
+          cap e02-home
+          dump() { "$ADB" shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1; "$ADB" pull /sdcard/u.xml "shots/$1.xml" >/dev/null 2>&1; }
           dump u02
-          "$ADB" shell input keyevent 4 || true
-          sleep 3
-          cap d16-home-playing
-          "$ADB" shell settings put system accelerometer_rotation 0 || true
-          "$ADB" shell settings put system user_rotation 1 || true
-          sleep 5
-          cap d17-landscape
-          "$ADB" shell settings put system user_rotation 0 || true
-          sleep 4
-          cap d18-portrait; focus
+          tap 825 290; sleep 3; cap e03-chip-qishui
+          tap 242 290; sleep 3; cap e04-chip-all
+          tap 729 185; sleep 4; cap e05-search
+          key 4; sleep 3; cap e06-search-back; focus
+          tap 917 185; sleep 4; cap e07-settings
+          "$ADB" shell input swipe 540 1800 540 700 350 || true; sleep 2; cap e08-settings-s1
+          "$ADB" shell input swipe 540 1800 540 700 350 || true; sleep 2; cap e09-settings-s2
+          "$ADB" shell input swipe 540 1800 540 700 350 || true; sleep 2; cap e10-settings-s3
+          key 4; sleep 3; cap e11-back-home; focus
+          tap 540 800; sleep 4; cap e12-library
+          tap 495 289; sleep 3; cap e13-library-recent
+          tap 825 289; sleep 3; cap e14-library-local
+          key 4; sleep 3; cap e15-home-again; focus
+          tap 540 1330; sleep 8; cap e16-play-stayhome
+          tap 400 2180; sleep 4; cap e17-player
+          sleep 30; cap e18-player-later
           "$ADB" shell dumpsys media_session > shots/media-session.txt 2>&1 || true
           "$ADB" shell dumpsys audio > shots/audio.txt 2>&1 || true
           "$ADB" shell dumpsys notification > shots/notif.txt 2>&1 || true
-          "$ADB" shell dumpsys activity processes | grep -A3 mvplayer > shots/proc.txt 2>&1 || true
+          key 4; sleep 3; cap e19-back-from-player; focus
+          "$ADB" shell settings put system accelerometer_rotation 0 || true
+          "$ADB" shell settings put system user_rotation 1 || true
+          sleep 5; cap e20-landscape
+          "$ADB" shell settings put system user_rotation 0 || true
+          sleep 4; cap e21-portrait; focus
           "$ADB" shell dumpsys gfxinfo "$PKG" > shots/gfxinfo.txt 2>&1 || true
           "$ADB" logcat -d > shots/logcat.txt 2>/dev/null || true
           (grep -E 'FATAL EXCEPTION|ANR in com.mvplayer|E/flutter' shots/logcat.txt || echo NO_CRASH) > shots/crash.txt 2>&1 || true
@@ -123,5 +93,5 @@ jobs:
           echo "[$(date -u +%H:%M:%S)] publish run=$GITHUB_RUN_ID" >> shots/progress.txt || true
           ls -laR shots >> shots/progress.txt 2>&1 || true
           git add -f shots
-          git commit -m "ci: walk artifacts v1.0.12 (run $GITHUB_RUN_ID)" || echo "nothing to commit"
+          git commit -m "ci: walk artifacts (run $GITHUB_RUN_ID)" || echo "nothing to commit"
           git push origin ci/android-emulator || echo PUSH_FAILED
