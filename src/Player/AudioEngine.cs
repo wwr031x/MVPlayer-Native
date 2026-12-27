@@ -421,6 +421,9 @@ namespace MVPlayerNative.Player
         private static bool IsSameOutput(WaveOutPlayer wp, int target, string targetName)
         {
             if (wp == null) return false;
+            // 系统默认（WAVE_MAPPER）背后的实际端点会随系统默认设备变化而变化：每次显式切换
+            // （蓝牙接入/断开后“跟随默认”、用户重选系统默认）都重新绑定，否则会被误判成同一设备而不动作。
+            if (target == AudioDevices.DefaultId || wp.DeviceId == AudioDevices.DefaultId) return false;
             return wp.DeviceId == target
                 && (string.IsNullOrEmpty(targetName) || targetName == wp.DeviceName);
         }

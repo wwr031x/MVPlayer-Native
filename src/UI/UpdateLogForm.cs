@@ -59,6 +59,11 @@ namespace MVPlayerNative.UI
             return new Point((int)Math.Round(p.X / _uiScale), (int)Math.Round(p.Y / _uiScale));
         }
 
+        // 入场过渡：整窗淡入 + 卡片上滑 14px，避免弹窗“啪”一下硬切出来
+        private float _anim;
+        private Timer _animTimer;
+        private const float RestOpacity = 0.94f;
+
         public UpdateLogAction Action = UpdateLogAction.None;
 
         private UpdateLogForm(string pendingVersion, string statusLine, string preloadedVersion, string preloadedNotes)
@@ -75,11 +80,30 @@ namespace MVPlayerNative.UI
             KeyPreview = true;
             // 和 OnboardingGuide 保持一致：整窗半透明压暗主界面，卡片与文字不透明绘制
             BackColor = Color.FromArgb(8, 10, 15);
-            Opacity = 0.94;
+            Opacity = 0.25;
             DoubleBuffered = true;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
                      | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             ClientSize = new Size(900, 650);
+            _animTimer = new Timer();
+            _animTimer.Interval = 15;
+            _animTimer.Tick += delegate
+            {
+                _anim = Math.Min(1f, _anim + 0.085f);
+                float te = Ease.OutCubic(_anim);
+                try { Opacity = RestOpacity * (0.25f + 0.75f * te); } catch { }
+                Invalidate();
+                if (_anim >= 1f) { _animTimer.Stop(); try { Opacity = RestOpacity; } catch { } }
+            };
+            Shown += delegate
+            {
+                _anim = 0f;
+                if (_animTimer != null) _animTimer.Start();
+            };
+            FormClosed += delegate
+            {
+                try { if (_animTimer != null) { _animTimer.Stop(); _animTimer.Dispose(); _animTimer = null; } } catch { }
+            };
         }
 
         public static UpdateLogAction OpenDialog(MainForm owner, string pendingVersion, string statusLine,
@@ -412,6 +436,12 @@ namespace MVPlayerNative.UI
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             if (_uiScale != 1f) g.ScaleTransform(_uiScale, _uiScale);
+            // 入场时卡片从下方 14px 缓动滑入；命中区用最终位置，0.18s 内几乎无感
+            if (_anim < 0.999f)
+            {
+                float at = Ease.OutCubic(_anim);
+                g.TranslateTransform(0f, (1f - at) * 14f);
+            }
 
             // 卡片投影
             for (int i = 8; i >= 1; i--)

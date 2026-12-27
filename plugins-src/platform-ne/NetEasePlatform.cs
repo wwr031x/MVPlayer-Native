@@ -11,7 +11,7 @@ using MVPlayerNative.Core;
 
 namespace MVPlayerNative.Platforms
 {
-    public sealed class NetEasePlatform : IPlatform, IQrLoginProvider, IRecommendProvider, IDailySource, IAccountRefresher
+    public sealed class NetEasePlatform : IPlatform, IQrLoginProvider, IRecommendProvider, IDailySource, IAccountRefresher, MVPlayerNative.Platforms.ILogoutAware
     {
         private const string BaseUrl = "https://music.163.com";
         private const string Referer = "https://music.163.com/";
@@ -58,6 +58,14 @@ namespace MVPlayerNative.Platforms
                 _loadedCookie = raw;
             }
             catch (Exception ex) { Log.Warn("网易云 cookie 加载失败：" + ex.Message); }
+        }
+
+        /// <summary>用户退出登录：清掉内存里的 Cookie 与缓存标记，避免刷新时又带着旧登录态。</summary>
+        public void OnLoggedOut()
+        {
+            _loadedCookie = null;
+            _net.ClearCookies();
+            try { _net.Cookies.SetCookies(new Uri(BaseUrl), "os=pc; appver=2.9.7; channel=netease; __remember_me=true"); } catch { }
         }
 
         // ------------------------------------------------------------ 加密
@@ -371,8 +379,9 @@ namespace MVPlayerNative.Platforms
         public async Task<List<Playlist>> GetMyPlaylistsAsync(CancellationToken ct)
         {
             var list = new List<Playlist>();
-            EnsureCookie();
             var acc = GetAccount();
+            if (acc == null || !acc.Logged) return list;
+            EnsureCookie();
             string uid = acc != null ? acc.Uid : "";
 
             // 老账号可能只持久化了 Cookie、UID 字段为空；歌单接口必须带 uid。
@@ -432,6 +441,9 @@ namespace MVPlayerNative.Platforms
         public async Task<List<Song>> GetDailySongsAsync(CancellationToken ct)
         {
             var list = new List<Song>();
+            var accd = GetAccount();
+            if (accd == null || !accd.Logged) return list;
+            EnsureCookie();
             // 日推是登录态内容，缓存 key 带上 uid，换账号不会串
             var neAcc = GetAccount();
             string dailyKey = neAcc != null && !string.IsNullOrEmpty(neAcc.Uid) ? ("ne:" + neAcc.Uid) : MVPlayerNative.Core.Src.NetEase;

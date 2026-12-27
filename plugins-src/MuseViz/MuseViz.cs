@@ -11,19 +11,20 @@ using MVPlayerNative.Core;
 
 namespace MVPlayerNative.Plugins.MuseViz
 {
-    [MVPlugin("muse-viz", "沉浸舞台 · Muse", Version = "1.0", Author = "Doubao",
-        Description = "Mineradio 封面、群唱舞台与莫比乌斯环。")]
+    [MVPlugin("muse-viz", "沉浸舞台 · Muse", Version = "1.1", Author = "Doubao",
+        Description = "Mineradio 封面、群唱舞台、镜台与莫比乌斯环。")]
     public sealed partial class MuseVizPlugin : MVPluginBase
     {
         private static readonly string[] ModeIds = {
-            "muse-cover", "muse-lyric-chorus", "muse-mobius"
+            "muse-cover", "muse-lyric-chorus", "muse-diorama", "muse-mobius"
         };
         private static readonly string[] ModeNames = {
-            "Mineradio 封面", "群唱舞台", "莫比乌斯环"
+            "Mineradio 封面", "群唱舞台", "镜台", "莫比乌斯环"
         };
         private static readonly string[] ModeHints = {
             "Mineradio 封面模式：专辑封面化成粒子丝绸，随节拍起伏与涟漪，拖动旋转、滚轮缩放",
             "歌词固定在三维声场，换句时镜头飞跃到下一句所在的位置",
+            "Folia 镜台模式：点云几何体与三维巨幅歌词在深空穿行，镜头随歌词运镜、逐字点亮并留灵魂残影",
             "全息霓光莫比乌斯环，左键拖动旋转视角，滚轮放大缩小，随节拍起伏与流光巡行"
         };
 
@@ -46,7 +47,7 @@ namespace MVPlayerNative.Plugins.MuseViz
         public override void Load(IPluginHost host)
         {
             base.Load(host);
-            Host.Log("[muse-viz] 注册 Mineradio 封面 / 群唱舞台 / 莫比乌斯环");
+            Host.Log("[muse-viz] 注册 Mineradio 封面 / 群唱舞台 / 镜台 / 莫比乌斯环");
         }
 
         public override void Unload()
@@ -71,6 +72,7 @@ namespace MVPlayerNative.Plugins.MuseViz
             _karaokeBrushKey = "";
             ResetMineradioCover();
             ResetChorusCaches();
+            ResetDioramaCaches();
             ResetMobiusCaches();
             ClearBrushCaches();
         }
@@ -164,6 +166,10 @@ namespace MVPlayerNative.Plugins.MuseViz
                 case "muse-lyric-chorus":
                     PrepareLyrics(f);
                     PaintLyricChorus(g, w, h, f);
+                    break;
+                case "muse-diorama":
+                    PrepareLyrics(f);
+                    PaintDiorama(g, w, h, f);
                     break;
                 case "muse-mobius":
                     PrepareLyrics(f);

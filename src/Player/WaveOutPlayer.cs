@@ -120,28 +120,32 @@ namespace MVPlayerNative.Player
             return AudioDevices.IsVirtualName(name);
         }
 
-        /// <summary>枚举 waveOut 设备并返回一个「真实声卡」的索引；找不到返回 WAVE_MAPPER。</summary>
+        /// <summary>
+        /// 枚举 waveOut 设备（仅用于日志）并返回 WAVE_MAPPER：系统默认输出必须交给 winmm 按
+        /// Windows 当前默认端点路由。旧实现把所有带 virtual/todesk 字样的设备一律跳过，
+        /// 结果系统默认是远程桌面虚拟声卡（ToDesk Virtual Audio 等）时被强行换成第一块
+        /// 物理声卡（Realtek，常常静音或没接音箱），表现为「在播但没声音」。
+        /// </summary>
         public static int PickDevice()
         {
             int n = waveOutGetNumDevs();
             int sz = Marshal.SizeOf(typeof(WAVEOUTCAPS));
-            int fallback = WAVE_MAPPER;
             for (int i = 0; i < n && i < 16; i++)
             {
                 var caps = new WAVEOUTCAPS();
                 if (waveOutGetDevCaps(new IntPtr(i), ref caps, sz) != 0) continue;
                 bool virt = IsVirtual(caps.szPname);
                 MVPlayerNative.Core.Log.Info("[waveout] 设备#" + i + " " + caps.szPname
-                    + " ch=" + caps.wChannels + (virt ? "  [虚拟，跳过]" : "  [真实]"));
-                if (!virt) return i;
+                    + " ch=" + caps.wChannels + (virt ? "  [虚拟]" : "  [真实]"));
             }
-            MVPlayerNative.Core.Log.Warn("[waveout] 没找到真实声卡，回退 WAVE_MAPPER");
-            return fallback;
+            MVPlayerNative.Core.Log.Info("[waveout] 跟随系统默认输出（WAVE_MAPPER）");
+            return WAVE_MAPPER;
         }
 
         /// <summary>读取指定 waveOut 索引当前对应的驱动名（用于识别热插拔后索引被复用的情况）。</summary>
         public static string DeviceNameOf(int devId)
         {
+            if (devId == WAVE_MAPPER) return AudioDevices.DefaultName;
             try
             {
                 var caps = new WAVEOUTCAPS();

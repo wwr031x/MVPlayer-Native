@@ -59,6 +59,14 @@ namespace MVPlayerNative.UI
         // ---------------- 界面状态 ----------------
         public ViewMode View = ViewMode.Home;
         public PanelKind Panel = PanelKind.None;
+        private PanelKind _lastPanelKind = PanelKind.None;   // 关闭动画期间继续绘制最后打开的面板
+        private bool _suppressHits;                          // 关闭动画只画不收命中，避免残影拦截点击
+        private ViewMode _viewSeen = ViewMode.Home;
+        private double _viewAnim = 1;                        // 视图切换淡入+上移 0..1
+        internal float StageSlideY;                            // 视图切换时舞台下移量（逻辑像素，Stage3D 物理像素直绘要手动加）
+        private float _userMenuAnim;                         // 头像菜单 0..1
+        private float _modeMenuAnim;                         // 播放模式菜单 0..1
+        private float _searchHistAnim;                       // 搜索历史下拉 0..1
         public bool UserMenu;
         public bool ModeMenuOpen;          // 底部播放模式弹出菜单
         private Rectangle _modeBtnRect;     // 播放模式按钮客户区矩形（绘制层回写，菜单锚点）
@@ -173,7 +181,11 @@ namespace MVPlayerNative.UI
         private bool _pluginVizDrag;
         private Point _dragOrigin;
         private Rectangle _restoreRect;
+        private Rectangle _fullscreenRestoreRect;
+        private bool _fullscreenWasMaximized;
         private bool _maximized;
+        private bool _applyingBounds;
+        private int _minBaseW = 960, _minBaseH = 620;
 
         // ---------------- 播放 ----------------
         private CancellationTokenSource _playCts;
@@ -203,10 +215,16 @@ namespace MVPlayerNative.UI
             Text = "MVPlayer";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
+            // 启动尺寸按当前屏幕工作区收敛：在 1366×768 / 高 DPI 小屏 / 竖屏上不要把窗口
+            // 撑出屏幕外，同时把最小尺寸也限制在当前屏内，否则系统会挡住 Bounds 赋值。
+            Screen startScreen = Screen.PrimaryScreen;
+            Rectangle startWa = startScreen != null ? startScreen.WorkingArea : new Rectangle(0, 0, 1920, 1080);
+            ApplyMinSizeForWorkArea(startWa);
             int w = St.WinW > 0 ? St.WinW : 1180;
             int h = St.WinH > 0 ? St.WinH : 720;
-            ClientSize = new Size(Math.Max(960, w), Math.Max(620, h));
-            MinimumSize = new Size(960, 620);
+            w = Math.Max(MinimumSize.Width, Math.Min(w, startWa.Width));
+            h = Math.Max(MinimumSize.Height, Math.Min(h, startWa.Height));
+            ClientSize = new Size(w, h);
             UpdateUiScale();
             DoubleBuffered = true;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
@@ -571,6 +589,11 @@ namespace MVPlayerNative.UI
                         || (PanelT > 0.001f && PanelT < 0.999f)
                         || Engine.State == PlayState.Playing || Engine.State == PlayState.Opening
                         || Seeking || _dragSeek || _dragVol
+                        || _viewAnim < 0.999
+                        || _userMenuAnim > 0.002f || _userMenuAnim < 0.998f && UserMenu
+                        || _modeMenuAnim > 0.002f || _modeMenuAnim < 0.998f && ModeMenuOpen
+                        || _searchHistAnim > 0.002f || _searchHistAnim < 0.998f && _searchBox != null && _searchBox.Focused
+                        || _railTL > 0.012f || _railTR > 0.012f
                         || (Viz != null && Viz.PluginVizAnimating);
             // 播放/动画/拖动时按最近整帧平均耗时选档：<24ms 跑 30fps（3D 舞台/逐字歌词更润），
             // 24–38ms 给 20fps，>=38ms 退回 12fps 保证不卡死；非播放态鼠标在窗口 12fps、空闲 8fps。
@@ -647,11 +670,28 @@ namespace MVPlayerNative.UI
             if (PanelT != _panelGoal)
             {
                 _panelElapsed += dt;
-                double k = Math.Min(1.0, _panelElapsed / 0.18);
+                // 与安卓端右侧抽屉一致：220ms easeOutCubic
+                double k = Math.Min(1.0, _panelElapsed / 0.22);
                 double e = 1.0 - (1.0 - k) * (1.0 - k) * (1.0 - k);   // easeOutCubic
                 PanelT = _panelFrom + (_panelGoal - _panelFrom) * e;
                 if (k >= 1.0) { PanelT = _panelGoal; _panelFrom = _panelGoal; }
             }
+
+            // 视图切换：对齐安卓端 fadeSlideRoute —— 280ms easeOutCubic 淡入 + 自下而上轻微滑入
+            if (View != _viewSeen) { _viewSeen = View; _viewAnim = 0; }
+            if (_viewAnim < 1) _viewAnim = Math.Min(1, _viewAnim + dt / 0.28);
+            // 头像菜单 / 播放模式菜单：180ms easeOutCubic（原先是无时限指数逼近，收尾拖沓又不明显）
+            float uGoal = UserMenu ? 1f : 0f;
+            if (_userMenuAnim < uGoal) _userMenuAnim = Math.Min(uGoal, _userMenuAnim + dt / 0.18f);
+            else if (_userMenuAnim > uGoal) _userMenuAnim = Math.Max(uGoal, _userMenuAnim - dt / 0.14f);
+            float mGoal = ModeMenuOpen ? 1f : 0f;
+            if (_modeMenuAnim < mGoal) _modeMenuAnim = Math.Min(mGoal, _modeMenuAnim + dt / 0.18f);
+            else if (_modeMenuAnim > mGoal) _modeMenuAnim = Math.Max(mGoal, _modeMenuAnim - dt / 0.14f);
+            bool histWant = _searchBox != null && _searchBox.Focused && string.IsNullOrEmpty(Query)
+                && St != null && St.History != null && St.History.Count > 0 && Panel == PanelKind.None;
+            float hGoal = histWant ? 1f : 0f;
+            if (_searchHistAnim < hGoal) _searchHistAnim = Math.Min(hGoal, _searchHistAnim + dt / 0.18f);
+            else if (_searchHistAnim > hGoal) _searchHistAnim = Math.Max(hGoal, _searchHistAnim - dt / 0.14f);
 
             VolumeAnim += (Volume - VolumeAnim) * Math.Min(1, Delta * 18);
 
@@ -761,6 +801,20 @@ namespace MVPlayerNative.UI
                 return;
             }
 
+            // 显示器热插拔 / 分辨率变化 / DPI 变化：最大化、全屏与普通窗口都要重新贴合当前屏幕，
+            // 避免还停在旧屏幕的坐标上（多屏拔掉副屏、缩放切换后窗口跑出可见区）。
+            if (m.Msg == 0x007E || m.Msg == 0x02E0)   // WM_DISPLAYCHANGE / WM_DPICHANGED
+            {
+                base.WndProc(ref m);
+                try
+                {
+                    if (IsHandleCreated && !IsDisposed)
+                        BeginInvoke((MethodInvoker)OnDisplayChanged);
+                }
+                catch { }
+                return;
+            }
+
             // 蓝牙/音频设备热插拔：即时触发枚举与顶部连接横幅（不等 2.5s 轮询）。
             if (m.Msg == 0x0219)
             {
@@ -774,20 +828,90 @@ namespace MVPlayerNative.UI
 
         private void MinimizeApp() { WindowState = FormWindowState.Minimized; }
 
+        private void ApplyMinSizeForWorkArea(Rectangle wa)
+        {
+            if (wa.Width <= 0 || wa.Height <= 0) return;
+            _minBaseW = Math.Min(960, Math.Max(480, wa.Width));
+            _minBaseH = Math.Min(620, Math.Max(320, wa.Height));
+            var ms = new Size(_minBaseW, _minBaseH);
+            if (MinimumSize != ms) MinimumSize = ms;
+        }
+
+        /// <summary>把窗口矩形收敛到指定屏幕工作区内：尺寸不超屏、位置不跑出可见区。</summary>
+        private Rectangle ClampToWorkArea(Rectangle b, Screen sc)
+        {
+            if (sc == null) sc = Screen.PrimaryScreen;
+            Rectangle wa = sc.WorkingArea;
+            int minW = Math.Min(960, wa.Width), minH = Math.Min(620, wa.Height);
+            int w = Math.Max(minW, Math.Min(b.Width, wa.Width));
+            int h = Math.Max(minH, Math.Min(b.Height, wa.Height));
+            int x = Math.Max(wa.Left, Math.Min(b.X, wa.Right - w));
+            int y = Math.Max(wa.Top, Math.Min(b.Y, wa.Bottom - h));
+            return new Rectangle(x, y, w, h);
+        }
+
+        /// <summary>当前操作所属屏幕：光标在窗口内时以光标所在屏为准（多屏双击标题栏/全屏跟着鼠标走）。</summary>
+        private Screen TargetScreen()
+        {
+            try
+            {
+                Point cur = Cursor.Position;
+                if (Bounds.Contains(cur)) return Screen.FromPoint(cur);
+            }
+            catch { }
+            return Screen.FromRectangle(Bounds);
+        }
+
+        private void OnDisplayChanged()
+        {
+            if (_applyingBounds || IsDisposed || !IsHandleCreated) return;
+            try
+            {
+                Screen sc = TargetScreen();
+                ApplyMinSizeForWorkArea(_fullScreen ? sc.Bounds : sc.WorkingArea);
+                _applyingBounds = true;
+                try
+                {
+                    if (_fullScreen) Bounds = sc.Bounds;
+                    else if (_maximized) Bounds = sc.WorkingArea;
+                    else
+                    {
+                        Rectangle nb = ClampToWorkArea(Bounds, sc);
+                        if (nb != Bounds) Bounds = nb;
+                    }
+                }
+                finally { _applyingBounds = false; }
+                UpdateUiScale();
+                _paintSig = null;
+                Invalidate();
+            }
+            catch (Exception ex) { Log.Warn("显示器/DPI 变化适配失败：" + ex.Message); }
+        }
+
         private void MaximizeApp()
         {
+            if (_fullScreen) return;
             if (!_maximized)
             {
-                _restoreRect = Bounds;
-                Screen sc = Screen.FromControl(this);
-                Bounds = sc.WorkingArea;
+                Screen sc = TargetScreen();
+                _restoreRect = ClampToWorkArea(Bounds, sc);
+                ApplyMinSizeForWorkArea(sc.WorkingArea);
                 _maximized = true;
+                _applyingBounds = true;
+                try { Bounds = sc.WorkingArea; }
+                finally { _applyingBounds = false; }
             }
             else
             {
-                Bounds = _restoreRect;
                 _maximized = false;
+                Screen sc = Screen.FromRectangle(_restoreRect);
+                ApplyMinSizeForWorkArea(sc.WorkingArea);
+                _applyingBounds = true;
+                try { Bounds = ClampToWorkArea(_restoreRect, sc); }
+                finally { _applyingBounds = false; }
             }
+            _paintSig = null;
+            Invalidate();
         }
 
         private bool _fullScreen;
@@ -795,25 +919,39 @@ namespace MVPlayerNative.UI
         /// <summary>
         /// 真·全屏：铺满整块屏幕（含任务栏区域），并隐藏自绘标题栏与播放条，画面按比例缩放不拉伸。
         /// F11 切换、Esc 退出。窗口本身无边框，所以只改 Bounds 就够。
+        /// 支持多显示器 / 不同分辨率 / 不同 DPI：进入时记住当前屏，退出时回到原屏且不越界。
         /// </summary>
         private void ToggleFullScreen()
         {
             if (!_fullScreen)
             {
-                _restoreRect = Bounds;
+                _fullscreenRestoreRect = _maximized ? _restoreRect : ClampToWorkArea(Bounds, TargetScreen());
+                _fullscreenWasMaximized = _maximized;
+                Screen sc = TargetScreen();
                 _maximized = false;
-                Screen sc = Screen.FromControl(this);
-                Bounds = sc.Bounds;
                 _fullScreen = true;
+                ApplyMinSizeForWorkArea(sc.Bounds);
+                _applyingBounds = true;
+                try { Bounds = sc.Bounds; }
+                finally { _applyingBounds = false; }
                 ModeMenuOpen = false;
+                UserMenu = false;
                 // 搜索框是 WinForms 子控件，自绘层隐藏它不会跟着藏，得单独处理
                 if (_searchBox != null) _searchBox.Visible = false;
                 Toast("已进入全屏 · 按 Esc 或 F11 退出");
             }
             else
             {
-                Bounds = _restoreRect;
                 _fullScreen = false;
+                Screen sc = Screen.FromRectangle(_fullscreenRestoreRect);
+                ApplyMinSizeForWorkArea(sc.WorkingArea);
+                _maximized = _fullscreenWasMaximized;
+                _applyingBounds = true;
+                try
+                {
+                    Bounds = _maximized ? sc.WorkingArea : ClampToWorkArea(_fullscreenRestoreRect, sc);
+                }
+                finally { _applyingBounds = false; }
                 Toast("已退出全屏");
             }
             LayoutSearchBox();
@@ -925,6 +1063,7 @@ namespace MVPlayerNative.UI
 
         public void AddHit(Rectangle r, Action click, string tip = null, CursorKind cur = CursorKind.Hand)
         {
+            if (_suppressHits) return;
             Hits.Add(new Hit { Rect = r, Click = click, Tip = tip, Cursor = cur });
         }
 
@@ -1086,9 +1225,8 @@ namespace MVPlayerNative.UI
 
         /// <summary>
         /// 主舞台空白处（除了顶栏/底部播放条）被点击时：
-        ///   * 开着抽屉/滑出栏 → 先关它
-        ///   * 停在首页/歌单页又有在播的歌 → 回播放页（原来只有底部封面和首页「继续播放」卡能进播放页，
-        ///     其它地方点破天也没反应，用户会觉得按钮全死了）
+        ///   * 开着抽屉/滑出栏 → 先关它，并把这次点击吃掉（不再顺手跳播放页）
+        ///   * 其余情况不做任何跳转：主页点空白就留在主页，避免误触突然切到播放页。
         /// 只在命中区为空、且没拖到任何东西时才接管，所以侧栏里的卡片文字照样能点。
         /// </summary>
         private bool MasterStageClick(Point p)
@@ -1098,15 +1236,11 @@ namespace MVPlayerNative.UI
             if (View == ViewMode.Now && RailLeftRect.Contains(p)) return false;
             if (View == ViewMode.Now && RailRightRect.Contains(p)) return false;
             if (!FindHit(p).Rect.IsEmpty && !IsDismissHit(p)) return false;
-            if (Panel != PanelKind.None || UserMenu)
+            if (Panel != PanelKind.None || UserMenu || ModeMenuOpen)
             {
                 Panel = PanelKind.None;
                 UserMenu = false;
-                return true;
-            }
-            if (View != ViewMode.Now && Now != null)
-            {
-                View = ViewMode.Now;
+                ModeMenuOpen = false;
                 return true;
             }
             // 抽屉的整屏遮罩自己会关面板（命中已在上面放行），这里不重复处理
@@ -1119,7 +1253,8 @@ namespace MVPlayerNative.UI
             Point lp = ToLogical(e.Location);
 
             // 3D 舞台封面转盘：按下、横向拖动切歌。
-            if (View == ViewMode.Now && Panel == PanelKind.None
+            // 头像菜单/模式菜单/抽屉开着时先让点击落到关闭浮层，不要被转盘中心吞掉。
+            if (View == ViewMode.Now && Panel == PanelKind.None && !UserMenu && !ModeMenuOpen
                 && Stage3DView.CarouselTryDown(lp))
                 return;
             if (e.Button == MouseButtons.Left && _searchBox.Focused)
@@ -1237,6 +1372,10 @@ namespace MVPlayerNative.UI
                 return;
             }
 
+            // 两侧歌单架/播放队列优先吃滚轮：架子挡住的地方必须先上下滚架子，
+            // 不能被子层的可视化缩放或 3D 转盘切歌抢走（用户反馈架子滚不动）。
+            if (View == ViewMode.Now && Panel == PanelKind.None && RailWheel(lp.X, lp.Y, wd)) return;
+
             // 可视化模式滚轮缩放（如莫比乌斯环），优先于 3D 舞台转盘切歌和页面滚动。
             if (View == ViewMode.Now && Panel == PanelKind.None && Viz != null
                 && Viz.PluginVizPointerWheel(lp, e.Delta))
@@ -1270,7 +1409,6 @@ namespace MVPlayerNative.UI
             }
             if (Panel != PanelKind.None) return;
 
-            if (View == ViewMode.Now && RailWheel(lp.X, lp.Y, d)) return;
             if (View == ViewMode.Home)
             {
                 // 直接在这里夹紧（以前只在 Paint 里夹）：Paint 若提前 return 就不会纠正，
@@ -1577,7 +1715,14 @@ namespace MVPlayerNative.UI
                     }
                     for (int i = 0; i < HomeCards.Count; i++) Shelf.Add(HomeCards[i]);
                     DailySongs.Clear();
-                    for (int i = 0; i < snap.Daily.Count; i++) DailySongs.Add(snap.Daily[i]);
+                        for (int i = 0; i < snap.Daily.Count; i++)
+                        {
+                            Song ds = snap.Daily[i];
+                            if (ds == null) continue;
+                            // 网易云/QQ 的日推是登录态私人内容，退出登录后快照里的旧日推不能再展示
+                            if ((ds.Source == Src.NetEase || ds.Source == Src.QQ) && !SrcLogged(ds.Source)) continue;
+                            DailySongs.Add(ds);
+                        }
                     LoadPlaylistCovers(HomeCards.ToArray());
                     if (DailySongs.Count > 0)
                     {
@@ -1630,17 +1775,8 @@ namespace MVPlayerNative.UI
                         if (l == null || l.Count == 0) return;
                         lock (gate) { reco.Clear(); reco.AddRange(l); }
                     }));
-                    // 网易云每日推荐歌曲不走歌单架，它喂的是主页 Hero 大卡（DailySongs）。
-                    // NetEasePlatform 没实现 IDailySource（日推接口是它自家的明文档），所以这里单独起一路。
-                    jobs.Add(Task.Run(async delegate
-                    {
-                        var ds = nePlat as IDailySource;
-                        if (ds == null) return;
-                        var l = await ds.GetDailySongsAsync(CancellationToken.None).ConfigureAwait(false);
-                        if (l == null || l.Count == 0) return;
-                        HomeCache.SaveDaily(Src.NetEase, l);
-                        lock (gate) dailyBySrc[Src.NetEase] = l;
-                    }));
+                    // 网易云的日推歌曲统一走下面 Searchable 里的 IDailySource（NetEasePlatform 已实现），
+                    // 不再单独起第二路重复请求；缓存由插件按 ne:<uid> 读写。
                 }
 
                 // 每日推荐按平台分开做：每个平台一张卡，各自打开各自的列表。
@@ -1755,7 +1891,8 @@ namespace MVPlayerNative.UI
                 for (int si = 0; si < Src.Searchable.Length; si++)
                 {
                     string s = Src.Searchable[si];
-                    if (s == Src.QQ && !SrcLogged(Src.QQ)) continue;
+                    // QQ / 网易云的日推是登录态私人内容；酷狗榜单 / 汽水车机 feed 免登录也能拉
+                    if ((s == Src.QQ || s == Src.NetEase) && !SrcLogged(s)) continue;
                     List<Song> got;
                     List<Song> pick = null;
                     if (dailyGot.TryGetValue(s, out got) && got != null && got.Count > 0) pick = got;
@@ -1810,7 +1947,7 @@ namespace MVPlayerNative.UI
                     // 本轮没拿到日推（超时/接口抽风）时别把快照里的好数据覆盖成空，
                     // 否则热启动会「有快照但日推 0 首」，下一轮更拿不回来。
                     if (DailySongs.Count > 0) snapNow.Daily = new List<Song>(DailySongs);
-                    else if (snap != null && snap.Daily.Count > 0) snapNow.Daily = new List<Song>(snap.Daily);
+                    else if (snap != null && SrcLogged(Src.NetEase) && snap.Daily.Count > 0) snapNow.Daily = new List<Song>(snap.Daily);
                     else snapNow.Daily = new List<Song>();
                     snapNow.Reco = recoPick != null ? new List<Playlist>(recoPick) : new List<Playlist>();
                     for (int si = 0; si < Src.Searchable.Length; si++)
@@ -2249,6 +2386,7 @@ namespace MVPlayerNative.UI
             for (int i = 0; i < fav.Count; i++) if (fav[i].Key == s.Key) { idx = i; break; }
             if (idx >= 0) { fav.RemoveAt(idx); Toast("已取消喜欢：" + s.Name); }
             else { fav.Add(s); Toast("已加入我喜欢：" + s.Name); }
+            try { LocalRecommender.OnFavoriteChanged(s, idx < 0); } catch { }
             St.SaveThrottled();
         }
 
@@ -2963,8 +3101,8 @@ namespace MVPlayerNative.UI
 
         /// <summary>
         /// 无限模式缓冲：保证当前播放位置之后至少有 target 首待播。
-        /// 候选来自收藏 / 历史 / 按喜欢歌手检索的候选池 / 每日推荐；队列本身只用于画像，
-        /// 已在队列、当前、最近听过的歌交给 Recommend 直接跳过，保证每一轮都真的能补进新歌。
+        /// 候选来自收藏 / 可信历史 / 按喜欢歌手检索的候选池 / 每日推荐；队列只用来排除已排歌，
+        /// 不再参与口味画像（自动追加过的歌会被 MarkAutoAdded 标记并永久排除）。
         /// 第一轮只收可播的；不够再放宽可播限制（播放失败会自动跳下一首），保证队列能增长。
         /// 补不够时异步触发一次「按喜欢歌手搜歌」扩充候选池。
         /// </summary>
@@ -2977,6 +3115,23 @@ namespace MVPlayerNative.UI
             int after = Queue.Count - 1 - QueueIndex;
             int need = force ? 10 : target - after;
             if (need <= 0) return;
+
+            // 清理候选池：已经进队列的、被标记为自动推荐/不喜欢的，都不能继续占名额，
+            // 否则 180 首池子满后会永久枯竭，或者把旧推荐反复塞回来。
+            try
+            {
+                var liveKeys = new HashSet<string>();
+                foreach (var q in Queue)
+                    if (q != null && !string.IsNullOrEmpty(q.Key)) liveKeys.Add(q.Key);
+                if (Now != null && !string.IsNullOrEmpty(Now.Key)) liveKeys.Add(Now.Key);
+                _infiniteExtra.RemoveAll(delegate(Song e)
+                {
+                    if (e == null || string.IsNullOrEmpty(e.Key)) return true;
+                    if (liveKeys.Contains(e.Key)) return true;
+                    return LocalRecommender.IsBlockedCandidate(e);
+                });
+            }
+            catch { }
 
             // 待播不足时优先在后台按口味歌手扩充候选池；否则每日推荐/历史如果刚好凑够 12 首，
             // 发现流程永远不会触发，补进来的歌依旧不合口味。
@@ -3032,11 +3187,13 @@ namespace MVPlayerNative.UI
                         if (cand == null || string.IsNullOrEmpty(cand.Key)) continue;
                         if (Now != null && cand.Key == Now.Key) continue;
                         if (existing.Contains(cand.Key)) continue;
+                        if (LocalRecommender.IsBlockedCandidate(cand)) continue;
                         string soft = LocalRecommender.SongSoftKey(cand);
                         if (soft.Length > 0 && softSeen.Contains(soft)) continue;
                         if (pass == 0 && !LikelyPlayable(cand)) continue;
 
                         Queue.Add(cand);
+                        LocalRecommender.MarkAutoAdded(cand);
                         addedSongs.Add(cand);
                         existing.Add(cand.Key);
                         if (soft.Length > 0) softSeen.Add(soft);
@@ -3093,7 +3250,7 @@ namespace MVPlayerNative.UI
             if ((DateTime.UtcNow - _infiniteFetchAt).TotalSeconds < 25) return;
 
             List<string> artists = null;
-            try { artists = LocalRecommender.TopArtists(St.Favorites, Queue, 8); }
+            try { artists = LocalRecommender.TopArtists(St.Favorites, null, 10); }
             catch { }
             if (artists == null || artists.Count == 0) return;
 
@@ -3111,10 +3268,15 @@ namespace MVPlayerNative.UI
                     if (IsDisposed) return;
 
                     var queueKeys = new HashSet<string>();
-                    foreach (var q in Queue)
-                        if (q != null && !string.IsNullOrEmpty(q.Key)) queueKeys.Add(q.Key);
                     var extraKeys = new HashSet<string>();
                     var softSeen = new HashSet<string>();
+                    foreach (var q in Queue)
+                    {
+                        if (q == null || string.IsNullOrEmpty(q.Key)) continue;
+                        queueKeys.Add(q.Key);
+                        string qSoft = LocalRecommender.SongSoftKey(q);
+                        if (qSoft.Length > 0) softSeen.Add(qSoft);
+                    }
                     foreach (var e in _infiniteExtra)
                     {
                         if (e == null || string.IsNullOrEmpty(e.Key)) continue;
@@ -3133,6 +3295,7 @@ namespace MVPlayerNative.UI
                             if (s == null || string.IsNullOrEmpty(s.Key)) continue;
                             if (_infiniteExtra.Count >= 180) break;
                             if (!LocalRecommender.MatchesArtist(s, artist)) continue;
+                            if (LocalRecommender.IsBlockedCandidate(s)) continue;
                             if (!LikelyPlayable(s)) continue;
                             if (queueKeys.Contains(s.Key) || extraKeys.Contains(s.Key)) continue;
                             string soft = LocalRecommender.SongSoftKey(s);
@@ -3361,7 +3524,11 @@ namespace MVPlayerNative.UI
         public void TogglePanel(PanelKind k)
         {
             ModeMenuOpen = false;
+            UserMenu = false;
             Panel = Panel == k ? PanelKind.None : k;
+            if (Panel != PanelKind.None) _lastPanelKind = Panel;
+            _paintSig = null;
+            Invalidate();
         }
 
         public void ApplySeekFromX(int x)

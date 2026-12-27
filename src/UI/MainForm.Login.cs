@@ -267,7 +267,7 @@ namespace MVPlayerNative.UI
                             SafeInvoke(delegate
                             {
                                 SetQrImage(img);
-                                QrStatus = "用" + label + " App 扫码";
+                                QrStatus = "等待扫码";
                                 Log.Info(label + " 二维码图片已生成 " + png.Length + " 字节");
                             });
                             PollQrAsync(prov, src, "", cts).ConfigureAwait(false);
@@ -305,7 +305,7 @@ namespace MVPlayerNative.UI
                     session.IndexOf("os=", StringComparison.OrdinalIgnoreCase) < 0)
                     session += "&os=Windows&computer_name=" + Uri.EscapeDataString(Environment.MachineName);
                 _qrModules = Qr.Encode(session);
-                QrStatus = _qrModules == null ? "二维码生成失败" : ("用" + label + " App 扫码");
+                QrStatus = _qrModules == null ? "二维码生成失败" : "等待扫码";
                 Log.Info(label + " 二维码已生成 size=" + (_qrModules == null ? 0 : _qrModules.GetLength(0)));
             }
             catch (Exception ex)
@@ -577,6 +577,12 @@ namespace MVPlayerNative.UI
         /// <summary>登录成功后统一收尾：拉账号头像、刷新歌单。</summary>
         public async void AfterLogin(string src)
         {
+            // 登录成功：撤销该平台“已主动退出”标记并落盘，之后才允许自动登录逻辑正常工作。
+            if (St.IsLoggedOut(src))
+            {
+                St.ClearLoggedOut(src);
+                St.Save();
+            }
             // 调用方可能在线程池上（LoginWithCookie 里 await 用了 ConfigureAwait(false)），
             // 这里的 CancelQr / Toast / LoadHome 全是 UI 操作，必须先切回 UI 线程。
             if (InvokeRequired)
@@ -596,6 +602,10 @@ namespace MVPlayerNative.UI
             catch { }
 
             CancelQr();
+            // 登录成功后清掉该平台的旧日推/歌单/主页快照缓存，强制重新向服务器拉取；
+            // 否则重登同一账号时 key 不变，会命中登录前的旧缓存（20 分钟内不刷新）。
+            HomeCache.InvalidateSource(src);
+            Log.Info("[" + src + "] 登录成功，已清理主页缓存并刷新");
             Toast("《" + Theme.SourceLabel(src) + "》登录成功");
             LoadHome();
 
@@ -635,6 +645,8 @@ namespace MVPlayerNative.UI
             var jobs = new List<Task<KeyValuePair<string, Account>>>();
             foreach (var src in Src.Searchable)
             {
+                // 用户主动退出过的平台别再后台刷新账号资料，避免旧内存 Cookie 把账号“刷活”。
+                if (St.IsLoggedOut(src)) continue;
                 var plat = Agg.Get(src);
                 if (plat == null) continue;
                 var refr = plat as IAccountRefresher;
@@ -659,6 +671,7 @@ namespace MVPlayerNative.UI
             foreach (var kv in results)
             {
                 var acc = kv.Value;
+                if (St.IsLoggedOut(kv.Key)) continue;   // 刷新期间用户刚好点了退出：丢弃这次结果
                 if (acc != null && acc.Logged)
                 {
                     St.Accounts[kv.Key] = acc;
@@ -803,3 +816,4 @@ namespace MVPlayerNative.UI
         }
     }
 }
+

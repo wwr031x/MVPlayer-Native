@@ -310,6 +310,50 @@ namespace MVPlayerNative.UI
         }
 
         // ---- 文字 ----
+        // 居中/右对齐统一按「真实字形墨迹边界」对齐，而不是 GDI+ 默认排版框（带上下留白和
+        // 字符侧边距，中文、×、–、♫、VIP 等放在按钮里会明显偏左上/偏右）。墨迹盒按
+        // 字体+文本缓存，命中后每帧只做一次 DrawString，不增加绘制开销。
+        private static readonly StringFormat SfTypo = CreateTypoFormat();
+        private static readonly Dictionary<string, RectangleF> InkBoxCache = new Dictionary<string, RectangleF>(512);
+
+        private static StringFormat CreateTypoFormat()
+        {
+            var sf = new StringFormat(StringFormat.GenericTypographic);
+            sf.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.NoClip;
+            sf.Trimming = StringTrimming.None;
+            return sf;
+        }
+
+        private static RectangleF InkBox(Graphics g, string s, Font f)
+        {
+            string key = f.GetHashCode().ToString() + "|" + s;
+            RectangleF b;
+            if (InkBoxCache.TryGetValue(key, out b)) return b;
+            try
+            {
+                using (var p = new GraphicsPath())
+                {
+                    p.AddString(s, f.FontFamily, (int)f.Style, f.Size, new PointF(0, 0), SfTypo);
+                    b = p.GetBounds();
+                }
+                // 纯空白串没有墨迹轮廓，退回排版测量值，至少保持不崩
+                if (b.Width <= 0.01f || b.Height <= 0.01f)
+                {
+                    SizeF sz = g.MeasureString(s, f, int.MaxValue, SfTypo);
+                    b = new RectangleF(0, 0, Math.Max(1f, sz.Width), Math.Max(1f, sz.Height));
+                }
+            }
+            catch
+            {
+                SizeF sz;
+                try { sz = g.MeasureString(s, f); } catch { sz = new SizeF(s.Length * f.Size * 0.6f, f.Size); }
+                b = new RectangleF(0, 0, Math.Max(1f, sz.Width), Math.Max(1f, sz.Height));
+            }
+            if (InkBoxCache.Count > 3600) InkBoxCache.Clear();
+            InkBoxCache[key] = b;
+            return b;
+        }
+
         public static void Text(Graphics g, string s, Font f, Color c, float x, float y)
         {
             if (string.IsNullOrEmpty(s) || f == null) return;
@@ -333,8 +377,26 @@ namespace MVPlayerNative.UI
             if (Math.Abs(box.X) > 30000f || Math.Abs(box.Y) > 30000f) return;
             try
             {
-                var sz = Measure(g, s, f);
-                g.DrawString(s, f, B(c), box.X + (box.Width - sz.Width) / 2f, box.Y + (box.Height - sz.Height) / 2f);
+                var ink = InkBox(g, s, f);
+                float dx = box.X + box.Width / 2f - (ink.X + ink.Width / 2f);
+                float dy = box.Y + box.Height / 2f - (ink.Y + ink.Height / 2f);
+                g.DrawString(s, f, B(c), dx, dy, SfTypo);
+            }
+            catch { }
+        }
+
+        /// <summary>左对齐 + 垂直按字形墨迹居中（抽屉标题、菜单项、列表主文案用）。</summary>
+        public static void TextL(Graphics g, string s, Font f, Color c, RectangleF box, float padLeft = 0f)
+        {
+            if (string.IsNullOrEmpty(s) || f == null) return;
+            if (float.IsNaN(box.X) || float.IsNaN(box.Y) || float.IsNaN(box.Width) || float.IsNaN(box.Height)) return;
+            if (Math.Abs(box.X) > 30000f || Math.Abs(box.Y) > 30000f) return;
+            try
+            {
+                var ink = InkBox(g, s, f);
+                float dx = box.X + padLeft - ink.X;
+                float dy = box.Y + box.Height / 2f - (ink.Y + ink.Height / 2f);
+                g.DrawString(s, f, B(c), dx, dy, SfTypo);
             }
             catch { }
         }
@@ -346,9 +408,10 @@ namespace MVPlayerNative.UI
             if (Math.Abs(box.X) > 30000f || Math.Abs(box.Y) > 30000f) return;
             try
             {
-                var sz = g.MeasureString(s, f);
-                using (var b = new SolidBrush(c))
-                    g.DrawString(s, f, b, box.Right - sz.Width, box.Y + (box.Height - sz.Height) / 2f);
+                var ink = InkBox(g, s, f);
+                float dx = box.Right - (ink.X + ink.Width);
+                float dy = box.Y + box.Height / 2f - (ink.Y + ink.Height / 2f);
+                g.DrawString(s, f, B(c), dx, dy, SfTypo);
             }
             catch { }
         }

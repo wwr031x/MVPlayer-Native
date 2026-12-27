@@ -22,19 +22,18 @@ namespace MVPlayerNative.Platforms
             {
                 var acc = p.GetAccount();
                 bool logged = acc != null && acc.Logged;
+                // 未登录时「我的歌单」没有意义，也绝不能带着旧 uid/内存 Cookie 去拉上一号的私人歌单。
+                if (!logged) return new List<Playlist>();
 
-                if (logged)
+                List<Playlist> cached = HomeCache.LoadMine(p.Src);
+                if (cached != null && cached.Count > 0)
                 {
-                    List<Playlist> cached = HomeCache.LoadMine(p.Src);
-                    if (cached != null && cached.Count > 0)
-                    {
-                        RefreshMineInBackground(p);
-                        return cached;
-                    }
+                    RefreshMineInBackground(p);
+                    return cached;
                 }
 
                 List<Playlist> list = await p.GetMyPlaylistsAsync(CancellationToken.None).ConfigureAwait(false);
-                if (logged && list != null && list.Count > 0) HomeCache.SaveMine(p.Src, list);
+                if (list != null && list.Count > 0) HomeCache.SaveMine(p.Src, list);
                 return list;
             }
             catch (Exception ex)
@@ -63,9 +62,9 @@ namespace MVPlayerNative.Platforms
             if (d == null) return null;
             try
             {
-                var list = await d.GetDailySongsAsync(CancellationToken.None).ConfigureAwait(false);
-                if (list != null && list.Count > 0) HomeCache.SaveDaily(src, list);
-                return list;
+                // 缓存由各平台插件按自己的 key（如 ne:<uid>、qq:<uin>）负责读写；
+                // 这里只透传结果，绝不能把缓存命中的旧列表再写回续期，否则 TTL 永远不会过期。
+                return await d.GetDailySongsAsync(CancellationToken.None).ConfigureAwait(false);
             }
             catch (Exception ex)
             {

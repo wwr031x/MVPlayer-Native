@@ -9,7 +9,7 @@ using MVPlayerNative.Core;
 
 namespace MVPlayerNative.Platforms
 {
-    public sealed class KugouPlatform : IPlatform, IDailySource, IQrLoginProvider
+    public sealed class KugouPlatform : IPlatform, IDailySource, IQrLoginProvider, MVPlayerNative.Platforms.ILogoutAware
     {
         private const string KgRef = "https://www.kugou.com/";
         private const string MRef = "https://m.kugou.com/";
@@ -42,6 +42,13 @@ namespace MVPlayerNative.Platforms
                 _loadedCookie = raw;
             }
             catch (Exception ex) { Log.Warn("酷狗 cookie 加载失败：" + ex.Message); }
+        }
+
+        /// <summary>用户退出登录：清掉内存里的 Cookie 与缓存标记，避免刷新时又带着旧登录态。</summary>
+        public void OnLoggedOut()
+        {
+            _loadedCookie = null;
+            _net.ClearCookies();
         }
 
         private static string CookieVal(string cookie, params string[] names)

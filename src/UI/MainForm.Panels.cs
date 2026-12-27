@@ -41,11 +41,20 @@ namespace MVPlayerNative.UI
 
         private void PaintPanels(Graphics g)
         {
+            if (Panel != PanelKind.None) _lastPanelKind = Panel;
             if (Panel == PanelKind.None && PanelT <= 0.005) return;
+            PanelKind kind = Panel != PanelKind.None ? Panel : _lastPanelKind;
 
-            if (Panel == PanelKind.Search) { PaintSearchDrop(g); return; }
-            if (Panel == PanelKind.Login) { PaintLoginModal(g); return; }
-            PaintSideDrawer(g);
+            bool wasSuppress = _suppressHits;
+            if (Panel == PanelKind.None) _suppressHits = true;   // 关闭动画只画不收点击
+            try
+            {
+                if (kind == PanelKind.Search) { PaintSearchDrop(g); return; }
+                if (kind == PanelKind.Login) { PaintLoginModal(g); return; }
+                if (kind == PanelKind.None) return;
+                PaintSideDrawer(g, kind);
+            }
+            finally { _suppressHits = wasSuppress; }
         }
 
         // ================= 搜索下拉 =================
@@ -60,10 +69,11 @@ namespace MVPlayerNative.UI
             if (x + w > VW - 16) x = VW - w - 16;
 
             const float rowH = 52f;      // .sr-item: padding 8 + img 36 + padding 8
+            float st = Ease.OutCubic(Ease.Clamp01((float)PanelT));
             int shown = Math.Min(Results.Count, 8);
             float h = 12 + (Searching ? 44 : 0) + (Results.Count == 0 && !Searching ? 46 : shown * rowH) + 12;
             if (h > 420) h = 420;       // max-height: 420px
-            var box = new Rectangle(x, sr.Bottom + 6, w, (int)h);
+            var box = new Rectangle(x, sr.Bottom + 6 - (int)((1f - st) * 16f), w, (int)h);
             if (box.Bottom > VH - 20) box.Y = VH - 20 - box.Height;
 
             // 拦截底层点击（面板外）：只关结果浮层，不改变当前页面
@@ -238,33 +248,61 @@ namespace MVPlayerNative.UI
 
         // ================= 右侧抽屉 =================
 
-        private void PaintSideDrawer(Graphics g)
+        private void PaintSideDrawer(Graphics g, PanelKind kind)
         {
             float t = (float)Ease.OutCubic(Math.Max(0, Math.Min(1, (float)PanelT)));
-            int drawerW = 380;
+            if (kind == PanelKind.None) return;
+            const int drawerW = 380;
+            // 右侧抽屉只在「顶栏下方 ~ 播放条上方」之间展开，不再铺满全高盖住顶栏图标、
+            // 半透明透出重影或压到进度条/播放控制；全屏时（无顶栏/播放条）才贴满整高。
+            int top = _fullScreen ? 8 : Theme.TopBarH + 6;
+            int bottom = _fullScreen ? VH - 8 : VH - Theme.PlayerH - Theme.PlayerBottomGap - 26;
+            if (bottom - top < 200) bottom = VH - 8;
             float x = VW - drawerW * t;
-            var r = new Rectangle((int)x, 0, drawerW, VH);
+            // 右边多画 18px 溢出屏幕外，只露左侧圆角，视觉上仍是贴右滑出的玻璃抽屉
+            var r = new Rectangle((int)x, top, drawerW + 18, bottom - top);
 
-            // 遮罩：点击空白关闭
-            AddDismissHit(new Rectangle(0, 0, (int)x, VH), delegate { Panel = PanelKind.None; });
+            // 遮罩：只覆盖舞台区域（不抢顶栏与播放条），点击空白关闭
+            if (Panel != PanelKind.None)
+            {
+                int maskW = Math.Max(0, (int)x);
+                AddDismissHit(new Rectangle(0, top, maskW, bottom - top), delegate { Panel = PanelKind.None; });
+            }
 
             if (t < 0.02) return;
 
-            // 抽屉铺在播放条右侧上方时，空白处也要拦住底层点击（否则会点到被遮住的收藏/模式/无限按钮）
-            AddHit(r, delegate { }, null, CursorKind.Default);
+            // 抽屉遮罩：和安卓手机端右侧队列面板一样，背景同步压暗（0→120 随抽屉滑出淡入），
+            // 让抽屉浮起来、滑入/滑出更明显；只压舞台区域，不盖顶栏和播放条。
+            int scA = (int)(t * 120f);
+            if (scA > 0)
+                using (var scBr = new SolidBrush(Color.FromArgb(scA, 0, 0, 0)))
+                    g.FillRectangle(scBr, 0, top, VW, bottom - top);
 
-            // 液态玻璃开着时抽屉更透（能看见后面的封面光晕），关掉就变成实心面板
+            // 抽屉空白处拦住底层点击（否则会点到被遮住的舞台按钮）
+            var hitR = new Rectangle((int)x, top, drawerW, bottom - top);
+            AddHit(hitR, delegate { }, null, CursorKind.Default);
+
+            // 液态玻璃开着时抽屉更透（能看见后面的封面光晕），关掉就变成实心面板。
+            // 只画左侧带 18px 圆角的可见抽屉主体（r 额外多出的 18px 在屏幕外，避免右侧圆角露缝）。
             int bgA = St.Glass ? 238 : 252;
-            using (var lg = new LinearGradientBrush(new Rectangle(r.X - 1, 0, r.Width + 2, r.Height),
-                       Color.FromArgb(bgA, Theme.BgLift.R, Theme.BgLift.G, Theme.BgLift.B),
-                       Color.FromArgb(Math.Min(255, bgA + 4), Theme.Bg.R, Theme.Bg.G, Theme.Bg.B), 90f))
+            Pen2.Shadow(g, new Rectangle((int)x, top, drawerW, bottom - top), 18, 110, 6);
+            var visRect = new Rectangle((int)x, top, drawerW, bottom - top);
+            // Pen2.RoundRect 是全局复用的缓存 GraphicsPath，不能 Dispose；用 Save/Restore 恢复裁剪区
+            var clipPath = Pen2.RoundRect(visRect, 18);
+            var gs = g.Save();
+            try
             {
-                g.FillRectangle(lg, r);
+                g.SetClip(clipPath, CombineMode.Intersect);
+                using (var lg = new LinearGradientBrush(visRect,
+                           Color.FromArgb(bgA, Theme.BgLift.R, Theme.BgLift.G, Theme.BgLift.B),
+                           Color.FromArgb(Math.Min(255, bgA + 4), Theme.Bg.R, Theme.Bg.G, Theme.Bg.B), 90f))
+                    g.FillRectangle(lg, visRect);
             }
-            Pen2.Line(g, r.X + 0.5f, 0, r.X + 0.5f, VH, Theme.Line);
+            finally { g.Restore(gs); }
+            Pen2.Line(g, r.X + 0.5f, top + 16, r.X + 0.5f, bottom - 16, Theme.Line);
 
             string title = "";
-            switch (Panel)
+            switch (kind)
             {
                 case PanelKind.Queue: title = "播放队列"; break;
                 case PanelKind.Shelf: title = "歌单架"; break;
@@ -275,16 +313,18 @@ namespace MVPlayerNative.UI
                 case PanelKind.Plugins: title = "插件"; break;
             }
 
-            // 标题栏
-            Pen2.Text(g, title, Pen2.Ui(17f, FontStyle.Bold), Theme.Text, r.X + 22, 24);
-            var closeR = new Rectangle(r.Right - 46, 20, 28, 28);
+            // 标题栏：标题与关闭按钮都在 52px 头部里垂直居中
+            const int headH = 52;
+            Pen2.TextL(g, title, Pen2.Ui(17f, FontStyle.Bold), Theme.Text,
+                new RectangleF(r.X + 22, top, drawerW - 96, headH));
+            var closeR = new Rectangle((int)x + drawerW - 46, top + 12, 28, 28);
             if (Hover(closeR)) Pen2.FillRound(g, closeR, 14, Theme.Alpha(Color.White, 12));
             Pen2.TextC(g, "×", Pen2.Ui(15f), Hover(closeR) ? Theme.Text : Theme.TextDim, closeR);
             AddHit(closeR, delegate { Panel = PanelKind.None; }, "关闭");
-            Pen2.Line(g, r.X + 18, 58, r.Right - 18, 58, Theme.LineSoft);
+            Pen2.Line(g, r.X + 18, top + headH, r.X + drawerW - 18, top + headH, Theme.LineSoft);
 
-            var body = new Rectangle(r.X + 18, 70, r.Width - 36, r.Height - 70 - 20);
-            switch (Panel)
+            var body = new Rectangle((int)x + 18, top + headH + 12, drawerW - 36, r.Height - headH - 12 - 16);
+            switch (kind)
             {
                 case PanelKind.Queue: PaintQueueBody(g, body); break;
                 case PanelKind.Shelf: PaintShelfBody(g, body); break;
@@ -376,7 +416,10 @@ namespace MVPlayerNative.UI
                 {
                     if (idx < Queue.Count)
                     {
+                        Song removed = Queue[idx];
                         Queue.RemoveAt(idx);
+                        // 用户亲手从队列删歌 = 明确不喜欢：进入冷却，不再被无限模式推荐回来
+                        try { MVPlayerNative.Player.LocalRecommender.OnDisliked(removed); } catch { }
                         if (QueueIndex > idx) QueueIndex--;
                         else if (QueueIndex == idx) { QueueIndex = Math.Min(idx, Queue.Count - 1); }
                     }
@@ -452,15 +495,16 @@ namespace MVPlayerNative.UI
 
         // ---- 预设 ----
 
-        /// <summary>群唱舞台归到「沉浸歌词」，封面与莫比乌斯环留在「视觉效果」。</summary>
+        /// <summary>群唱舞台与镜台归到「沉浸歌词」，封面与莫比乌斯环留在「视觉效果」。</summary>
         private static bool IsFolia(string id)
         {
-            return id == "muse-lyric-chorus";
+            return id == "muse-lyric-chorus" || id == "muse-diorama";
         }
 
         private void PaintPresetBody(Graphics g, Rectangle body)
         {
-            Pen2.Text(g, "当前：" + PresetName(St.Preset), Pen2.Ui(11f), Theme.TextDim, body.X + 4, body.Y - 4);
+            // 当前模式放在标题栏分隔线和下方 Tab 之间，上移 8px，避免压到卡片上沿
+            Pen2.Text(g, "当前：" + PresetName(St.Preset), Pen2.Ui(11f), Theme.TextDim, body.X + 4, body.Y - 12);
 
             // 只剩一个内置模式时不再显示「视觉效果 / 沉浸歌词」分类 Tab。
             bool singlePreset = PresetIds.Length <= 1;
@@ -508,7 +552,8 @@ namespace MVPlayerNative.UI
                 bool hov = Hover(card);
                 Pen2.FillRound(g, card, 12, sel ? Theme.Alpha(Theme.AccentNow, 30) : (hov ? Theme.CardHi : Theme.Card));
                 Pen2.StrokeRound(g, card, 12, sel ? Theme.Alpha(Theme.AccentNow, 160) : Theme.LineSoft, 1f);
-                Pen2.Text(g, PresetNames[i], Pen2.Ui(12.5f, FontStyle.Bold), sel ? Theme.AccentNow : Theme.Text, card.X + 12, card.Y + 10);
+                Pen2.TextC(g, Pen2.Ellipsis(g, PresetNames[i], Pen2.Ui(12.5f, FontStyle.Bold), card.Width - 20),
+                    Pen2.Ui(12.5f, FontStyle.Bold), sel ? Theme.AccentNow : Theme.Text, card);
 
                 string id = PresetIds[i];
                 AddHit(card, delegate { SelectPreset(id); }, PresetNames[i]);
@@ -554,6 +599,9 @@ namespace MVPlayerNative.UI
             if (announce) St.SaveThrottled();
             if (Viz != null) Viz.Preset = id;
             LyricVisible = true;
+            // 播放页内切换可视化预设（3D 舞台 / 莫比乌斯环 / Mineradio 封面 / 沉浸歌词）也走同款
+            // 淡入+上浮过渡，不再硬切；启动还原时不播动画。
+            if (announce) _viewAnim = 0;
             if (announce) Toast("可视化：" + PresetName(id));
         }
 
@@ -1379,33 +1427,15 @@ namespace MVPlayerNative.UI
             int n = eq.Bands.Length;
             if (_eqDrag == null || _eqDrag.Length != n) _eqDrag = new float[n];
 
-            Pen2.Text(g, "十段均衡 · " + (eq.Enabled ? "已启用" : "已关闭"), Pen2.Ui(11f), Theme.TextDim, body.X + 4, body.Y);
+            Pen2.TextL(g, "十段均衡 · " + (eq.Enabled ? "已启用" : "已关闭"), Pen2.Ui(11f), Theme.TextDim,
+                new RectangleF(body.X + 2, body.Y, 150, 24));
 
-            // 预设网格：4 列多行，把 Settings.cs 里的预设全部摆出来（原来只显示前 4 个，
-            // 后面那十来个「低音增强 / 深夜 / 车载」根本点不到）
-            var presetNames = new List<string>(EqState.Presets.Keys);
-            const int eqCols = 4;
-            int eqRows = (presetNames.Count + eqCols - 1) / eqCols;
-            float gap = 8f;
-            float pw = (body.Width - 8 - gap * (eqCols - 1)) / eqCols;
-            const float ph = 26f, pgap = 6f;
-            for (int i = 0; i < presetNames.Count; i++)
-            {
-                int row = i / eqCols, col = i % eqCols;
-                var b = new Rectangle((int)(body.X + 4 + col * (pw + gap)),
-                                      (int)(body.Y + 24 + row * (ph + pgap)), (int)pw, (int)ph);
-                bool sel = eq.Preset == presetNames[i];
-                Pen2.FillRound(g, b, 13, sel ? Theme.Alpha(Theme.AccentNow, 34) : Theme.Alpha(Color.White, 8));
-                Pen2.TextC(g, presetNames[i], Pen2.Ui(11f), sel ? Theme.AccentNow : Theme.TextDim, b);
-                string key = presetNames[i];
-                AddHit(b, delegate { eq.Preset = key; ApplyEqPreset(key); }, key);
-            }
-            float presetBlockH = eqRows * (ph + pgap);
-
-            // 启用开关：独占一行，避免和预设按钮抢位置
-            var enR = new Rectangle(body.X + 4, (int)(body.Y + 24 + presetBlockH + 4), 92, 26);
-            Pen2.FillRound(g, enR, 13, eq.Enabled ? Theme.AccentNow : Theme.Alpha(Color.White, 14));
-            Pen2.TextC(g, eq.Enabled ? "启用中" : "已关闭", Pen2.Ui(11f, FontStyle.Bold),
+            // 启用/重置放在标题同一行右侧：抽屉高度被顶栏与播放条收窄后，
+            // 原来独占一行会把 5 行预设 + 推子挤出面板，压到播放条上。
+            var rsR = new Rectangle(body.Right - 50, body.Y - 1, 48, 24);
+            var enR = new Rectangle(rsR.X - 6 - 68, body.Y - 1, 68, 24);
+            Pen2.FillRound(g, enR, 12, eq.Enabled ? Theme.AccentNow : Theme.Alpha(Color.White, 14));
+            Pen2.TextC(g, eq.Enabled ? "启用中" : "已关闭", Pen2.Ui(10.5f, FontStyle.Bold),
                 eq.Enabled ? Theme.OnAccent : Theme.TextDim, enR);
             AddHit(enR, delegate
             {
@@ -1414,9 +1444,8 @@ namespace MVPlayerNative.UI
                 if (Engine != null) Engine.SyncEq(St.Eq.Enabled, St.Eq.Bands);
             }, "开关均衡");
 
-            var rsR = new Rectangle(enR.Right + 8, enR.Y, 64, 26);
-            Pen2.FillRound(g, rsR, 13, Theme.Alpha(Color.White, 10));
-            Pen2.TextC(g, "重置", Pen2.Ui(11f), Theme.TextDim, rsR);
+            Pen2.FillRound(g, rsR, 12, Theme.Alpha(Color.White, 10));
+            Pen2.TextC(g, "重置", Pen2.Ui(10.5f), Theme.TextDim, rsR);
             AddHit(rsR, delegate
             {
                 for (int i = 0; i < St.Eq.Bands.Length; i++) St.Eq.Bands[i] = 0;
@@ -1426,10 +1455,30 @@ namespace MVPlayerNative.UI
                 Toast("均衡已重置为平直");
             }, "重置均衡");
 
-            // 竖向推子：上下留足空间，标签贴着推子区底
-            float top = body.Y + 24 + presetBlockH + 4 + 26 + 46;
-            float bottom = body.Bottom - 46;
-            if (bottom - top < 140) bottom = top + 140;
+            // 预设网格：5 列紧凑排版，22 个预设压到 5 行，完整放进收窄后的抽屉
+            var presetNames = new List<string>(EqState.Presets.Keys);
+            const int eqCols = 5;
+            int eqRows = (presetNames.Count + eqCols - 1) / eqCols;
+            float gap = 6f;
+            float pw = (body.Width - 8 - gap * (eqCols - 1)) / eqCols;
+            const float ph = 24f, pgap = 5f;
+            for (int i = 0; i < presetNames.Count; i++)
+            {
+                int row = i / eqCols, col = i % eqCols;
+                var b = new Rectangle((int)(body.X + 4 + col * (pw + gap)),
+                                      (int)(body.Y + 28 + row * (ph + pgap)), (int)pw, (int)ph);
+                bool sel = eq.Preset == presetNames[i];
+                Pen2.FillRound(g, b, 12, sel ? Theme.Alpha(Theme.AccentNow, 34) : Theme.Alpha(Color.White, 8));
+                Pen2.TextC(g, presetNames[i], Pen2.Ui(10.5f), sel ? Theme.AccentNow : Theme.TextDim, b);
+                string key = presetNames[i];
+                AddHit(b, delegate { eq.Preset = key; ApplyEqPreset(key); }, key);
+            }
+            float presetBlockH = eqRows * (ph + pgap) - pgap;
+
+            // 竖向推子：上方留数值标签、下方留频率标签与说明，保证不出抽屉底边
+            float top = body.Y + 28 + presetBlockH + 26;
+            float bottom = body.Bottom - 42;
+            if (bottom - top < 70) bottom = top + 70;
             float areaH = bottom - top;
             float mid = (top + bottom) / 2f;
             float barW = (body.Width - 12) / n;
@@ -1467,8 +1516,9 @@ namespace MVPlayerNative.UI
                 AddHit(hitR, delegate { EqDragIndex = idx; ApplyEqAt(idx, MousePos.Y); }, "拖动调整");
             }
 
-            Pen2.Text(g, "注：十段均衡已接入输出链路，启停与拖动均实时生效。",
-                Pen2.Ui(9.5f), Theme.TextFaint, body.X + 4, body.Bottom - 16);
+            Pen2.TextL(g, "注：十段均衡已接入输出链路，启停与拖动均实时生效。",
+                Pen2.Ui(9.5f), Theme.TextFaint,
+                new RectangleF(body.X + 2, body.Bottom - 20, body.Width - 4, 16));
         }
 
         /// <summary>按鼠标 Y 设某一段的增益（-12..+12 dB）。</summary>
@@ -1709,12 +1759,19 @@ namespace MVPlayerNative.UI
             else if (QrStatus != null && QrStatus.Contains("过期")) stC = Theme.BrandQishui;
             else if (QrStatus != null && (QrStatus.Contains("登录中") || QrStatus.Contains("确认中"))) stC = Theme.AccentNow;
             else if (QrStatus != null && QrStatus.Contains("等待")) stC = Theme.TextSoft;
-            var dot = new Rectangle(body.X + body.Width / 2 - 46, qbox.Bottom + 12, 6, 6);
+            var stFont = Pen2.Ui(10f);
+            float stW = Pen2.Measure(g, QrStatus ?? "", stFont).Width;
+            // 状态点 + 状态文字作为一个整体水平居中，点与文字垂直居中对齐，不再压住首字
+            float dotX = body.X + body.Width / 2f - stW / 2f - 12f;
+            var dot = new RectangleF(dotX, qbox.Bottom + 8 + 9f - 3f, 6, 6);
             g.FillEllipse(Pen2.B(stC), dot);
-            Pen2.TextC(g, QrStatus, Pen2.Ui(10f), stC,
+            Pen2.TextC(g, QrStatus, stFont, stC,
                 new RectangleF(body.X, qbox.Bottom + 8, body.Width, 18));
-            Pen2.TextC(g, LoginHint(src), Pen2.Ui(9.5f), Theme.TextFaint,
-                new RectangleF(body.X, qbox.Bottom + 26, body.Width, 18));
+            // 状态已是「已扫码/成功/过期」等明确结果时，不再重复下面的扫码引导
+            bool showHint = string.IsNullOrEmpty(QrStatus) || QrStatus.Contains("等待") || QrStatus.Contains("生成中");
+            if (showHint)
+                Pen2.TextC(g, LoginHint(src), Pen2.Ui(9.5f), Theme.TextFaint,
+                    new RectangleF(body.X, qbox.Bottom + 26, body.Width, 18));
         }
 
         private static string LoginAction(string src)
@@ -1758,12 +1815,14 @@ namespace MVPlayerNative.UI
             // 四个平台现在都能应用内扫码：点了就立刻出码，不再先跑"读浏览器 cookie"
             // （那 1~3 秒在用户眼里就是"点了没反应"）。
             StartLogin(src);
-            TryBrowserCookieInBackground(src);
+            // 用户主动退出过的平台，点「显示二维码」就老老实实出码，不再偷偷从浏览器 cookie 自动登回去。
+            if (!St.IsLoggedOut(src)) TryBrowserCookieInBackground(src);
         }
 
         /// <summary>后台读一次浏览器 cookie，读到了就直接登录，不阻塞 UI。</summary>
         private async void TryBrowserCookieInBackground(string src)
         {
+            if (St.IsLoggedOut(src)) return;
             string ck = null;
             try
             {
@@ -1776,6 +1835,7 @@ namespace MVPlayerNative.UI
                 Log.Info("[" + src + "] 浏览器里没有登录态，改用扫码");
                 return;
             }
+            if (St.IsLoggedOut(src)) return;
             Log.Info("[" + src + "] 浏览器里读到登录态（" + ck.Length + " 字符），自动登录");
             Toast("从浏览器读到了《" + Theme.SourceLabel(src) + "》登录态，正在登录…");
             await LoginWithCookie(src, ck);
@@ -1790,6 +1850,11 @@ namespace MVPlayerNative.UI
             {
                 var acc = St.GetAccount(src);
                 if (acc != null && acc.Logged) continue;
+                if (St.IsLoggedOut(src))
+                {
+                    Log.Info("[" + src + "] 用户已主动退出登录，跳过浏览器自动登录");
+                    continue;
+                }
                 if (Agg.Get(src) == null) continue;
                 string ck = null;
                 try
@@ -1800,6 +1865,7 @@ namespace MVPlayerNative.UI
                 catch { }
                 Log.Info("[" + src + "] 浏览器登录态：" + (string.IsNullOrEmpty(ck) ? "没读到" : (ck.Length + " 字符")));
                 if (string.IsNullOrEmpty(ck)) continue;
+                if (St.IsLoggedOut(src)) continue;
                 Log.Info("[" + src + "] 启动时从浏览器读到登录态，自动登录");
                 await LoginWithCookie(src, ck);
                 done++;
@@ -1814,9 +1880,24 @@ namespace MVPlayerNative.UI
             {
                 acc.Logged = false;
                 acc.Cookie = "";
+                acc.Uid = "";
                 acc.Name = "";
                 acc.Avatar = "";
                 acc.AvatarImage = null;
+                acc.Note = "";
+                // 记录“用户主动退出”：重启后不再从浏览器 / 老版本数据自动把账号登回来
+                St.MarkLoggedOut(src);
+                // 清掉平台插件内存里的 Cookie / token 以及全局会话里的 Cookie，
+                // 否则刷新资料或拉歌单还会带着旧登录态，看起来像退出没生效。
+                try
+                {
+                    var plat = Agg.Get(src) as MVPlayerNative.Platforms.ILogoutAware;
+                    if (plat != null) plat.OnLoggedOut();
+                }
+                catch (Exception ex) { Log.Warn("[" + src + "] 清理平台登录态失败：" + ex.Message); }
+                try { Net.For(src).ClearCookies(); } catch { }
+                // 退出时同样清掉该平台的日推/歌单/主页快照缓存，避免残留旧账号数据。
+                HomeCache.InvalidateSource(src);
                 St.Save();
                 CancelQr();
                 Toast("已退出《" + Theme.SourceLabel(src) + "》");

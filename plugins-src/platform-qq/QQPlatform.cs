@@ -9,7 +9,7 @@ using MVPlayerNative.Core;
 
 namespace MVPlayerNative.Platforms
 {
-    public sealed class QQPlatform : IPlatform, IDailySource, IQrLoginProvider, IQrPngProvider, MVPlayerNative.Platforms.ICookieVerifier
+    public sealed class QQPlatform : IPlatform, IDailySource, IQrLoginProvider, IQrPngProvider, MVPlayerNative.Platforms.ICookieVerifier, MVPlayerNative.Platforms.ILogoutAware
     {
         private const string QQRef = "https://y.qq.com/";
         private const string SearchUrl = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp";
@@ -57,6 +57,13 @@ namespace MVPlayerNative.Platforms
                 _loadedCookie = raw;
             }
             catch (Exception ex) { Log.Warn("QQ cookie 加载失败：" + ex.Message); }
+        }
+
+        /// <summary>用户退出登录：清掉内存里的 Cookie 与缓存标记，避免刷新时又带着旧登录态。</summary>
+        public void OnLoggedOut()
+        {
+            _loadedCookie = null;
+            _net.ClearCookies();
         }
 
         private static string CookieVal(string cookie, params string[] names)

@@ -107,39 +107,41 @@ namespace MVPlayerNative.Core
         public static void SaveSnapshot(HomeSnapshot snap)
         {
             if (snap == null) return;
-            try
-            {
-                var sb = new StringBuilder(48 * 1024);
-                sb.Append("{\"at\":").Append(Now());
-                sb.Append(",\"cards\":").Append(PlaylistsJson(snap.Cards));
-                sb.Append(",\"daily\":").Append(SongsJson(snap.Daily));
-                sb.Append(",\"reco\":").Append(PlaylistsJson(snap.Reco));
-                sb.Append(",\"mine\":{");
-                bool first = true;
-                for (int i = 0; i < AllSrc.Length; i++)
-                {
-                    string src = AllSrc[i];
-                    List<Playlist> l = snap.GetMine(src);
-                    if (l == null || l.Count == 0) continue;
-                    if (!first) sb.Append(',');
-                    first = false;
-                    sb.Append(Str(src)).Append(':').Append(PlaylistsJson(l));
-                }
-                sb.Append("},\"dailies\":{");
-                first = true;
-                for (int i = 0; i < AllSrc.Length; i++)
-                {
-                    string src = AllSrc[i];
-                    List<Song> l = snap.GetDaily(src);
-                    if (l == null || l.Count == 0) continue;
-                    if (!first) sb.Append(',');
-                    first = false;
-                    sb.Append(Str(src)).Append(':').Append(SongsJson(l));
-                }
-                sb.Append("}}");
-                WriteFile(PathFor("home"), sb.ToString());
-            }
+            try { WriteFile(PathFor("home"), SnapshotJson(snap)); }
             catch (Exception ex) { Log.Warn("主页快照写入失败：" + ex.Message); }
+        }
+
+        private static string SnapshotJson(HomeSnapshot snap)
+        {
+            var sb = new StringBuilder(48 * 1024);
+            sb.Append("{\"at\":").Append(Now());
+            sb.Append(",\"cards\":").Append(PlaylistsJson(snap.Cards));
+            sb.Append(",\"daily\":").Append(SongsJson(snap.Daily));
+            sb.Append(",\"reco\":").Append(PlaylistsJson(snap.Reco));
+            sb.Append(",\"mine\":{");
+            bool first = true;
+            for (int i = 0; i < AllSrc.Length; i++)
+            {
+                string src = AllSrc[i];
+                List<Playlist> l = snap.GetMine(src);
+                if (l == null || l.Count == 0) continue;
+                if (!first) sb.Append(',');
+                first = false;
+                sb.Append(Str(src)).Append(':').Append(PlaylistsJson(l));
+            }
+            sb.Append("},\"dailies\":{");
+            first = true;
+            for (int i = 0; i < AllSrc.Length; i++)
+            {
+                string src = AllSrc[i];
+                List<Song> l = snap.GetDaily(src);
+                if (l == null || l.Count == 0) continue;
+                if (!first) sb.Append(',');
+                first = false;
+                sb.Append(Str(src)).Append(':').Append(SongsJson(l));
+            }
+            sb.Append("}}");
+            return sb.ToString();
         }
 
         // ------------------------------------------------------------ 单平台
@@ -172,6 +174,53 @@ namespace MVPlayerNative.Core
         public static void SaveDaily(string src, List<Song> list)
         {
             SaveSongs(PathFor("daily-" + Safe(src)), list, DailyTtlSec);
+        }
+
+        /// <summary>
+        /// 登录/退出登录时清掉该平台的日推、我的歌单与主页快照分片。
+        /// 重登同一账号时缓存 key 不变，如果不清就会直接命中登录前的旧列表；
+        /// 同时清掉旧 key（如 qq / ne）与带 uid 的 key（如 ne_10019437820）。
+        /// </summary>
+        public static void InvalidateSource(string src)
+        {
+            if (string.IsNullOrEmpty(src)) return;
+            string safe = Safe(src);
+            lock (_writeGate)
+            {
+                try
+                {
+                    if (Directory.Exists(Root))
+                    {
+                        foreach (string f in Directory.GetFiles(Root, "daily-" + safe + "*.json")) TryDelete(f);
+                        foreach (string f in Directory.GetFiles(Root, "mine-" + safe + ".json")) TryDelete(f);
+                        if (src == Src.NetEase) TryDelete(PathFor("reco-ne"));
+                    }
+                }
+                catch (Exception ex) { Log.Warn("清理平台缓存失败：" + ex.Message); }
+            }
+            RemoveSnapshotSource(src);
+        }
+
+        private static void TryDelete(string path)
+        {
+            try { if (File.Exists(path)) File.Delete(path); }
+            catch { }
+        }
+
+        private static void RemoveSnapshotSource(string src)
+        {
+            HomeSnapshot snap = LoadSnapshot();
+            if (snap == null) return;
+            snap.Mine.Remove(src);
+            snap.Dailies.Remove(src);
+            if (src == Src.NetEase)
+            {
+                snap.Daily.Clear();
+                snap.Reco.Clear();
+            }
+            snap.Cards.RemoveAll(delegate(Playlist p) { return p != null && p.Source == src; });
+            try { WriteFile(PathFor("home"), SnapshotJson(snap)); }
+            catch (Exception ex) { Log.Warn("清理主页快照缓存失败：" + ex.Message); }
         }
 
         public static List<Song> LoadTracks(string src, string plId)

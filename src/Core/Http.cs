@@ -351,6 +351,29 @@ namespace MVPlayerNative.Core
             "music.douyin.com", "douyin.com", "www.douyin.com", "api.qishui.com", "qishui.com"
         };
 
+        /// <summary>清空会话里的 Cookie（退出登录时必须调用，否则插件内存里的 Cookie 仍会继续带着登录态）。</summary>
+        public void ClearCookies()
+        {
+            foreach (var host in _knownHosts)
+            {
+                try
+                {
+                    Uri uri = new Uri("https://" + host);
+                    var list = _cookies.GetCookies(uri);
+                    foreach (Cookie c in list)
+                    {
+                        try
+                        {
+                            var dead = new Cookie(c.Name, "", c.Path ?? "/") { Expires = DateTime.Now.AddDays(-1) };
+                            _cookies.Add(uri, dead);
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+        }
+
         public void LoadCookies(string cookieHeader, string domain)
         {
             if (string.IsNullOrWhiteSpace(cookieHeader) || string.IsNullOrEmpty(domain)) return;

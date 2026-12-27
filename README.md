@@ -1,6 +1,6 @@
 # MVPlayer Native
 
-> 当前版本：**v1.0.7 测试版** · Windows 10/11 · macOS / iOS / Android 跨端测试版 v0.4.0 · MIT License
+> 当前版本：**v1.0.8 测试版** · Windows 10/11 · macOS / iOS / Android 跨端测试版 v0.4.0 · MIT License
 
 Windows 端使用纯 .NET Framework 4.8 / WinForms 原生编写，通过 `csc.exe` 单文件编译，**不依赖 Electron / Node / WebView2 运行时**。界面全部由 GDI+ 即时模式自绘，音频走 WPF `MediaPlayer` / waveOut 双后端与本地代理。macOS / iOS / Android 使用同源 Flutter 工程（`apps/mvplayer_multi`），支持本地音乐、后台播放、锁屏控制、汽水音乐、跨端多平台账号登录、插件中心与 10 段均衡器。
 
@@ -18,7 +18,7 @@ Windows 端使用纯 .NET Framework 4.8 / WinForms 原生编写，通过 `csc.ex
 | 登录 | 已实现 | 四个平台均支持应用内扫码与粘贴 Cookie：网易云（手机网易云 App）、QQ（手机 QQ）、酷狗（酷狗音乐 App）、汽水（手机抖音 App，走抖音账号体系）；网易云 / QQ / 酷狗另有浏览器登录入口，汽水另有浏览器扫码 |
 | 播放 | 已实现 | 取流 → 本地代理注入 Referer/Cookie/Range → waveOut / MediaPlayer；失败重试、中断重连、拖进度、音量、上下首、列表循环 / 单曲循环 / 随机播放 / 顺序播放、无限播放 |
 | 歌词 | 已实现 | LRC 解析（翻译行合并、制作人员过滤）、多行滚动高亮、持久缓存 + 后台预热（进播放页与切歌零等待）、0.56 秒平滑滚动、前后句淡入淡出、译文随句移动、颜色自定义、偏移调节 |
-| 可视化 | 已实现 | 共 4 种：宿主内置 3D 舞台；官方 MuseViz 插件提供 Mineradio 封面（低灵敏度拖动、滚轮缩放、双击回正）、群唱舞台、莫比乌斯环（节拍驱动形变与辉光、双击回正）；三种插件模式长歌词自动缩字号/折行完整显示，并统一跟随「歌词颜色」设置 |
+| 可视化 | 已实现 | 共 5 种：宿主内置 3D 舞台；官方 MuseViz 插件提供 Mineradio 封面（低灵敏度拖动、滚轮缩放、双击回正）、群唱舞台、镜台（Folia diorama 风格：点云几何体 + 三维巨幅歌词 + 跟随运镜 + 逐字点亮/灵魂残影）、莫比乌斯环（节拍驱动形变与辉光、双击回正）；各模式统一跟随「歌词颜色」设置 |
 | 频谱 | 已实现 | WASAPI loopback 环回采集 + 自写 radix-2 FFT，失败降级伪频谱 |
 | 队列 / 歌单架 | 已实现 | 播放页左右边缘热区滑出的卡片轮盘，滚轮切换、左键打开/播放；左侧封面单架与右侧队列架热区贴近边缘并限制在单架高度附近 |
 | 音频设备 | 已实现 | 输出设备枚举与切换、蓝牙音频接入提示；部分后端下切换可能不生效（见已知问题） |
@@ -46,7 +46,7 @@ Windows 端使用纯 .NET Framework 4.8 / WinForms 原生编写，通过 `csc.ex
 
 同时保留原有能力：本地音乐导入播放、后台播放与锁屏控制、网易云 / QQ / 酷狗 / 汽水四平台搜索与账号登录（扫码或 Cookie，Cookie 仅保存在本机）、跨端插件中心与 10 段均衡器。
 
-到 [Releases](../../releases) 或官网「多端下载」查看对应安装包（发布在 `v0.4.0` 标签下，Windows 用户请继续使用 `v1.0.7`）：
+到 [Releases](../../releases) 或官网「多端下载」查看对应安装包（发布在 `v0.4.0` 标签下，Windows 用户请继续使用 `v1.0.8`）：
 
 - **macOS**：下载 `MVPlayer-0.4.0-macos.zip`，解压得到 `MVPlayer.app`；首次打开若被 Gatekeeper 拦截，请右键选择「打开」，或执行 `xattr -dr com.apple.quarantine MVPlayer.app`。
 - **iOS**：下载 `MVPlayer-0.4.0-ios-unsigned.ipa`（未签名构建），需要借助 AltStore / Sideloadly 等工具使用自己的 Apple ID 自签安装。

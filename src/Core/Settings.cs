@@ -173,6 +173,8 @@ namespace MVPlayerNative.Core
 
         // ---- 登录态 ----
         public Dictionary<string, Account> Accounts = new Dictionary<string, Account>();
+        /// <summary>用户主动退出过的平台：重启后不再自动从浏览器/老版本捞回登录态，直到用户重新登录成功。</summary>
+        public List<string> LoggedOutSources = new List<string>();
 
         // ---- 队列 / 续播 ----
         public List<Song> Queue = new List<Song>();
@@ -402,6 +404,15 @@ namespace MVPlayerNative.Core
                     };
                     if (!string.IsNullOrEmpty(a.Source)) s.Accounts[a.Source] = a;
                 }
+                try
+                {
+                    foreach (var it in j.At("loggedOutSources").Items)
+                    {
+                        string v = it == null ? "" : it.Str();
+                        if (!string.IsNullOrEmpty(v) && !s.LoggedOutSources.Contains(v)) s.LoggedOutSources.Add(v);
+                    }
+                }
+                catch { }
 
                 var last = j.At("lastSong");
                 if (!last.IsNull && !string.IsNullOrEmpty(last.Str("id")))
@@ -582,6 +593,7 @@ namespace MVPlayerNative.Core
                         { "railRightLocked", RailRightLocked },
                         { "quality", Quality },
                         { "accounts", accounts },
+                        { "loggedOutSources", LoggedOutSources },
                         { "queue", SongsToJson(Queue) },
                         { "favorites", SongsToJson(Favorites) },
                         { "localSongs", SongsToJson(LocalSongs) },
@@ -747,6 +759,24 @@ namespace MVPlayerNative.Core
             return a;
         }
 
+        public bool IsLoggedOut(string src)
+        {
+            return !string.IsNullOrEmpty(src) && LoggedOutSources != null && LoggedOutSources.Contains(src);
+        }
+
+        public void MarkLoggedOut(string src)
+        {
+            if (string.IsNullOrEmpty(src)) return;
+            if (LoggedOutSources == null) LoggedOutSources = new List<string>();
+            if (!LoggedOutSources.Contains(src)) LoggedOutSources.Add(src);
+        }
+
+        public void ClearLoggedOut(string src)
+        {
+            if (string.IsNullOrEmpty(src) || LoggedOutSources == null) return;
+            LoggedOutSources.Remove(src);
+        }
+
         // ---------------- 从 Electron 版迁移登录态 ----------------
         // 原生版每装一份就是新用户，老用户（Electron 版）的四个平台登录态得捞过来，
         // 不然换个实现就得重新扫码。只在「本程序还没有任何登录过的账号」时做一次。
@@ -754,6 +784,9 @@ namespace MVPlayerNative.Core
         /// <summary>返回迁移进来的平台数；0 表示没迁移。</summary>
         public int ImportLegacyLogins()
         {
+            // 用户主动退出过任意平台，说明已经不需要「第一次启动捞老登录态」的兜底了；
+            // 否则退出后重启又会被老版本数据/浏览器 cookie 自动登回去。
+            if (LoggedOutSources != null && LoggedOutSources.Count > 0) return 0;
             int hasAny = 0;
             foreach (var kv in Accounts)
                 if (kv.Value != null && kv.Value.Logged && !string.IsNullOrEmpty(kv.Value.Cookie)) hasAny++;

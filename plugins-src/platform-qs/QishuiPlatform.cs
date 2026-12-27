@@ -9,7 +9,7 @@ using MVPlayerNative.Core;
 
 namespace MVPlayerNative.Platforms
 {
-    public sealed class QishuiPlatform : IPlatform, IDailySource, IQrLoginProvider, IQrPngProvider, IQrWebLoginUrlProvider, IQrSmsVerifyProvider, MVPlayerNative.Platforms.ICookieVerifier
+    public sealed class QishuiPlatform : IPlatform, IDailySource, IQrLoginProvider, IQrPngProvider, IQrWebLoginUrlProvider, IQrSmsVerifyProvider, MVPlayerNative.Platforms.ICookieVerifier, MVPlayerNative.Platforms.ILogoutAware
     {
         private const string OpenBase = "https://open.douyin.com/api/luna/v1/platform";
         private const string TokenUrl = "https://open.qishui.com/api/luna/v1/platform/client/token/get/";
@@ -45,6 +45,17 @@ namespace MVPlayerNative.Platforms
 
         private Account Acc { get { return _st == null ? null : _st.GetAccount(MVPlayerNative.Core.Src.Qishui); } }
         private string RawCookie { get { var a = Acc; return a == null ? "" : (a.Cookie ?? ""); } }
+
+        /// <summary>用户退出登录：清掉内存里的 Cookie / token 与缓存标记，避免刷新时又带着旧登录态。</summary>
+        public void OnLoggedOut()
+        {
+            _loadedCookie = null;
+            _token = null;
+            _tokenAt = DateTime.MinValue;
+            _pc.ClearCookies();
+            _seo.ClearCookies();
+            _open.ClearCookies();
+        }
 
         // ------------------------------------------------------------ 设备号
 

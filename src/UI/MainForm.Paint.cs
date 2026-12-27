@@ -1,4 +1,4 @@
-﻿// 主窗体绘制：顶栏 / 主舞台（首页·播放页·歌单页）/ 播放条 / 面板 / 提示。
+// 主窗体绘制：顶栏 / 主舞台（首页·播放页·歌单页）/ 播放条 / 面板 / 提示。
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -82,6 +82,9 @@ namespace MVPlayerNative.UI
             sb.Append(ScrollResults.ToString("0.###")).Append('|').Append(ScrollQueue.ToString("0.###")).Append('|');
             sb.Append(ToastT > 0.01 ? "t" : "-").Append('|').Append(LyricVisible ? "L" : "-").Append('|');
             sb.Append((int)St.Mode).Append(ModeMenuOpen ? "M" : "-").Append('|');
+            sb.Append(UserMenu ? "U" : "-").Append('|').Append(_fullScreen ? "F" : "-").Append('|');
+            // 歌单架/播放队列的展开进度与选中焦点决定画面，不放进签名会被静止帧缓存吞掉动画
+            sb.Append((int)(_railTL * 200)).Append(',').Append((int)(_railTR * 200)).Append(',').Append(ShelfSel).Append(',').Append(QueueSel).Append('|');
             sb.Append(HomeCards.Count).Append('|').Append(FirstPlId(HomeCards)).Append('|');
             sb.Append(Now == null ? "-" : (Now.Id + Now.Name)).Append('|');
             // 可视化预设必须进签名：切换后 _cache 清了、但整帧签名不变的话会直接贴旧帧，画面一动不动
@@ -100,8 +103,13 @@ namespace MVPlayerNative.UI
         protected override void OnPaint(PaintEventArgs e)
         {
             // 有动画/交互的帧必须整帧重画；静止帧走签名比对，一样就贴缓存。
-            bool dynamicFrame = BootT < 1.7f || ToastT > 0.01 || ModeMenuOpen
+            bool dynamicFrame = BootT < 1.7f || ToastT > 0.01 || ModeMenuOpen || UserMenu
                                 || (PanelT > 0.001f && PanelT < 0.999f)
+                                || _viewAnim < 0.999
+                                || _userMenuAnim > 0.002f || _userMenuAnim < 0.998f
+                                || _modeMenuAnim > 0.002f || _modeMenuAnim < 0.998f
+                                || _searchHistAnim > 0.002f || _searchHistAnim < 0.998f
+                                || _railTL > 0.012f || _railTR > 0.012f
                                 // 面板打开时一律整帧重画：面板里有开关/滑块/颜色球等大量可变状态，
                                 // 逐项塞进签名既啰嗦又容易漏，漏一项就是"点了开关没反应"。
                                 || Panel != PanelKind.None
@@ -320,6 +328,10 @@ namespace MVPlayerNative.UI
             if (!MVPlayerNative.Core.PluginManager.HasOverlays) return;
             // 面板打开时右上角会被抽屉盖住，叠加层画上去就是"时钟压在面板标题上"，直接跳过
             if (Panel != PanelKind.None) return;
+            // 叠加层是给播放可视化舞台用的（时钟/节拍点压在画面右上角）。
+            // 主页右上角本来就有大时钟+日期，叠加层再画一个小号「· HH:mm」会直接叠在大时钟上方；
+            // 歌单页/插件页也不是可视化舞台，同样不画，避免压住页面右上角内容。
+            if (View != ViewMode.Now) return;
             if (_ovFrame == null) _ovFrame = new MVPlayerNative.Core.VizFrame();
             var f = _ovFrame;
             FillFrame(f, full);
@@ -451,7 +463,8 @@ namespace MVPlayerNative.UI
             Color accent = AccentColor();
             Pen2.DrawGlow(g, accent, bx + 7, H / 2f, 16, 0.75f);
             g.FillEllipse(Pen2.B(accent), bx + 2, H / 2f - 5, 10, 10);
-            Pen2.Text(g, "MVPlayer", Pen2.Ui(15f, FontStyle.Bold), Theme.Text, bx + 20, H / 2f - 12);
+            Pen2.TextL(g, "MVPlayer", Pen2.Ui(15f, FontStyle.Bold), Theme.Text,
+                new RectangleF(bx + 20, 0, 160, H));
             _profTopBrand += swT.Elapsed.TotalMilliseconds;
             swT.Restart();
 
@@ -472,7 +485,7 @@ namespace MVPlayerNative.UI
                 if (s == Src.All) tw = 46f;
                 if (tw < 44f) tw = 44f;
                 if (tw > 96f) tw = 96f;
-                var r = new Rectangle((int)tx, 15, (int)tw, 28);
+                var r = new Rectangle((int)tx, 14, (int)tw, 28);
                 bool hov = Hover(r) && Panel == PanelKind.None;
                 if (sel)
                 {
@@ -504,7 +517,7 @@ namespace MVPlayerNative.UI
 
             for (int i = 0; i < icons.Length; i++)
             {
-                var r = new Rectangle((int)(startX + i * (bw + gap)), 12, (int)bw, 34);
+                var r = new Rectangle((int)(startX + i * (bw + gap)), 11, (int)bw, 34);
                 bool hov = Hover(r);
                 bool active = kinds[i] != PanelKind.None && Panel == kinds[i];
                 if (icons[i] == "文" && LyricVisible) active = true;
@@ -525,7 +538,7 @@ namespace MVPlayerNative.UI
             swT.Restart();
 
             // ---- 用户头像 ----
-            var av = new Rectangle((int)startX - 44, 13, 32, 32);
+            var av = new Rectangle((int)startX - 44, 12, 32, 32);
             var acc = CurrentAccount();
             if (acc != null && acc.Logged)
             {
@@ -547,7 +560,7 @@ namespace MVPlayerNative.UI
                     Pen2.TextC(g, (acc.Name != null && acc.Name.Length > 0) ? acc.Name.Substring(0, 1) : "?",
                         Pen2.Ui(14f, FontStyle.Bold), Color.White, av);
                 }
-                if (Hover(av))
+                if (Hover(av) && !UserMenu && Panel == PanelKind.None)
                 {
                     Pen2.StrokeRound(g, av, 16, Theme.Alpha(Theme.AccentNow, 180), 1.5f);
                     ShowTip(g, av, acc.Source.ToUpper() + " · " + acc.Name);
@@ -561,51 +574,76 @@ namespace MVPlayerNative.UI
             }
             AddHit(av, delegate
             {
-                if (acc != null && acc.Logged) UserMenu = !UserMenu;
+                if (acc != null && acc.Logged)
+                {
+                    bool open = !UserMenu;
+                    UserMenu = open;
+                    if (open)
+                    {
+                        // 打开头像菜单时收起右侧抽屉，避免两层浮层同时出现、菜单项被抽屉遮罩挡住点击
+                        Panel = PanelKind.None;
+                        ModeMenuOpen = false;
+                    }
+                }
                 else TogglePanel(PanelKind.Login);
             }, "登录 / 账号");
             _profTopAv += swT.Elapsed.TotalMilliseconds;
             swT.Restart();
 
-            // ---- 用户菜单（已登录时点头像弹出） ----
-            if (UserMenu && acc != null && acc.Logged)
+            // ---- 用户菜单（已登录时点头像弹出，带展开/收起过渡） ----
+            if (acc != null && acc.Logged && (UserMenu || _userMenuAnim > 0.01f))
             {
-                var full = new Rectangle(0, 0, W, VH);
-                AddDismissHit(full, delegate { UserMenu = false; });
-                int mw = 188;
-                var mr = new Rectangle(av.Right - mw, av.Bottom + 6, mw, 24 + 3 * 34);
-                Pen2.Shadow(g, mr, 12f);
-                Pen2.FillRound(g, mr, 12f, Theme.SurfaceElevated);
-                Pen2.StrokeRound(g, mr, 12f, Theme.Line, 1f);
+                bool interactive = UserMenu;
+                float mt = Ease.OutCubic(Ease.Clamp01(_userMenuAnim));
+                int op = (int)(255 * mt);
+                if (interactive)
+                {
+                    var full = new Rectangle(0, 0, W, VH);
+                    AddDismissHit(full, delegate { UserMenu = false; });
+                }
+                int mw = 196;
+                int mTop = av.Bottom + 6 - (int)((1f - mt) * 14f);
+                var mr = new Rectangle(av.Right - mw, mTop, mw, 28 + 3 * 34);
+                Pen2.Shadow(g, mr, 12f, (int)(90 * mt), 5);
+                Pen2.FillRound(g, mr, 12f, Theme.Alpha(Theme.SurfaceElevated, op));
+                Pen2.StrokeRound(g, mr, 12f, Theme.Alpha(Theme.Line, op), 1f);
 
-                // 抬头：账号名 + 来源
-                var head = new Rectangle(mr.X + 12, mr.Y + 6, mr.Width - 24, 18);
-                Pen2.Text(g, Pen2.Ellipsis(g, acc.Name, Pen2.Ui(11.5f, FontStyle.Bold), head.Width), Pen2.Ui(11.5f, FontStyle.Bold), Theme.Text, head.X, head.Y);
-                Pen2.FillRound(g, new Rectangle(mr.Right - 44, mr.Y + 8, 32, 14), 7, Theme.Alpha(Theme.SourceColor(acc.Source), 190));
+                // 抬头：账号名 + 平台来源徽标（徽标带平台文字，并且给姓名让出宽度，绝不重叠）
+                string srcLab = Theme.SourceLabel(acc.Source);
+                float badgeW = Math.Max(34f, 14f + srcLab.Length * 10f);
+                var badge = new RectangleF(mr.Right - badgeW - 10, mr.Y + 7, badgeW, 16);
+                var head = new RectangleF(mr.X + 12, mr.Y + 4, mr.Width - 24 - badgeW - 8, 22);
+                Pen2.TextL(g, Pen2.Ellipsis(g, acc.Name, Pen2.Ui(11.5f, FontStyle.Bold), head.Width),
+                    Pen2.Ui(11.5f, FontStyle.Bold), Theme.Alpha(Theme.Text, op), head);
+                Pen2.FillRound(g, badge, 8, Theme.Alpha(Theme.SourceColor(acc.Source), (int)(46 * mt)));
+                Pen2.StrokeRound(g, badge, 8, Theme.Alpha(Theme.SourceColor(acc.Source), (int)(110 * mt)), 1f);
+                Pen2.TextC(g, srcLab, Pen2.Ui(9f, FontStyle.Bold), Theme.Alpha(Theme.SourceColor(acc.Source), op), badge);
 
                 string[] items = { "刷新资料", "切换账号", "退出登录" };
                 for (int i = 0; i < items.Length; i++)
                 {
-                    var ir = new Rectangle(mr.X + 6, mr.Y + 24 + i * 34, mr.Width - 12, 30);
-                    bool hov = Hover(ir);
+                    var ir = new Rectangle(mr.X + 6, mr.Y + 28 + i * 34, mr.Width - 12, 30);
+                    bool hov = interactive && Hover(ir);
                     float irT = hov ? HoverA(ir) : 0f;
-                    if (irT > 0.01f) Pen2.FillRound(g, ir, 8f, Theme.Alpha(Color.White, (int)(10 * irT)));
-                    Color tc = i == 2 ? Theme.DangerText : Pen2.Lerp(Theme.TextSoft, Theme.Text, irT);
-                    Pen2.Text(g, items[i], Pen2.Ui(12.5f), tc, ir.X + 10, ir.Y + 7);
+                    if (irT > 0.01f) Pen2.FillRound(g, ir, 8f, Theme.Alpha(Color.White, (int)(10 * irT * mt)));
+                    Color tc = i == 2
+                        ? Theme.Alpha(Theme.DangerText, op)
+                        : Pen2.Lerp(Theme.Alpha(Theme.TextSoft, op), Theme.Alpha(Theme.Text, op), irT);
+                    Pen2.TextL(g, items[i], Pen2.Ui(12.5f), tc, ir, 10f);
                     int k = i;
-                    AddHit(ir, delegate { OnUserMenu(k); }, null);
+                    if (interactive) AddHit(ir, delegate { OnUserMenu(k); }, null);
                 }
             }
 
-            // ---- 窗口按钮 ----
-            var fsR = new Rectangle(W - Theme.WinBtnW * 3, 0, Theme.WinBtnW, 32);
-            var minR = new Rectangle(W - Theme.WinBtnW * 2, 0, Theme.WinBtnW, 32);
-            var clsR = new Rectangle(W - Theme.WinBtnW, 0, Theme.WinBtnW, 32);
+            // ---- 窗口按钮：铺满顶栏高度，图标在 56px 顶栏里真正垂直居中 ----
+            var fsR = new Rectangle(W - Theme.WinBtnW * 3, 0, Theme.WinBtnW, H);
+            var minR = new Rectangle(W - Theme.WinBtnW * 2, 0, Theme.WinBtnW, H);
+            var clsR = new Rectangle(W - Theme.WinBtnW, 0, Theme.WinBtnW, H);
 
             if (Hover(fsR)) g.FillRectangle(Pen2.B(Theme.White(28)), fsR);
             Color fsC = Hover(fsR) ? Theme.Text : Theme.TextDim;
             {
-                float fcx = fsR.X + fsR.Width / 2f, fcy = 16f;
+                float fcx = fsR.X + fsR.Width / 2f, fcy = H / 2f;
                 float hs = 5f, len = 3.4f;
                 using (var pen = new Pen(fsC, 1.35f))
                 {
@@ -686,7 +724,7 @@ namespace MVPlayerNative.UI
             float sw = startX - 44 - 12 - sx;
             // 宁可窄也不回头压标签：sx 已经卡在标签区右侧，这里只兜个最小可用宽度
             if (sw < 90) sw = 90;
-            SearchBoxRect = new Rectangle((int)sx, 14, (int)sw, 32);
+            SearchBoxRect = new Rectangle((int)sx, 12, (int)sw, 32);
 
             var r = SearchBoxRect;
             bool focused = _searchBox != null && _searchBox.Focused;
@@ -718,18 +756,24 @@ namespace MVPlayerNative.UI
         /// <summary>搜索框聚焦且输入为空时，在下方列出最近 10 条搜索记录，每条右侧可删除。</summary>
         private void PaintSearchHistory(Graphics g)
         {
-            if (_searchBox == null || !_searchBox.Focused) return;
-            if (!string.IsNullOrEmpty(Query)) return;
+            bool want = _searchBox != null && _searchBox.Focused && string.IsNullOrEmpty(Query)
+                && St != null && St.History != null && St.History.Count > 0 && Panel == PanelKind.None;
+            if (!want && _searchHistAnim <= 0.01f) return;
             if (St == null || St.History == null || St.History.Count == 0) return;
 
+            float ht = Ease.OutCubic(Ease.Clamp01(_searchHistAnim));
             var box = SearchBoxRect;
             int n = Math.Min(10, St.History.Count);
             const int rowH = 30;
             const int headH = 30;                 // .sr-history-head
             int w = Math.Max(box.Width, 420);     // 和搜索面板同宽
             if (box.X + w > VW - 16) w = VW - 16 - box.X;
-            var panel = new Rectangle(box.X, box.Bottom + 6, w, headH + n * rowH + 8);
+            var panel = new Rectangle(box.X, box.Bottom + 6 - (int)((1f - ht) * 14f), w, headH + n * rowH + 8);
 
+            bool prevSuppress = _suppressHits;
+            if (!want) _suppressHits = true;
+            try
+            {
             Pen2.Shadow(g, panel, 14, 120, 5);
             Pen2.FillRound(g, panel, 14, Color.FromArgb(247, 11, 15, 24));   // 同 #0b0f18
             Pen2.StrokeRound(g, panel, 14, Theme.Line, 1f);
@@ -738,7 +782,7 @@ namespace MVPlayerNative.UI
 
             // ── .sr-history-head：左边「最近搜索」，右边「清空」 ──
             var headRect = new Rectangle(panel.X + 6, panel.Y + 4, panel.Width - 12, headH);
-            Pen2.Text(g, "最近搜索", Pen2.Ui(11.5f), Theme.TextDim, headRect.X + 8, headRect.Y + 7);
+            Pen2.TextL(g, "最近搜索", Pen2.Ui(11.5f), Theme.TextDim, headRect, 8f);
             var clr = new Rectangle(headRect.Right - 56, headRect.Y + 3, 50, 24);
             if (Hover(clr)) Pen2.FillRound(g, clr, 6, Theme.White(20));
             Pen2.TextC(g, "清空", Pen2.Ui(11f), Theme.TextDim, clr);
@@ -758,13 +802,14 @@ namespace MVPlayerNative.UI
                 bool hot = row.Contains(MousePos);
                 if (hot) Pen2.FillRound(g, row, 7, Theme.Alpha(Theme.AccentNow, 26));
 
-                Pen2.Text(g, "🕘", Pen2.Icon(12f), Color.FromArgb(140, 200, 210, 225), row.X + 10, row.Y + 7);   // .sr-history-item 的 🕘
-                Pen2.Text(g, Pen2.Ellipsis(g, kw, Pen2.Ui(12f), row.Width - 70), Pen2.Ui(12f),
-                          Theme.TextSoft, row.X + 28, row.Y + 8);
+                Pen2.TextC(g, "🕘", Pen2.Icon(12f), Color.FromArgb(140, 200, 210, 225),
+                    new Rectangle(row.X + 6, row.Y, 26, rowH));   // .sr-history-item 的 🕘
+                Pen2.TextL(g, Pen2.Ellipsis(g, kw, Pen2.Ui(12f), row.Width - 70), Pen2.Ui(12f),
+                          Theme.TextSoft, new RectangleF(row.X + 28, row.Y, row.Width - 70, rowH));
 
                 // 右侧删除按钮
                 var del = new Rectangle(row.Right - 26, row.Y + 5, 20, 20);
-                Pen2.Text(g, "×", Pen2.Ui(13f), hot ? Theme.TextSoft : Theme.TextDim, del.X + 5, del.Y + 2);
+                Pen2.TextC(g, "×", Pen2.Ui(13f), hot ? Theme.TextSoft : Theme.TextDim, del);
 
                 int idx = i;
                 string captured = kw;
@@ -782,6 +827,8 @@ namespace MVPlayerNative.UI
                     Invalidate();
                 }, "删除记录");
             }
+            }
+            finally { _suppressHits = prevSuppress; }
         }
 
         /// <summary>强调色：设置里开了「随封面取色」就跟着封面主色走，否则用主题青。</summary>
@@ -857,7 +904,7 @@ namespace MVPlayerNative.UI
                 _searchBox.Font = Pen2.Ui(13f * s);
             }
             int bx = (int)Math.Round((r.X + 32) * s);
-            int by = (int)Math.Round((r.Y + 8) * s);
+            int by = (int)Math.Round((r.Y + 7) * s);
             int bw = Math.Max(1, (int)Math.Round((r.Width - 44) * s));
             int bh = Math.Max(1, (int)Math.Round(20 * s));
             _searchBox.SetBounds(bx, by, bw, bh);
@@ -876,6 +923,16 @@ namespace MVPlayerNative.UI
             StageScreenRect = RectangleToScreen(r);
 
             var swBd = System.Diagnostics.Stopwatch.StartNew();
+            // 视图切换（主页↔播放页、切可视化预设）：安卓端 fadeSlideRoute 同款 ——
+            // 整块舞台从下方 22px 处 easeOutCubic 滑入并淡入，280ms 内完成；静止后零开销。
+            float viewT = Ease.Clamp01((float)_viewAnim);
+            float viewEase = Ease.OutCubic(viewT);
+            StageSlideY = (1f - viewEase) * 22f;
+            bool stageAnim = _viewAnim < 0.999;
+            var stageSave = stageAnim ? g.Save() : default(GraphicsState);
+            if (stageAnim) g.TranslateTransform(0f, StageSlideY);
+            try
+            {
             switch (View)
             {
                 case ViewMode.Tracks: PaintTracks(g, r); break;
@@ -934,12 +991,34 @@ namespace MVPlayerNative.UI
                     using (var veil = new SolidBrush(Color.FromArgb(158, 0, 0, 0))) g.FillRectangle(veil, r);
                     double homeVeilMs = swBd.Elapsed.TotalMilliseconds;
                     swBd.Restart();
-                    PaintHome(g, r);
+                    // 外再兜一层 stage 裁剪：防止内部任何临时 SetClip 把整页裁剪区冲掉后，卡片/封面漏到顶栏或播放条下方
+                    var homeClip = g.Save();
+                    try
+                    {
+                        g.SetClip(r);
+                        PaintHome(g, r);
+                    }
+                    finally { g.Restore(homeClip); }
                     double homePaintMs = swBd.Elapsed.TotalMilliseconds;
                     if (homeBgMs + homeVeilMs + homePaintMs > 300)
                         Log.Warn("慢绘制 Home 背景=" + homeBgMs.ToString("0") + "ms 遮罩=" + homeVeilMs.ToString("0")
                             + "ms 卡片=" + homePaintMs.ToString("0") + "ms");
                     break;
+            }
+            }
+            finally
+            {
+                if (stageAnim) { g.Restore(stageSave); StageSlideY = 0f; }
+            }
+
+            // 视图切换淡入：主题底色遮罩从 200→0 盖在新内容上并随位移一起退场，
+            // 叠加 TranslateTransform 后就是安卓端那种「淡入 + 上浮」的页面切换观感。
+            if (_viewAnim < 0.999)
+            {
+                int va = (int)((1f - viewEase) * 200f);
+                if (va > 0)
+                    using (var vbr = new SolidBrush(Color.FromArgb(va, Theme.Bg.R, Theme.Bg.G, Theme.Bg.B)))
+                        g.FillRectangle(vbr, r);
             }
 
             // 两侧滑出栏（歌单架 / 播放队列）永远最后画，盖在舞台内容之上
@@ -1000,9 +1079,9 @@ namespace MVPlayerNative.UI
                 var ca = new Rectangle(hero.X + 10, hero.Y + 10, (int)hh - 20, (int)hh - 20);
                 if (cur.CoverImage != null)
                 {
-                    g.SetClip(Pen2.RoundRect(ca, 10));
-                    DrawCoverFill(g, cur.CoverImage, ca);
-                    g.ResetClip();
+                    var cvSt = g.Save();
+                    try { g.SetClip(Pen2.RoundRect(ca, 10), CombineMode.Intersect); DrawCoverFill(g, cur.CoverImage, ca); }
+                    finally { g.Restore(cvSt); }
                 }
                 else
                 {
@@ -1082,9 +1161,9 @@ namespace MVPlayerNative.UI
                 var s0 = DailySongs[0];
                 if (s0.CoverImage != null)
                 {
-                    g.SetClip(Pen2.RoundRect(bigR, 12));
-                    DrawCoverFill(g, s0.CoverImage, bigR);
-                    g.ResetClip();
+                    var cvSt = g.Save();
+                    try { g.SetClip(Pen2.RoundRect(bigR, 12), CombineMode.Intersect); DrawCoverFill(g, s0.CoverImage, bigR); }
+                    finally { g.Restore(cvSt); }
                 }
                 else
                 {
@@ -1110,9 +1189,9 @@ namespace MVPlayerNative.UI
                         var sn = DailySongs[i + 1];
                         if (sn.CoverImage != null)
                         {
-                            g.SetClip(Pen2.RoundRect(tr, 8));
-                            DrawCoverFill(g, sn.CoverImage, tr);
-                            g.ResetClip();
+                            var cvSt = g.Save();
+                            try { g.SetClip(Pen2.RoundRect(tr, 8), CombineMode.Intersect); DrawCoverFill(g, sn.CoverImage, tr); }
+                            finally { g.Restore(cvSt); }
                         }
                         else Pen2.FillRound(g, tr, 8, Theme.Card);
                     }
@@ -1158,9 +1237,9 @@ namespace MVPlayerNative.UI
                         var cov = (pl.Preloaded != null && pl.Preloaded.Count > 0) ? pl.Preloaded[0].CoverImage : null;
                         if (cov != null)
                         {
-                            g.SetClip(Pen2.RoundRect(ic, 9));
-                            DrawCoverFill(g, cov, ic);
-                            g.ResetClip();
+                            var cvSt = g.Save();
+                            try { g.SetClip(Pen2.RoundRect(ic, 9), CombineMode.Intersect); DrawCoverFill(g, cov, ic); }
+                            finally { g.Restore(cvSt); }
                         }
                         else Pen2.FillRound(g, ic, 9, Theme.CardHi);
                         g.FillEllipse(Pen2.B(Theme.SourceColor(pl.Source)), ic.Right + 8, cr.Y + 12, 5, 5);
@@ -1352,9 +1431,9 @@ namespace MVPlayerNative.UI
                         var pl = recList[i];
                         if (pl.CoverImage != null)
                         {
-                            g.SetClip(Pen2.RoundRect(rc, 16));
-                            DrawCoverFill(g, pl.CoverImage, rc);
-                            g.ResetClip();
+                            var cvSt = g.Save();
+                            try { g.SetClip(Pen2.RoundRect(rc, 16), CombineMode.Intersect); DrawCoverFill(g, pl.CoverImage, rc); }
+                            finally { g.Restore(cvSt); }
                         }
                         else Pen2.FillRound(g, rc, 16, Theme.Card);
                         Pen2.Text(g, Pen2.Ellipsis(g, pl.Name, Pen2.Ui(11.5f), rcw - 8), Pen2.Ui(11.5f),
@@ -2661,7 +2740,7 @@ namespace MVPlayerNative.UI
             Pen2.StrokeRound(g, new Rectangle(bar.X + 2, bar.Y + 2, bar.Width - 4, bar.Height - 4), rad - 2,
                 Theme.White(22), 1f);
 
-            int cy = bar.Y + bar.Height / 2 + 6;
+            int cy = bar.Y + bar.Height / 2;   // 与胶囊、左侧封面严格同一水平中心（之前 +6 整体偏下）
 
             // 右侧控件位置先算好：左侧歌名宽度据此自适应，窄窗口也不会压住模式/无限按钮
             float volW = 96;
@@ -2858,9 +2937,16 @@ namespace MVPlayerNative.UI
         /// <summary>点击底部播放模式胶囊后弹出的四模式选择菜单（盖在播放条上方）。</summary>
         private void PaintModeMenu(Graphics g)
         {
-            if (!ModeMenuOpen) return;
+            if (!ModeMenuOpen && _modeMenuAnim <= 0.01f) return;
             if (_fullScreen || _modeBtnRect.Width <= 0) { ModeMenuOpen = false; return; }
 
+            bool interactive = ModeMenuOpen;
+            float mt = Ease.OutCubic(Ease.Clamp01(_modeMenuAnim));
+            int op = (int)(255 * mt);
+            bool prevSuppress = _suppressHits;
+            if (!interactive) _suppressHits = true;
+            try
+            {
             // 全屏拦截底层点击：点菜单外任意位置只关闭菜单
             AddHit(new Rectangle(0, 0, VW, VH),
                 delegate { ModeMenuOpen = false; }, null, CursorKind.Default);
@@ -2879,12 +2965,15 @@ namespace MVPlayerNative.UI
             if (x + w > VW - 16) x = VW - w - 16;
             int y = _modeBtnRect.Y - h - 12;
             if (y < 64) y = _modeBtnRect.Bottom + 10;
+            // 从按钮方向弹出（14px 位移 + 180ms easeOutCubic 淡入），命中框跟着最终位置走
+            y += (int)((1f - mt) * 14f);
             var box = new Rectangle(x, y, w, h);
 
-            Pen2.Shadow(g, box, 14, 120, 5);
-            Pen2.FillRound(g, box, 14, Color.FromArgb(250, 12, 16, 26));
-            Pen2.StrokeRound(g, box, 14, Theme.Line, 1f);
-            Pen2.Text(g, "播放模式", Pen2.Ui(10.5f, FontStyle.Bold), Theme.TextDim, box.X + 16, box.Y + 10);
+            Pen2.Shadow(g, box, 14, (int)(120 * mt), 5);
+            Pen2.FillRound(g, box, 14, Color.FromArgb((int)(250 * mt), 12, 16, 26));
+            Pen2.StrokeRound(g, box, 14, Theme.Alpha(Theme.Line, op), 1f);
+            Pen2.TextL(g, "播放模式", Pen2.Ui(10.5f, FontStyle.Bold), Theme.Alpha(Theme.TextDim, op),
+                new RectangleF(box.X + 16, box.Y, 120, headH), 0f);
             AddHit(box, delegate { }, null, CursorKind.Default);
 
             for (int i = 0; i < modes.Length; i++)
@@ -2892,23 +2981,24 @@ namespace MVPlayerNative.UI
                 var row = new Rectangle(box.X + pad, box.Y + headH + i * rowH, box.Width - pad * 2, rowH - 2);
                 bool cur = St.Mode == modes[i];
                 bool hov = Hover(row);
-                if (cur) Pen2.FillRound(g, row, 10, Theme.Alpha(Theme.AccentNow, 30));
-                else if (hov) Pen2.FillRound(g, row, 10, Theme.Alpha(Color.White, 10));
+                if (cur) Pen2.FillRound(g, row, 10, Theme.Alpha(Theme.AccentNow, (int)(30 * mt)));
+                else if (hov) Pen2.FillRound(g, row, 10, Theme.Alpha(Color.White, (int)(10 * mt)));
 
-                var dot = new Rectangle(row.X + 12, row.Y + 15, 8, 8);
+                var dot = new Rectangle(row.X + 12, row.Y + (row.Height - 8) / 2, 8, 8);
                 if (cur)
                 {
-                    Pen2.FillRound(g, dot, 4, Theme.AccentNow);
+                    Pen2.FillRound(g, dot, 4, Theme.Alpha(Theme.AccentNow, op));
                 }
                 else
                 {
-                    using (var ring = new Pen(Theme.TextFaint, 1f))
+                    using (var ring = new Pen(Theme.Alpha(Theme.TextFaint, op), 1f))
                         g.DrawEllipse(ring, dot.X, dot.Y, dot.Width, dot.Height);
                 }
-                Pen2.Text(g, labels[i], Pen2.Ui(12.5f, cur ? FontStyle.Bold : FontStyle.Regular),
-                    cur ? Theme.Text : Theme.TextSoft, row.X + 30, row.Y + 4);
-                Pen2.Text(g, Pen2.Ellipsis(g, descs[i], Pen2.Ui(10.5f), row.Width - 38),
-                    Pen2.Ui(10.5f), cur ? Theme.TextSub : Theme.TextDim, row.X + 30, row.Y + 22);
+                Pen2.TextL(g, labels[i], Pen2.Ui(12.5f, cur ? FontStyle.Bold : FontStyle.Regular),
+                    Theme.Alpha(cur ? Theme.Text : Theme.TextSoft, op), new RectangleF(row.X + 30, row.Y + 3, row.Width - 38, 19));
+                Pen2.TextL(g, Pen2.Ellipsis(g, descs[i], Pen2.Ui(10.5f), row.Width - 38),
+                    Pen2.Ui(10.5f), Theme.Alpha(cur ? Theme.TextSub : Theme.TextDim, op),
+                    new RectangleF(row.X + 30, row.Y + 21, row.Width - 38, 17));
 
                 PlayMode chosen = modes[i];
                 string chosenLabel = labels[i];
@@ -2918,6 +3008,8 @@ namespace MVPlayerNative.UI
                     SetMode(chosen);
                 }, "切换到" + chosenLabel);
             }
+            }
+            finally { _suppressHits = prevSuppress; }
         }
 
         // ================= 提示 =================

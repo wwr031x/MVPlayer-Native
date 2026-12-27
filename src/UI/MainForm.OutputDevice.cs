@@ -774,7 +774,8 @@ namespace MVPlayerNative.UI
             int shown = 0;
             foreach (var d in devs)
             {
-                if (d.IsVirtual) continue;
+                // 虚拟声卡（ToDesk Virtual Audio 等远程桌面声卡）也可能就是用户实际收声的默认输出，
+                // 不能从菜单里隐藏；否则系统默认被切到物理声卡后用户无法手动选回来。
                 int id = d.Id;
                 string nm = d.Name;
                 var item = new ToolStripMenuItem((d.IsBluetooth ? "[蓝牙] " : "") + nm);

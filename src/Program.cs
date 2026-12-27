@@ -1,6 +1,7 @@
 ﻿// MVPlayer Native —— 纯 .NET Framework 4.8 / WinForms 原生实现，csc 单文件编译。
 using System;
 using System.Net;
+using System.Threading;
 using System.Windows.Forms;
 using MVPlayerNative.Core;
 using MVPlayerNative.UI;
@@ -9,11 +10,40 @@ namespace MVPlayerNative
 {
     internal static class Program
     {
+        // 进程级单实例互斥：防止连点桌面图标开出两个 MVPlayer 同时播同一首歌（听起来就是回声/重奏）。
+        private static Mutex _instanceMutex;
+
         [STAThread]
         private static void Main(string[] args)
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            // 普通启动时先抢单实例锁；协议直装（mvplayer://install?plugin=...）仍允许新进程执行安装后再退出。
+            bool createdNew = true;
+            try { _instanceMutex = new Mutex(true, "Local\\MVPlayerNative_SingleInstance", out createdNew); }
+            catch { createdNew = true; }
+            if (!createdNew)
+            {
+                string protoId;
+                bool isProtoInstall = PluginProtocol.TryGetInstallPluginId(args, out protoId);
+                if (!isProtoInstall)
+                {
+                    Log.Info("检测到已有 MVPlayer 实例，唤醒已有窗口后退出（避免双实例同时播放产生回声）");
+                    try
+                    {
+                        // 首个实例可能还在启动（主窗体尚未创建），最多等 2.4 秒拿到窗口句柄再置前。
+                        for (int attempt = 0; attempt < 12; attempt++)
+                        {
+                            if (PluginProtocol.FindExistingWindowHandle() != IntPtr.Zero) break;
+                            Thread.Sleep(200);
+                        }
+                        PluginProtocol.ActivateExistingInstance();
+                    }
+                    catch { }
+                    Log.Info("======== 退出 ========");
+                    return;
+                }
+            }
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += delegate(object s, System.Threading.ThreadExceptionEventArgs e)
             {
