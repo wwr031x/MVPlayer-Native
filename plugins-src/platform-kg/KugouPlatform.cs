@@ -1,4 +1,4 @@
-// 酷狗（kg）—— 搜索免签；播放 md5 签名 + 登录票据；歌单受 WAF 限制不支持。见 api-spec.md §5。
+﻿// 酷狗（kg）—— 搜索免签；播放 md5 签名 + 登录票据；歌单受 WAF 限制不支持。见 api-spec.md §5。
 using System;
 using System.Collections.Generic;
 using System.Security.Cryptography;
@@ -126,9 +126,17 @@ namespace MVPlayerNative.Platforms
                 if (string.IsNullOrEmpty(hash)) hash = it.Str("HQFileHash");
                 if (string.IsNullOrEmpty(hash)) hash = it.Str("SQFileHash");
                 if (string.IsNullOrEmpty(hash)) hash = it.Str("ResFileHash");
+                if (string.IsNullOrEmpty(hash)) hash = it.Str("SuperFileHash");
                 if (string.IsNullOrEmpty(hash)) continue;
                 s.Id = hash;
-                s.MediaMid = it.Str("HQFileHash");
+                // 酷狗只在搜索响应里给高音质 hash；按 HQ|SQ|Res|Super 顺序编码进 MediaMid，
+                // 取流时按用户音质偏好依次尝试（旧接口带登录票据时有机会返回对应档位）。
+                string hq = it.Str("HQFileHash") ?? "";
+                string sq = it.Str("SQFileHash") ?? "";
+                string res = it.Str("ResFileHash") ?? "";
+                string sup = it.Str("SuperFileHash") ?? "";
+                string packed = hq + "|" + sq + "|" + res + "|" + sup;
+                s.MediaMid = packed.Trim('|').Length == 0 ? "" : packed;
                 s.Name = (it.Str("SongName") ?? "").Trim();
                 if (string.IsNullOrEmpty(s.Name)) s.Name = (it.Str("FileName") ?? "").Trim();
                 string singer = it.Str("SingerName");
@@ -156,6 +164,48 @@ namespace MVPlayerNative.Platforms
 
         // ------------------------------------------------------------ 播放
 
+        private static void AddKgHash(List<string> list, string h)
+        {
+            if (string.IsNullOrEmpty(h)) return;
+            h = h.Trim().ToLowerInvariant();
+            if (h.Length > 0 && !list.Contains(h)) list.Add(h);
+        }
+
+        private static List<string> KgCandidateHashes(Song song)
+        {
+            var list = new List<string>();
+            // MediaMid 格式：HQ|SQ|Res|Super（老缓存可能只有 HQ 一段）。
+            // standard 保持 128k 主 hash；其余档位从高音质 hash 往下试，失败/无权限再回退主 hash。
+            if (song.WantedLevel != "standard" && !string.IsNullOrEmpty(song.MediaMid))
+            {
+                string[] parts = song.MediaMid.Split('|');
+                string[] order = song.WantedLevel == "higher"
+                    ? new[] { "0", "1", "2", "3" }
+                    : new[] { "3", "2", "1", "0" };
+                foreach (var idxStr in order)
+                {
+                    int idx = idxStr[0] - '0';
+                    if (idx < parts.Length) AddKgHash(list, parts[idx]);
+                }
+            }
+            AddKgHash(list, song.Id);
+            return list;
+        }
+
+        private static string KgQualityLabel(long bitRate, string ext)
+        {
+            string e = (ext ?? "").Trim().ToLowerInvariant();
+            string extName = e == "flac" ? "FLAC"
+                : e == "m4a" ? "M4A"
+                : e == "ogg" ? "OGG"
+                : e == "mp3" ? "MP3"
+                : e.ToUpperInvariant();
+            if (e == "flac" || bitRate >= 900)
+                return "无损" + (extName.Length > 0 ? " " + extName : "") + (bitRate > 0 ? " " + bitRate + "k" : "");
+            if (bitRate > 0) return bitRate + "k " + (extName.Length > 0 ? extName : "音频");
+            return extName.Length > 0 ? extName : "未知音质";
+        }
+
         public async Task<bool> ResolvePlayUrlAsync(Song song, CancellationToken ct)
         {
             if (song == null || string.IsNullOrEmpty(song.Id)) return false;
@@ -167,35 +217,53 @@ namespace MVPlayerNative.Platforms
             }
             EnsureCookie();
 
-            string hash = song.Id.ToLowerInvariant();
-            string key = Md5Hex(hash + "kgcloud");
-            string url = "https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=" + hash +
-                         "&key=" + key + "&userid=" + UserId() + "&token=" + Uri.EscapeDataString(Token());
-            string text;
-            try { text = await _net.GetAsync(url, MRef, null, ct).ConfigureAwait(false); }
-            catch (Exception ex) { if (!ct.IsCancellationRequested) Log.Warn("酷狗取地址失败：" + ex.Message); return false; }
-
-            var j = J.Parse(text);
-            string stream = j.Str("url");
-            if (string.IsNullOrEmpty(stream))
+            string uid = UserId();
+            string token = Uri.EscapeDataString(Token());
+            string lastErr = "";
+            foreach (var hash in KgCandidateHashes(song))
             {
-                foreach (var it in j.At("backup_url").Items)
+                if (ct.IsCancellationRequested) return false;
+                string key = Md5Hex(hash + "kgcloud");
+                string url = "https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=" + hash +
+                             "&key=" + key + "&userid=" + uid + "&token=" + token;
+                string text;
+                try { text = await _net.GetAsync(url, MRef, null, ct).ConfigureAwait(false); }
+                catch (Exception ex)
                 {
-                    stream = it.Str();
-                    if (!string.IsNullOrEmpty(stream)) break;
+                    if (ct.IsCancellationRequested) return false;
+                    lastErr = ex.Message;
+                    Log.Warn("酷狗取地址失败：" + ex.Message);
+                    continue;
                 }
+
+                var j = J.Parse(text);
+                string stream = j.Str("url");
+                if (string.IsNullOrEmpty(stream))
+                {
+                    foreach (var it in j.At("backup_url").Items)
+                    {
+                        stream = it.Str();
+                        if (!string.IsNullOrEmpty(stream)) break;
+                    }
+                }
+                if (string.IsNullOrEmpty(stream))
+                {
+                    lastErr = j.Str("error");
+                    continue;
+                }
+
+                long br = j.Long("bitRate");
+                string ext = j.Str("extName");
+                song.StreamUrl = stream;
+                song.Referer = MRef;
+                song.Cookie = RawCookie;
+                song.Quality = KgQualityLabel(br, ext);
+                Log.Info("[kg] 取流 hash=" + (hash.Length > 8 ? hash.Substring(0, 8) : hash)
+                         + "… bitRate=" + br + " ext=" + ext + " → " + song.Quality);
+                return true;
             }
-            if (string.IsNullOrEmpty(stream))
-            {
-                string err = j.Str("error");
-                Log.Warn("酷狗返回空播放地址" + (string.IsNullOrEmpty(err) ? "" : "：" + err));
-                return false;
-            }
-            song.StreamUrl = stream;
-            song.Referer = MRef;
-            song.Cookie = RawCookie;
-            song.Quality = "320k";
-            return true;
+            Log.Warn("酷狗返回空播放地址" + (string.IsNullOrEmpty(lastErr) ? "" : "：" + lastErr));
+            return false;
         }
 
         // ------------------------------------------------------------ 歌词
@@ -417,6 +485,12 @@ namespace MVPlayerNative.Platforms
                     if (aid > 0) s.PicUrl = "https://imge.kugou.com/stdmusic/240/" + aid + ".jpg";
                     int priv = (int)it.Long("privilege");
                     s.Fee = (priv >= 10 && priv != 0) ? 1 : 0;
+                    // mobiles 接口同样带 320hash/sqhash，按与搜索一致的 HQ|SQ|Res|Super 打包，供高音质取流使用。
+                    string kh = (it.Str("320hash") ?? "").Trim();
+                    if (kh.Length == 0) kh = (it.Str("hash_high") ?? "").Trim();
+                    string ks = (it.Str("sqhash") ?? "").Trim();
+                    string packed = kh + "|" + ks + "||";
+                    s.MediaMid = packed.Trim('|').Length == 0 ? "" : packed;
                     songs.Add(s);
                 }
                 got += arr.Count;

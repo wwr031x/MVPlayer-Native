@@ -1015,14 +1015,18 @@ namespace MVPlayerNative.UI
 
             // ---- 播放与后台（全局媒体键 / 托盘 / 睡眠定时）----
             y = SettingsSection(g, body, y, "播放与后台");
-            y = SettingToggle(g, body, y, "全局媒体键", "窗口在后台时，键盘或耳机媒体键也能控制", St.GlobalMediaKeys, delegate
+            y = SettingToggle(g, body, y, "全局媒体键", "窗口在后台时，键盘 / 蓝牙耳机或音箱媒体键也能控制", St.GlobalMediaKeys, delegate
             {
                 St.GlobalMediaKeys = !St.GlobalMediaKeys;
                 St.SaveThrottled();
                 if (St.GlobalMediaKeys) RegisterGlobalHotkeys();
                 else UnregisterGlobalHotkeys();
+                if (_smtc != null) _smtc.SetEnabled(St.GlobalMediaKeys);
                 Toast(St.GlobalMediaKeys ? "全局媒体键已开启" : "全局媒体键已关闭");
+                Invalidate();
             });
+            y = SettingHotkey(g, body, y, "上一首快捷键", St.HotkeyPrev, 1);
+            y = SettingHotkey(g, body, y, "下一首快捷键", St.HotkeyNext, 2);
             y = SettingToggle(g, body, y, "关闭时最小化到托盘", "点关闭留在后台播放；托盘右键可彻底退出", St.TrayOnClose, delegate
             {
                 St.TrayOnClose = !St.TrayOnClose;
@@ -1077,16 +1081,60 @@ namespace MVPlayerNative.UI
                 delegate(string v)
                 {
                     St.Quality = v; St.SaveThrottled();
-                    Toast(v == "lossless" ? "音质偏好：无损 / 极高（需对应会员，否则自动降级）"
+                    Toast(v == "lossless" ? "音质偏好：无损 / 极高（优先最高档，无权限自动降级）"
                         : v == "higher" ? "音质偏好：较高（约 320k）"
-                        : v == "standard" ? "音质偏好：标准" : "音质偏好：自动（平台能给什么用什么）");
+                        : v == "standard" ? "音质偏好：标准" : "音质偏好：自动（优先最高音质，取不到自动降级）");
                 });
-            // 自渲染 PCM 内核支持实时 DSP（十段均衡），默认输出走该通路。
+            y = SettingToggle(g, body, y, "低音质音源后优化",
+                "有损/低码率流启用谐波补偿、空气感与低频修复；无损源直通",
+                St.AudioEnhance,
+                delegate
+                {
+                    St.AudioEnhance = !St.AudioEnhance;
+                    St.SaveThrottled();
+                    if (Engine != null)
+                        Engine.SyncPostEnhance(St.AudioEnhance && Now != null &&
+                            MVPlayerNative.Player.AudioEnhancer.ShouldEnhanceSong(Now));
+                    Toast(St.AudioEnhance ? "低音质音源后优化已开启" : "低音质音源后优化已关闭");
+                    Invalidate();
+                });
+            y = SettingToggle(g, body, y, "AI 音质重制（实验）",
+                "内置 AI 运行时：后台 Overtone 生成 48k FLAC 缓存，首播不等待，缓存后自动播放",
+                St.AiEnhance,
+                delegate
+                {
+                    St.AiEnhance = !St.AiEnhance;
+                    St.SaveThrottled();
+                    if (AiService != null) AiService.ClearFailed();
+                    if (St.AiEnhance)
+                    {
+                        Toast("AI 重制实验版已开启：后台排队生成，不阻塞播放");
+                        try
+                        {
+                            if (AiService != null)
+                            {
+                                int aiNext = FindPlayable(QueueIndex + 1, 1);
+                                if (aiNext >= 0 && aiNext < Queue.Count) AiService.QueueSong(Queue[aiNext]);
+                                if (Now != null) AiService.QueueSong(Now);
+                            }
+                        }
+                        catch { }
+                    }
+                    else Toast("AI 重制实验版已关闭");
+                    Invalidate();
+                });
+            if (St.AiEnhance && AiService != null)
+            {
+                Pen2.Text(g, Pen2.Ellipsis(g, "AI 状态：" + AiService.StatusText, Pen2.Ui(10f), body.Width - 8),
+                    Pen2.Ui(10f), Theme.TextDim, body.X + 4, y);
+                y += 20;
+            }
+            // 自渲染 PCM 内核支持实时 DSP（十段均衡 + 低音质后优化），默认输出走该通路。
             Pen2.Text(g, "音频输出", Pen2.Ui(12.5f), Theme.Text, body.X, y);
             y += 24;
             var backendB = new Rectangle((int)body.X, (int)y, 220, 28);
             Pen2.FillRound(g, backendB, 14, Theme.Alpha(Theme.AccentNow, 26));
-            Pen2.TextC(g, "自渲染 PCM · 均衡已接入", Pen2.Ui(10.5f), Theme.AccentNow, backendB);
+            Pen2.TextC(g, "自渲染 PCM · 均衡/后优化已接入", Pen2.Ui(10.5f), Theme.AccentNow, backendB);
             y += 38;
 
             // 输出设备：waveOut 可运行时切换；选具体设备会自动切到 waveOut 后端。
@@ -1326,13 +1374,61 @@ namespace MVPlayerNative.UI
             var row = new Rectangle(body.X, (int)y, body.Width, 42);
             if (Hover(row)) Pen2.FillRound(g, row, 10, Theme.Alpha(Color.White, 6));
             Pen2.Text(g, title, Pen2.Ui(12.5f, FontStyle.Bold), Theme.TextSoft, body.X + 4, y + 2);
-            Pen2.Text(g, sub, Pen2.Ui(10.5f), Theme.TextDim, body.X + 4, y + 21);
+            // 副标题限制在开关左侧，避免长说明叠到右侧开关上（渲染/音频设置区曾出现过的重叠）。
+            Pen2.Text(g, Pen2.Ellipsis(g, sub ?? "", Pen2.Ui(10.5f), Math.Max(40f, body.Width - 66f)),
+                Pen2.Ui(10.5f), Theme.TextDim, body.X + 4, y + 21);
 
             var sw = new Rectangle(body.Right - 50, (int)y + 9, 42, 22);
             Pen2.FillRound(g, sw, 11, on ? Theme.AccentNow : Theme.Alpha(Color.White, 26));
             g.FillEllipse(Pen2.B(Color.White), sw.X + (on ? 21 : 2), sw.Y + 2, 18, 18);
             SettingsHit(row, toggle, title);
             return y + 44;
+        }
+
+        /// <summary>自定义全局快捷键录制行：点击右侧键帽后按键，带清除按钮。</summary>
+        private float SettingHotkey(Graphics g, Rectangle body, float y, string title, string spec, int slot)
+        {
+            var row = new Rectangle(body.X, (int)y, body.Width, 46);
+            if (Hover(row)) Pen2.FillRound(g, row, 10, Theme.Alpha(Color.White, 6));
+            bool capturing = _hotkeyCapture == slot;
+            Pen2.Text(g, title, Pen2.Ui(12.5f, FontStyle.Bold), Theme.TextSoft, body.X + 4, y + 2);
+            Pen2.Text(g, capturing ? "请按下组合键，Esc 取消" : "点击右侧键帽录制 · 全局生效",
+                Pen2.Ui(10.5f), capturing ? Theme.AccentNow : Theme.TextDim, body.X + 4, y + 21);
+
+            int clearW = string.IsNullOrEmpty(spec) || capturing ? 0 : 40;
+            int keyW = clearW > 0 ? 120 : 166;
+            var keyB = new Rectangle(body.Right - clearW - (clearW > 0 ? 6 : 0) - keyW, (int)y + 9, keyW, 28);
+            if (clearW > 0)
+            {
+                var clearB = new Rectangle(body.Right - clearW, (int)y + 9, clearW, 28);
+                Pen2.FillRound(g, clearB, 14, Theme.Alpha(Color.White, 8));
+                Pen2.TextC(g, "清除", Pen2.Ui(10.5f), Theme.TextDim, clearB);
+                SettingsHit(clearB, delegate { ClearHotkey(slot); }, "清除" + title);
+            }
+
+            bool hov = Hover(keyB);
+            Pen2.FillRound(g, keyB, 14,
+                capturing ? Theme.Alpha(Theme.AccentNow, 36)
+                : (hov ? Theme.Alpha(Color.White, 18) : Theme.Alpha(Color.White, 9)));
+            Pen2.StrokeRound(g, keyB, 14,
+                capturing ? Theme.AccentNow : Theme.Alpha(Color.White, hov ? 42 : 22), 1f);
+            string label = capturing ? "请按快捷键…" : HotkeySpec.Display(spec);
+            Pen2.TextC(g, label, Pen2.Ui(10.5f, capturing || string.IsNullOrEmpty(spec) ? FontStyle.Bold : FontStyle.Regular),
+                capturing ? Theme.AccentNow : (string.IsNullOrEmpty(spec) ? Theme.TextDim : Theme.Text), keyB);
+            SettingsHit(keyB, delegate { StartHotkeyCapture(slot); }, "录制" + title);
+
+            return y + 48;
+        }
+
+        private void ClearHotkey(int slot)
+        {
+            if (slot == 1) St.HotkeyPrev = "";
+            else if (slot == 2) St.HotkeyNext = "";
+            _hotkeyCapture = 0;
+            St.Save();
+            RebindCustomHotkeys();
+            Toast(slot == 1 ? "已清除上一首快捷键" : "已清除下一首快捷键");
+            Invalidate();
         }
 
         /// <summary>设置面板的分节标题（带回分隔线）。</summary>
@@ -1391,6 +1487,10 @@ namespace MVPlayerNative.UI
                 System.Windows.Forms.MessageBoxIcon.Warning);
             if (r != System.Windows.Forms.DialogResult.OK) return;
             St.ResetPreferences();
+            if (St.GlobalMediaKeys) RegisterGlobalHotkeys();
+            else UnregisterGlobalHotkeys();
+            RebindCustomHotkeys();
+            if (_smtc != null) _smtc.SetEnabled(St.GlobalMediaKeys);
             Toast("已恢复默认设置，部分项重启后生效");
             Invalidate();
         }

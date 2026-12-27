@@ -1,4 +1,4 @@
-// 网易云音乐（ne）—— weapi 双层 AES + RSA 裸模幂，全部按 api-spec.md §3 实现。
+﻿// 网易云音乐（ne）—— weapi 双层 AES + RSA 裸模幂，全部按 api-spec.md §3 实现。
 using System;
 using System.Numerics;
 using System.Collections.Generic;
@@ -278,72 +278,134 @@ namespace MVPlayerNative.Platforms
 
         // ------------------------------------------------------------ 播放地址
 
+        private static string[] NeLevels(string wanted)
+        {
+            if (wanted == "standard") return new[] { "standard", "higher", "exhigh" };
+            if (wanted == "higher") return new[] { "exhigh", "higher", "standard" };
+            // auto/lossless 都从最高档往下试：非会员会被服务端自动降级成当前账号可用的最高档，
+            // 会员则能真正拿到无损 / Hi-Res / 臻品母带。
+            return new[] { "jymaster", "hires", "lossless", "exhigh", "higher", "standard" };
+        }
+
+        private static Dictionary<string, object> NeUrlPayload(string songId, string level, string encode)
+        {
+            return new Dictionary<string, object>
+            {
+                { "ids", "[" + songId + "]" },
+                { "level", level },
+                { "encodeType", encode }
+            };
+        }
+
+        private void ApplyNeUrl(Song song, string url, J d, string requestedLevel, string requestedEncode)
+        {
+            song.StreamUrl = url;
+            song.Referer = Referer;
+            song.Cookie = SafeDump();
+
+            bool trial = !d.At("freeTrialInfo").IsNull;
+            double br = d.Dbl("br");
+            string actualLevel = d.Str("level");
+            if (string.IsNullOrEmpty(actualLevel)) actualLevel = requestedLevel;
+            string type = d.Str("type");
+
+            if (trial)
+            {
+                song.Quality = "试听 30 秒";
+            }
+            else
+            {
+                string label = actualLevel;
+                if (br > 0) label += " · " + ((int)(br / 1000)) + "k";
+                if (!string.IsNullOrEmpty(type)) label += " " + type.ToUpperInvariant();
+                song.Quality = label;
+            }
+            Log.Info("[ne] 取流 level=" + requestedLevel + " encode=" + requestedEncode
+                     + " → 实际=" + actualLevel + (br > 0 ? " " + ((int)(br / 1000)) + "k" : "")
+                     + (string.IsNullOrEmpty(type) ? "" : " " + type) + (trial ? "（试听）" : ""));
+        }
+
         public async Task<bool> ResolvePlayUrlAsync(Song song, CancellationToken ct)
         {
             if (song == null || string.IsNullOrEmpty(song.Id)) return false;
             if (!string.IsNullOrEmpty(song.StreamUrl)) return true;
 
-            // 音质偏好：宿主下发 Song.WantedLevel（auto/standard/higher/lossless）。
-            // 按偏好排先后，某个档位拉不到就自动试下一档，所以 lossless 在非会员机上也能用。
-            string[] levels = song.WantedLevel == "standard"
-                ? new[] { "standard", "higher", "exhigh" }
-                : song.WantedLevel == "higher"
-                    ? new[] { "higher", "exhigh", "standard" }
-                    : song.WantedLevel == "lossless"
-                        ? new[] { "lossless", "exhigh", "higher", "standard" }
-                        : new[] { "exhigh", "higher", "standard" };
-            // 取播放地址优先走 eapi：标准 weapi 对会员曲目经常回 null url（表现为"整首都需要 VIP"），
-            // 而 eapi 带 deviceId/requestId 才是 App 真正用的那条路。eapi 全失败再退回 weapi。
+            string[] levels = NeLevels(song.WantedLevel);
+            // encodeType=flac 在非会员账号上会降级成 MP3（exhigh 可拿到 320k MP3，高于 aac 的 256k）；
+            // 会员账号请求 lossless/hires 时则返回真正的 FLAC。每个档位先 flac、无地址再退回 aac。
+            string[] encodes = { "flac", "aac" };
+            string trialUrl = null, trialLevel = null, trialEncode = null;
+            J trialData = null;
+
             foreach (var level in levels)
             {
-                if (ct.IsCancellationRequested) return false;
-                var payload = new Dictionary<string, object>
+                foreach (var encode in encodes)
                 {
-                    { "ids", "[" + song.Id + "]" },
-                    { "level", level },
-                    { "encodeType", "aac" }
-                };
-                string text = null;
-                try
-                {
-                    var je = await EapiJsonAsync("/api/song/enhance/player/url/v1", payload, ct).ConfigureAwait(false);
-                    var de = je.At("data.0");
-                    if (de != null && !de.IsNull)
+                    if (ct.IsCancellationRequested) return false;
+
+                    // 取播放地址优先走 eapi：标准 weapi 对会员曲目经常回 null url（表现为"整首都需要 VIP"），
+                    // 而 eapi 带 deviceId/requestId 才是 App 真正用的那条路。eapi 失败再退回 weapi。
+                    bool eapiGotUrl = false;
+                    try
                     {
-                        string ue = de.Str("url");
-                        Log.Info("[ne] eapi 取地址 " + level + "：url=" + (string.IsNullOrEmpty(ue) ? "(空)" : "有")
-                                 + " fee=" + de.Long("fee") + " code=" + je.Long("code")
-                                 + " 试听=" + (!de.At("freeTrialInfo").IsNull));
-                        if (!string.IsNullOrEmpty(ue))
+                        var je = await EapiJsonAsync("/api/song/enhance/player/url/v1",
+                            NeUrlPayload(song.Id, level, encode), ct).ConfigureAwait(false);
+                        var de = je.At("data.0");
+                        if (de != null && !de.IsNull)
                         {
-                            song.StreamUrl = ue;
-                            song.Referer = Referer;
-                            song.Cookie = SafeDump();
-                            double bre = de.Dbl("br");
-                            song.Quality = bre > 0 ? level + " · " + (int)(bre / 1000) + "k" : level;
-                            if (!de.At("freeTrialInfo").IsNull) song.Quality = "试听 30 秒";
-                            return true;
+                            string ue = de.Str("url");
+                            if (!string.IsNullOrEmpty(ue))
+                            {
+                                eapiGotUrl = true;
+                                if (!de.At("freeTrialInfo").IsNull)
+                                {
+                                    if (trialUrl == null) { trialUrl = ue; trialData = de; trialLevel = level; trialEncode = encode; }
+                                    break;   // 这一档只给试听，不再重复试 aac / weapi
+                                }
+                                ApplyNeUrl(song, ue, de, level, encode);
+                                return true;
+                            }
                         }
                     }
+                    catch (Exception ex)
+                    {
+                        if (ct.IsCancellationRequested) return false;
+                        Log.Warn("网易云 eapi 取地址失败：" + ex.Message);
+                    }
+                    if (eapiGotUrl) continue;
+
+                    string text = null;
+                    try
+                    {
+                        text = await WeapiAsync("/weapi/song/enhance/player/url/v1",
+                            NeUrlPayload(song.Id, level, encode), ct).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (ct.IsCancellationRequested) return false;
+                        Log.Warn("网易云取地址失败：" + ex.Message);
+                    }
+                    if (string.IsNullOrEmpty(text)) continue;
+
+                    var j = J.Parse(text);
+                    var d0 = j.At("data.0");
+                    string url = d0.Str("url");
+                    if (string.IsNullOrEmpty(url)) continue;
+
+                    if (!d0.At("freeTrialInfo").IsNull)
+                    {
+                        if (trialUrl == null) { trialUrl = url; trialData = d0; trialLevel = level; trialEncode = encode; }
+                        continue;
+                    }
+                    ApplyNeUrl(song, url, d0, level, encode);
+                    return true;
                 }
-                catch (Exception ex) { if (ct.IsCancellationRequested) return false; Log.Warn("网易云 eapi 取地址失败：" + ex.Message); }
+            }
 
-                try { text = await WeapiAsync("/weapi/song/enhance/player/url/v1", payload, ct).ConfigureAwait(false); }
-                catch (Exception ex) { if (ct.IsCancellationRequested) return false; Log.Warn("网易云取地址失败：" + ex.Message); }
-                if (string.IsNullOrEmpty(text)) continue;
-
-                var j = J.Parse(text);
-                var d0 = j.At("data.0");
-                string url = d0.Str("url");
-                if (string.IsNullOrEmpty(url)) continue;
-
-                song.StreamUrl = url;
-                song.Referer = Referer;
-                song.Cookie = SafeDump();
-                song.Quality = level;
-                double br = d0.Dbl("br");
-                if (br > 0) song.Quality = level + " · " + (int)(br / 1000) + "k";
-                if (!d0.At("freeTrialInfo").IsNull) song.Quality = "试听 30 秒";
+            // 全档位都只有试听片段时，保留最佳的那条试听地址（不把它当成完整歌曲）。
+            if (!string.IsNullOrEmpty(trialUrl) && trialData != null)
+            {
+                ApplyNeUrl(song, trialUrl, trialData, trialLevel, trialEncode);
                 return true;
             }
             return false;

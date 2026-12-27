@@ -2795,7 +2795,8 @@ namespace MVPlayerNative.UI
             DrawSkipGlyph(g,
                 new RectangleF(prevB.X + (prevHov ? -1.5f : 0f), prevB.Y, prevB.Width, prevB.Height),
                 prevHov ? Theme.Text : Theme.TextSoft, false);
-            AddHit(prevB, Prev, "上一首（点击 / 悬停滚轮 / Ctrl+←）");
+            AddHit(prevB, Prev, "上一首（点击 / 悬停滚轮" +
+                (St != null && !string.IsNullOrEmpty(St.HotkeyPrev) ? " / " + HotkeySpec.Display(St.HotkeyPrev) : " / Ctrl+←") + "）");
 
             bool playing = Engine.State == PlayState.Playing;
             Pen2.DrawGlow(g, accent, playB.X + 29, playB.Y + 29, 42, playing ? 0.46f : 0.22f);
@@ -2813,7 +2814,8 @@ namespace MVPlayerNative.UI
             DrawSkipGlyph(g,
                 new RectangleF(nextB.X + (nextHov ? 1.5f : 0f), nextB.Y, nextB.Width, nextB.Height),
                 nextHov ? Theme.Text : Theme.TextSoft, true);
-            AddHit(nextB, Next, "下一首（点击 / 悬停滚轮 / Ctrl+→）");
+            AddHit(nextB, Next, "下一首（点击 / 悬停滚轮" +
+                (St != null && !string.IsNullOrEmpty(St.HotkeyNext) ? " / " + HotkeySpec.Display(St.HotkeyNext) : " / Ctrl+→") + "）");
 
             // ---- 右侧：模式 / 喜欢 / 无限 / 音量 ----
             if (Hover(volIcon)) Pen2.FillRound(g, volIcon, 12, Theme.Alpha(Color.White, 12));

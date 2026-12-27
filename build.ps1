@@ -46,7 +46,19 @@ $refs = @(
     (Join-Path $fw 'WPF\WindowsBase.dll')
 )
 
+$mediaWinmd  = Join-Path $env:WINDIR 'System32\WinMetadata\Windows.Media.winmd'
+$foundWinmd  = Join-Path $env:WINDIR 'System32\WinMetadata\Windows.Foundation.winmd'
+$winRtInterop = Join-Path $fw 'System.Runtime.InteropServices.WindowsRuntime.dll'
+$hasWinRt = (Test-Path $mediaWinmd) -and (Test-Path $foundWinmd) -and (Test-Path $winRtInterop)
+if ($hasWinRt) {
+    $refs += (Join-Path $fw 'System.Runtime.dll')
+    $refs += $winRtInterop
+    $refs += $mediaWinmd
+    $refs += $foundWinmd
+}
+
 $cscArgs = @('/nologo', '/target:winexe', '/optimize+', '/warn:4', "/out:$exe")
+if ($hasWinRt) { $cscArgs += '/define:HAS_WINRT' }
 foreach ($r in $refs) { $cscArgs += "/r:$r" }
 if (Test-Path $icon) { $cscArgs += "/win32icon:$icon" }
 $manifest = Join-Path $root 'assets\app.manifest'

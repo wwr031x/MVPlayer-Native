@@ -1,4 +1,4 @@
-// QQ 音乐（qq）—— 搜索免签；播放 musicu.fcg（ct:19）；歌单 ct:24 + 三件套。见 api-spec.md §4。
+﻿// QQ 音乐（qq）—— 搜索免签；播放 musicu.fcg（ct:19）；歌单 ct:24 + 三件套。见 api-spec.md §4。
 using System;
 using System.Collections.Generic;
 using System.Net;
@@ -16,8 +16,50 @@ namespace MVPlayerNative.Platforms
         private const string MusicU = "https://u.y.qq.com/cgi-bin/musicu.fcg";
         private const string PicPrefix = "https://y.gtimg.cn/music/photo_new/T002R300x300M000";
 
-        private static readonly string[] Formats = { "M800", "F000", "RS01", "C400", "M500" };
-        private static readonly string[] Exts = { ".mp3", ".flac", ".flac", ".m4a", ".mp3" };
+        // 音质从高到低：臻品母带 / 全景声 / 无损 FLAC / 无损 / 320k / 192k / 96k / 128k。
+        // 同一次 CgiGetVkey 批量请求全部带上：服务端按账号权限返回 purl，没权限的档位只回 104003/104009，不增加往返。
+        private static readonly string[][] QQBestChain =
+        {
+            new[] { "AI00", ".flac", "臻品母带 FLAC" },
+            new[] { "Q000", ".flac", "全景声 FLAC" },
+            new[] { "F000", ".flac", "无损 FLAC" },
+            new[] { "RS01", ".flac", "无损 FLAC" },
+            new[] { "M800", ".mp3",  "320k MP3" },
+            new[] { "C600", ".m4a",  "192k AAC" },
+            new[] { "C400", ".m4a",  "96k AAC" },
+            new[] { "M500", ".mp3",  "128k MP3" }
+        };
+
+        private static readonly string[][] QQHigherChain =
+        {
+            new[] { "M800", ".mp3",  "320k MP3" },
+            new[] { "C600", ".m4a",  "192k AAC" },
+            new[] { "C400", ".m4a",  "96k AAC" },
+            new[] { "M500", ".mp3",  "128k MP3" },
+            new[] { "F000", ".flac", "无损 FLAC" },
+            new[] { "AI00", ".flac", "臻品母带 FLAC" },
+            new[] { "Q000", ".flac", "全景声 FLAC" },
+            new[] { "RS01", ".flac", "无损 FLAC" }
+        };
+
+        private static readonly string[][] QQStandardChain =
+        {
+            new[] { "C400", ".m4a",  "96k AAC" },
+            new[] { "M500", ".mp3",  "128k MP3" },
+            new[] { "C600", ".m4a",  "192k AAC" },
+            new[] { "M800", ".mp3",  "320k MP3" },
+            new[] { "F000", ".flac", "无损 FLAC" },
+            new[] { "AI00", ".flac", "臻品母带 FLAC" },
+            new[] { "Q000", ".flac", "全景声 FLAC" },
+            new[] { "RS01", ".flac", "无损 FLAC" }
+        };
+
+        private static string[][] QQFormatsFor(string wanted)
+        {
+            if (wanted == "standard") return QQStandardChain;
+            if (wanted == "higher") return QQHigherChain;
+            return QQBestChain;
+        }
 
         private readonly NetSession _net;
         /// <summary>连续非 200（当前实测是 403 风控）次数，达阈值直接停轮询。</summary>
@@ -191,28 +233,17 @@ namespace MVPlayerNative.Platforms
             string songmid = song.Id;   // 注意：请求里的 songmid 必须用歌曲的 songmid，filename 才用 mediaMid
             string guid = new Random().Next(1000000000, 2000000000).ToString();
 
-            // 音质偏好：lossless 先试 flac，standard 先试 128k，其余保持 320k mp3 优先。
+            // 音质偏好：auto/lossless 优先无损与母带，higher 先 320k，standard 先 96k AAC；
             // 某档没权限时服务端 purl 为空，循环会继续试下一档，非会员机也能正常出声。
-            string[] fmts, exts;
-            if (song.WantedLevel == "lossless")
-            {
-                fmts = new[] { "F000", "M800", "RS01", "C400", "M500" };
-                exts = new[] { ".flac", ".mp3", ".flac", ".m4a", ".mp3" };
-            }
-            else if (song.WantedLevel == "standard")
-            {
-                fmts = new[] { "C400", "M500", "M800", "F000", "RS01" };
-                exts = new[] { ".m4a", ".mp3", ".mp3", ".flac", ".flac" };
-            }
-            else { fmts = Formats; exts = Exts; }
+            string[][] formats = QQFormatsFor(song.WantedLevel);
 
             var filenames = new StringBuilder();
             var mids = new StringBuilder();
             var types = new StringBuilder();
-            for (int i = 0; i < fmts.Length; i++)
+            for (int i = 0; i < formats.Length; i++)
             {
                 if (i > 0) { filenames.Append(','); mids.Append(','); types.Append(','); }
-                filenames.Append('"').Append(fmts[i]).Append(mid).Append(exts[i]).Append('"');
+                filenames.Append('"').Append(formats[i][0]).Append(mid).Append(formats[i][1]).Append('"');
                 mids.Append('"').Append(songmid).Append('"');
                 types.Append('0');
             }
@@ -248,11 +279,29 @@ namespace MVPlayerNative.Platforms
                 string purl = it.Str("purl");
                 if (!string.IsNullOrEmpty(purl))
                 {
-                    song.StreamUrl = sip + purl;
+                    // 优先按响应里的 filename 前缀匹配，避免服务端顺序变化时标错音质。
+                    string fn = it.Str("filename");
+                    string[] fmt = null;
+                    if (!string.IsNullOrEmpty(fn))
+                    {
+                        for (int fi = 0; fi < formats.Length; fi++)
+                        {
+                            if (fn.StartsWith(formats[fi][0], StringComparison.OrdinalIgnoreCase))
+                            {
+                                fmt = formats[fi];
+                                break;
+                            }
+                        }
+                    }
+                    if (fmt == null) fmt = formats[Math.Min(idx, formats.Length - 1)];
+
+                    bool absolute = purl.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                                 || purl.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+                    song.StreamUrl = absolute ? purl : sip + purl;
                     song.Referer = QQRef;
                     song.Cookie = RawCookie;
-                    int k = idx < exts.Length ? idx : exts.Length - 1;
-                    song.Quality = fmts[k] + exts[k];
+                    song.Quality = fmt[2];
+                    Log.Info("[qq] 取流命中 " + fmt[0] + fmt[1] + " → " + song.Quality);
                     return true;
                 }
                 if (it.Long("result") != 104003) allNoRight = false;

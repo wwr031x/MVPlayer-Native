@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -23,6 +24,36 @@ namespace MVPlayerNative.UI
         private ChangelogEntry[] _remoteEntries;
         private int _remoteState; // 0=正在同步 1=已同步 2=同步失败
         private readonly List<ChangelogEntry> _displayEntries = new List<ChangelogEntry>();
+
+        // 文本折行结果缓存到布局对象里，OnPaint 不再做 MeasureString；解决打开/滚动时每帧
+        // 对整页中文重新逐字 MeasureString 导致界面卡死的问题。
+        private sealed class AnnouncementLayout
+        {
+            public AppAnnouncement Ann;
+            public List<string> BodyLines;
+            public float Height;
+            public float TagW;
+            public string Title;
+        }
+
+        private sealed class WrappedLine
+        {
+            public ChangelogLine Line;
+            public List<string> Lines;
+        }
+
+        private sealed class EntryLayout
+        {
+            public ChangelogEntry Entry;
+            public string PillText;
+            public float PillW;
+            public string Title;
+            public float Height;
+            public List<WrappedLine> Wrapped;
+        }
+
+        private List<AnnouncementLayout> _annLayouts = new List<AnnouncementLayout>();
+        private List<EntryLayout> _entryLayouts = new List<EntryLayout>();
 
         private float _scroll;
         private float _maxScroll;
@@ -54,12 +85,18 @@ namespace MVPlayerNative.UI
         private float _uiScale = 1f;
         private int _vw = 1024, _vh = 640;
 
+        // 远端 Release 列表短缓存：同一会话重复打开公告栏不再重新拉取/重新排版。
+        private static List<ReleaseInfo> _releaseCache;
+        private static DateTime _releaseCacheAt = DateTime.MinValue;
+        private const double ReleaseCacheSeconds = 180;
+
         private Point ToLogical(Point p)
         {
             return new Point((int)Math.Round(p.X / _uiScale), (int)Math.Round(p.Y / _uiScale));
         }
 
-        // 入场过渡：整窗淡入 + 卡片上滑 14px，避免弹窗“啪”一下硬切出来
+        // 入场过渡：只让卡片做 14px 上滑，不再对整个全屏半透明窗体做 Opacity 动画
+        //（全屏 layered window 每帧改透明度会强制整窗合成，打开时特别卡）。
         private float _anim;
         private Timer _animTimer;
         private const float RestOpacity = 0.94f;
@@ -80,7 +117,7 @@ namespace MVPlayerNative.UI
             KeyPreview = true;
             // 和 OnboardingGuide 保持一致：整窗半透明压暗主界面，卡片与文字不透明绘制
             BackColor = Color.FromArgb(8, 10, 15);
-            Opacity = 0.25;
+            Opacity = RestOpacity;
             DoubleBuffered = true;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
                      | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
@@ -89,11 +126,9 @@ namespace MVPlayerNative.UI
             _animTimer.Interval = 15;
             _animTimer.Tick += delegate
             {
-                _anim = Math.Min(1f, _anim + 0.085f);
-                float te = Ease.OutCubic(_anim);
-                try { Opacity = RestOpacity * (0.25f + 0.75f * te); } catch { }
-                Invalidate();
-                if (_anim >= 1f) { _animTimer.Stop(); try { Opacity = RestOpacity; } catch { } }
+                _anim = Math.Min(1f, _anim + 0.16f);
+                InvalidateCard();
+                if (_anim >= 1f) { _animTimer.Stop(); }
             };
             Shown += delegate
             {
@@ -109,8 +144,14 @@ namespace MVPlayerNative.UI
         public static UpdateLogAction OpenDialog(MainForm owner, string pendingVersion, string statusLine,
             string preloadedVersion, string preloadedNotes)
         {
+            bool suspended = false;
             try
             {
+                if (owner != null && !owner.IsDisposed)
+                {
+                    owner.SuspendRenderForModal();
+                    suspended = true;
+                }
                 using (var dlg = new UpdateLogForm(pendingVersion, statusLine, preloadedVersion, preloadedNotes))
                 {
                     dlg.ShowDialog(owner);
@@ -121,6 +162,13 @@ namespace MVPlayerNative.UI
             {
                 Log.Error("更新日志窗口打开失败", ex);
                 return UpdateLogAction.None;
+            }
+            finally
+            {
+                if (suspended && owner != null && !owner.IsDisposed)
+                {
+                    try { owner.ResumeRenderForModal(); } catch { }
+                }
             }
         }
 
@@ -176,6 +224,7 @@ namespace MVPlayerNative.UI
 
             LayoutRectangles();
             RebuildEntries();
+            RebuildLayout();
         }
 
         private void LayoutRectangles()
@@ -194,8 +243,12 @@ namespace MVPlayerNative.UI
 
         private float MeasureText(string s, Font f)
         {
-            using (Graphics g = CreateGraphics())
-                return g.MeasureString(s ?? "", f).Width;
+            try
+            {
+                using (Graphics g = CreateGraphics())
+                    return Pen2.Measure(g, s ?? "", f).Width;
+            }
+            catch { return (s ?? "").Length * 12f; }
         }
 
         protected override async void OnShown(EventArgs e)
@@ -203,10 +256,20 @@ namespace MVPlayerNative.UI
             base.OnShown(e);
             try
             {
-                List<ReleaseInfo> list = await Task.Run(delegate
+                List<ReleaseInfo> list = null;
+                if (_releaseCache != null && (DateTime.UtcNow - _releaseCacheAt).TotalSeconds < ReleaseCacheSeconds)
                 {
-                    return UpdateService.GetReleasesAsync(8, 15);
-                });
+                    list = _releaseCache;
+                }
+                else
+                {
+                    list = await Task.Run(delegate
+                    {
+                        return UpdateService.GetReleasesAsync(8, 15);
+                    });
+                    _releaseCache = list;
+                    _releaseCacheAt = DateTime.UtcNow;
+                }
                 if (IsDisposed) return;
                 _remoteEntries = BuildRemoteEntries(list);
                 _remoteState = 1;
@@ -220,9 +283,11 @@ namespace MVPlayerNative.UI
             }
             if (!IsDisposed)
             {
+                float ratio = _maxScroll > 1f ? _scroll / _maxScroll : 0f;
                 RebuildEntries();
-                _scroll = 0f;
-                Invalidate();
+                RebuildLayout();
+                if (_maxScroll > 1f) _scroll = Math.Max(0f, Math.Min(_maxScroll, ratio * _maxScroll));
+                InvalidateScrollArea();
             }
         }
 
@@ -427,6 +492,90 @@ namespace MVPlayerNative.UI
             return s;
         }
 
+        // ---------------- 预排版 ----------------
+
+        private void RebuildLayout()
+        {
+            if (_fTitle == null || _scrollRect.Width <= 0f) return;
+            Graphics mg = null;
+            try { mg = CreateGraphics(); }
+            catch { mg = null; }
+            if (mg == null) return;
+            try
+            {
+                mg.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                BuildLayoutWith(mg);
+            }
+            finally { try { mg.Dispose(); } catch { } }
+        }
+
+        private void BuildLayoutWith(Graphics mg)
+        {
+            float x = _scrollRect.Left;
+            float w = _scrollRect.Width - 2f;
+
+            var anns = new List<AnnouncementLayout>();
+            for (int i = 0; i < ChangelogData.Announcements.Length; i++)
+            {
+                AppAnnouncement ann = ChangelogData.Announcements[i];
+                var al = new AnnouncementLayout();
+                al.Ann = ann;
+                al.BodyLines = WrapText(mg, ann.Body ?? "", _fBody, w - 32f);
+                al.Height = 78f + al.BodyLines.Count * 20f;
+                al.TagW = Math.Max(44f, Pen2.Measure(mg, ann.Tag ?? "公告", _fTag).Width + 18f);
+                al.Title = Pen2.Ellipsis(mg, ann.Title ?? "", _fCardTitle, w - 32f);
+                anns.Add(al);
+            }
+            _annLayouts = anns;
+
+            float h = 26f; // "官方公告" 标题
+            for (int i = 0; i < anns.Count; i++) h += anns[i].Height + 12f;
+            h += 2f + 16f + 28f; // 分隔线 + "版本更新日志" 标题
+
+            var entries = new List<EntryLayout>();
+            for (int i = 0; i < _displayEntries.Count; i++)
+            {
+                ChangelogEntry entry = _displayEntries[i];
+                var el = new EntryLayout();
+                el.Entry = entry;
+                bool current = entry.Version == AppInfo.Version;
+                el.PillText = "v" + entry.Version + (current ? " · 当前" : "");
+                el.PillW = Math.Max(54f, Pen2.Measure(mg, el.PillText, _fVer).Width + 22f);
+                float dateW = 78f;
+                float titleMaxW = Math.Max(80f, w - el.PillW - 12f - dateW - 8f);
+                el.Title = Pen2.Ellipsis(mg, entry.Title ?? "", _fEntryTitle, titleMaxW);
+
+                var wrapped = new List<WrappedLine>();
+                float eh = 32f;
+                if (entry.Lines != null)
+                {
+                    for (int k = 0; k < entry.Lines.Count; k++)
+                    {
+                        ChangelogLine ln = entry.Lines[k];
+                        if (ln == null) continue;
+                        var wl = new WrappedLine();
+                        wl.Line = ln;
+                        wl.Lines = WrapText(mg, ln.Text ?? "",
+                            ln.Bullet ? _fBody : _fHeading,
+                            ln.Bullet ? w - 18f : w - 4f);
+                        wrapped.Add(wl);
+                        if (!ln.Bullet) eh += 4f + wl.Lines.Count * 22f + 2f;
+                        else eh += wl.Lines.Count * 20f + 2f;
+                    }
+                }
+                eh += 10f + 16f;
+                el.Wrapped = wrapped;
+                el.Height = eh;
+                entries.Add(el);
+                h += eh;
+            }
+            _entryLayouts = entries;
+            _contentH = h;
+            _maxScroll = Math.Max(0f, _contentH - _scrollRect.Height);
+            if (_scroll > _maxScroll) _scroll = _maxScroll;
+            if (_scroll < 0f) _scroll = 0f;
+        }
+
         // ---------------- 绘制 ----------------
 
         protected override void OnPaint(PaintEventArgs e)
@@ -483,13 +632,11 @@ namespace MVPlayerNative.UI
                 new RectangleF(x, y + 1f, w, 18f));
             y += 26f;
 
-            for (int i = 0; i < ChangelogData.Announcements.Length; i++)
+            for (int i = 0; i < _annLayouts.Count; i++)
             {
-                AppAnnouncement ann = ChangelogData.Announcements[i];
-                List<string> bodyLines = WrapText(g, ann.Body ?? "", _fBody, w - 32f);
-                float bh = 78f + bodyLines.Count * 20f;
-                PaintAnnouncementCard(g, new RectangleF(x, y, w, bh), ann, bodyLines, i == 0);
-                y += bh + 12f;
+                AnnouncementLayout al = _annLayouts[i];
+                PaintAnnouncementCard(g, new RectangleF(x, y, w, al.Height), al, i == 0);
+                y += al.Height + 12f;
             }
 
             y += 2f;
@@ -517,20 +664,10 @@ namespace MVPlayerNative.UI
             Pen2.TextR(g, syncText, _fSmall, syncColor, new RectangleF(x, y + 1f, w, 18f));
             y += 28f;
 
-            for (int i = 0; i < _displayEntries.Count; i++)
-                PaintChangelogEntry(g, _displayEntries[i], x, ref y, w);
+            for (int i = 0; i < _entryLayouts.Count; i++)
+                PaintChangelogEntry(g, _entryLayouts[i], x, ref y, w);
 
-            float contentBottom = y;
             g.Restore(clipState);
-
-            _contentH = contentBottom - top;
-            _maxScroll = Math.Max(0f, _contentH - _scrollRect.Height);
-            if (_scroll > _maxScroll)
-            {
-                _scroll = _maxScroll;
-                if (IsHandleCreated) BeginInvoke(new Action(Invalidate));
-            }
-            if (_scroll < 0f) _scroll = 0f;
 
             // 滚动条
             if (_maxScroll > 1f)
@@ -562,9 +699,9 @@ namespace MVPlayerNative.UI
             Pen2.TextC(g, SecondaryText(), _fButton, _hover == 1 ? Theme.Text : Theme.TextSoft, _btnSecondary);
         }
 
-        private void PaintAnnouncementCard(Graphics g, RectangleF r, AppAnnouncement ann,
-            List<string> bodyLines, bool latest)
+        private void PaintAnnouncementCard(Graphics g, RectangleF r, AnnouncementLayout al, bool latest)
         {
+            AppAnnouncement ann = al.Ann;
             Pen2.FillRound(g, r, 14f, Theme.Alpha(Color.White, latest ? 10 : 6));
             Pen2.StrokeRound(g, r, 14f,
                 latest ? Theme.Alpha(Theme.AccentNow, 70) : Theme.Alpha(Color.White, 20), 1f);
@@ -573,73 +710,96 @@ namespace MVPlayerNative.UI
             float py = r.Y + 14f;
 
             string tag = ann.Tag ?? "公告";
-            float tagW = Math.Max(44f, g.MeasureString(tag, _fTag).Width + 18f);
-            var tagR = new RectangleF(px, py, tagW, 20f);
+            var tagR = new RectangleF(px, py, al.TagW, 20f);
             Pen2.FillRound(g, tagR, 10f, Theme.Alpha(Theme.AccentNow, 36));
             Pen2.TextC(g, tag, _fTag, Theme.AccentNow, tagR);
             if (!string.IsNullOrEmpty(ann.Date))
                 Pen2.TextR(g, ann.Date, _fDate, Theme.TextDim, new RectangleF(r.Right - 100f, py + 3f, 84f, 16f));
             py += 26f;
 
-            Pen2.Text(g, Pen2.Ellipsis(g, ann.Title ?? "", _fCardTitle, r.Width - 32f),
-                _fCardTitle, Theme.Text, px, py);
+            Pen2.Text(g, al.Title, _fCardTitle, Theme.Text, px, py);
             py += 24f;
 
-            for (int i = 0; i < bodyLines.Count; i++)
-                Pen2.Text(g, bodyLines[i], _fBody, Theme.TextSoft, px, py + i * 20f);
+            for (int i = 0; i < al.BodyLines.Count; i++)
+                Pen2.Text(g, al.BodyLines[i], _fBody, Theme.TextSoft, px, py + i * 20f);
         }
 
-        private void PaintChangelogEntry(Graphics g, ChangelogEntry entry, float x, ref float y, float w)
+        private void PaintChangelogEntry(Graphics g, EntryLayout el, float x, ref float y, float w)
         {
+            ChangelogEntry entry = el.Entry;
             bool current = entry.Version == AppInfo.Version;
-            string vtext = "v" + entry.Version + (current ? " · 当前" : "");
-            float pillW = Math.Max(54f, g.MeasureString(vtext, _fVer).Width + 22f);
-            var pill = new RectangleF(x, y + 1f, pillW, 22f);
+            var pill = new RectangleF(x, y + 1f, el.PillW, 22f);
             Pen2.FillRound(g, pill, 11f, current ? Theme.Alpha(Theme.AccentNow, 42) : Theme.Alpha(Color.White, 10));
-            Pen2.TextC(g, vtext, _fVer, current ? Theme.AccentNow : Theme.TextSoft, pill);
+            Pen2.TextC(g, el.PillText, _fVer, current ? Theme.AccentNow : Theme.TextSoft, pill);
 
             float dateW = 78f;
-            float titleX = x + pillW + 12f;
-            float titleMaxW = Math.Max(80f, w - pillW - 12f - dateW - 8f);
-            Pen2.Text(g, Pen2.Ellipsis(g, entry.Title ?? "", _fEntryTitle, titleMaxW),
-                _fEntryTitle, Theme.Text, titleX, y + 2f);
+            float titleX = x + el.PillW + 12f;
+            Pen2.Text(g, el.Title, _fEntryTitle, Theme.Text, titleX, y + 2f);
             if (!string.IsNullOrEmpty(entry.Date))
                 Pen2.TextR(g, entry.Date, _fDate, Theme.TextDim, new RectangleF(x + w - dateW, y + 4f, dateW, 18f));
             y += 32f;
 
-            if (entry.Lines != null)
+            for (int i = 0; i < el.Wrapped.Count; i++)
             {
-                for (int i = 0; i < entry.Lines.Count; i++)
+                WrappedLine wl = el.Wrapped[i];
+                ChangelogLine ln = wl.Line;
+                if (!ln.Bullet)
                 {
-                    ChangelogLine ln = entry.Lines[i];
-                    if (ln == null) continue;
-                    if (!ln.Bullet)
+                    y += 4f;
+                    for (int k = 0; k < wl.Lines.Count; k++)
                     {
-                        y += 4f;
-                        List<string> hl = WrapText(g, ln.Text ?? "", _fHeading, w - 4f);
-                        for (int k = 0; k < hl.Count; k++)
-                        {
-                            Pen2.Text(g, hl[k], _fHeading, Theme.TextSoft, x, y);
-                            y += 22f;
-                        }
-                        y += 2f;
+                        Pen2.Text(g, wl.Lines[k], _fHeading, Theme.TextSoft, x, y);
+                        y += 22f;
                     }
-                    else
+                    y += 2f;
+                }
+                else
+                {
+                    g.FillEllipse(Pen2.B(Theme.Alpha(Theme.AccentNow, 190)), x + 4f, y + 8f, 4f, 4f);
+                    for (int k = 0; k < wl.Lines.Count; k++)
                     {
-                        g.FillEllipse(Pen2.B(Theme.Alpha(Theme.AccentNow, 190)), x + 4f, y + 8f, 4f, 4f);
-                        List<string> bl = WrapText(g, ln.Text ?? "", _fBody, w - 18f);
-                        for (int k = 0; k < bl.Count; k++)
-                        {
-                            Pen2.Text(g, bl[k], _fBody, Theme.TextSoft, x + 16f, y);
-                            y += 20f;
-                        }
-                        y += 2f;
+                        Pen2.Text(g, wl.Lines[k], _fBody, Theme.TextSoft, x + 16f, y);
+                        y += 20f;
                     }
+                    y += 2f;
                 }
             }
             y += 10f;
             Pen2.Line(g, x, y, x + w, y, Theme.LineSoft);
             y += 16f;
+        }
+
+        // ---------------- 局部刷新 ----------------
+
+        private void InvalidateLogical(RectangleF r)
+        {
+            if (r.Width <= 0 || r.Height <= 0) return;
+            float s = _uiScale > 0f ? _uiScale : 1f;
+            int x = (int)Math.Floor(r.X * s) - 2;
+            int y = (int)Math.Floor(r.Y * s) - 2;
+            int w = (int)Math.Ceiling(r.Width * s) + 4;
+            int h = (int)Math.Ceiling(r.Height * s) + 4;
+            Invalidate(new Rectangle(x, y, w, h));
+        }
+
+        private void InvalidateCard()
+        {
+            InvalidateLogical(RectangleF.Inflate(_card, 24f, 24f));
+        }
+
+        private void InvalidateScrollArea()
+        {
+            InvalidateLogical(new RectangleF(_scrollRect.X - 2f, _scrollRect.Y - 2f,
+                _scrollRect.Width + 22f, _scrollRect.Height + 4f));
+        }
+
+        private void InvalidateButtons()
+        {
+            float x = Math.Min(_btnSecondary.X, _btnClose.X) - 4f;
+            float y = Math.Min(_btnSecondary.Y, _btnClose.Y) - 4f;
+            float r = Math.Max(_btnPrimary.Right, _btnClose.Right) + 4f;
+            float b = Math.Max(_btnSecondary.Bottom, _btnClose.Bottom) + 4f;
+            InvalidateLogical(new RectangleF(x, y, r - x, b - y));
         }
 
         // ---------------- 交互 ----------------
@@ -665,7 +825,7 @@ namespace MVPlayerNative.UI
             if (hov != _hover)
             {
                 _hover = hov;
-                Invalidate();
+                InvalidateButtons();
             }
         }
 
@@ -675,7 +835,7 @@ namespace MVPlayerNative.UI
             if (_hover != -1)
             {
                 _hover = -1;
-                Invalidate();
+                InvalidateButtons();
             }
         }
 
@@ -715,7 +875,7 @@ namespace MVPlayerNative.UI
             _scroll -= e.Delta * 0.55f;
             if (_scroll < 0f) _scroll = 0f;
             if (_scroll > _maxScroll) _scroll = _maxScroll;
-            Invalidate();
+            InvalidateScrollArea();
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
@@ -740,18 +900,18 @@ namespace MVPlayerNative.UI
             else if (e.KeyCode == Keys.Up) step = -56f;
             else if (e.KeyCode == Keys.PageDown) step = _scrollRect.Height * 0.85f;
             else if (e.KeyCode == Keys.PageUp) step = -_scrollRect.Height * 0.85f;
-            else if (e.KeyCode == Keys.Home) { _scroll = 0f; Invalidate(); e.Handled = true; return; }
-            else if (e.KeyCode == Keys.End) { _scroll = _maxScroll; Invalidate(); e.Handled = true; return; }
+            else if (e.KeyCode == Keys.Home) { _scroll = 0f; InvalidateScrollArea(); e.Handled = true; return; }
+            else if (e.KeyCode == Keys.End) { _scroll = _maxScroll; InvalidateScrollArea(); e.Handled = true; return; }
             else return;
 
             _scroll += step;
             if (_scroll < 0f) _scroll = 0f;
             if (_scroll > _maxScroll) _scroll = _maxScroll;
-            Invalidate();
+            InvalidateScrollArea();
             e.Handled = true;
         }
 
-        // ---------------- 文本换行（中文按字、英文按词） ----------------
+        // ---------------- 文本换行（中文按字、英文按词，二分测宽避免逐字 MeasureString） ----------------
 
         private static List<string> WrapText(Graphics g, string text, Font font, float maxW)
         {
@@ -765,45 +925,80 @@ namespace MVPlayerNative.UI
             return lines;
         }
 
+        private static string JoinUnits(List<string> units, int start, int endInclusive)
+        {
+            var sb = new StringBuilder();
+            for (int i = start; i <= endInclusive; i++) sb.Append(units[i]);
+            return sb.ToString();
+        }
+
         private static void WrapParagraph(Graphics g, string text, Font font, float maxW, List<string> lines)
         {
-            string cur = "";
-            int i = 0;
-            while (i < text.Length)
+            if (string.IsNullOrEmpty(text)) return;
+
+            // 快速路径：按字符宽度粗估，明显放得下就不调用 MeasureString。
+            float est = 0f;
+            float hh = font.Height;
+            for (int i = 0; i < text.Length; i++)
+                est += text[i] > 0x2E80 ? hh : hh * 0.56f;
+            if (est < maxW * 0.9f)
             {
-                char c = text[i];
+                string compact = Regex.Replace(text, @"\s+", " ").Trim();
+                if (compact.Length > 0) lines.Add(compact);
+                return;
+            }
+
+            var units = new List<string>();
+            int idx = 0;
+            while (idx < text.Length)
+            {
+                char c = text[idx];
                 if (char.IsWhiteSpace(c))
                 {
-                    if (cur.Length > 0 && !cur.EndsWith(" ", StringComparison.Ordinal)) cur += " ";
-                    i++;
+                    if (units.Count > 0 && units[units.Count - 1] != " ") units.Add(" ");
+                    idx++;
                     continue;
                 }
-
                 string unit;
                 if (c >= 0x2E80)
                 {
                     unit = c.ToString();
-                    i++;
+                    idx++;
                 }
                 else
                 {
-                    int s = i;
-                    while (i < text.Length && !char.IsWhiteSpace(text[i]) && text[i] < 0x2E80) i++;
-                    unit = text.Substring(s, i - s);
+                    int s = idx;
+                    while (idx < text.Length && !char.IsWhiteSpace(text[idx]) && text[idx] < 0x2E80) idx++;
+                    unit = text.Substring(s, idx - s);
                 }
-
-                string candidate = cur + unit;
-                if (cur.Length > 0 && g.MeasureString(candidate, font).Width > maxW)
-                {
-                    lines.Add(cur.TrimEnd());
-                    cur = unit;
-                }
-                else
-                {
-                    cur = candidate;
-                }
+                units.Add(unit);
             }
-            if (cur.Trim().Length > 0) lines.Add(cur.TrimEnd());
+
+            int start = 0;
+            while (start < units.Count)
+            {
+                while (start < units.Count && units[start] == " ") start++;
+                if (start >= units.Count) break;
+
+                int lo = start, hi = units.Count - 1, best = start;
+                while (lo <= hi)
+                {
+                    int mid = (lo + hi) >> 1;
+                    string cand = JoinUnits(units, start, mid).TrimEnd();
+                    if (Pen2.Measure(g, cand, font).Width <= maxW)
+                    {
+                        best = mid;
+                        lo = mid + 1;
+                    }
+                    else
+                    {
+                        hi = mid - 1;
+                    }
+                }
+                string line = JoinUnits(units, start, best).TrimEnd();
+                if (line.Length > 0) lines.Add(line);
+                start = best + 1;
+            }
         }
 
         private static GraphicsPath Rounded(RectangleF r, float rad)

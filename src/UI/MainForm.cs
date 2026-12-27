@@ -29,6 +29,7 @@ namespace MVPlayerNative.UI
         public StreamResolver Resolver;        // 多来源解析（含单源 6.5s 超时、最多 3 源）
         public NextTrackPrefetcher Prefetch;   // 下一首预取（常驻，缓存容量 120）
         public LyricWarmer LyricWarm;           // 队列/歌单歌词后台预热（零等待命中持久缓存）
+        public AiEnhanceService AiService;      // AI 重制（实验，后台缓存，不阻塞播放）
 
         // ---------------- 数据 ----------------
         public Song Now;
@@ -198,6 +199,9 @@ namespace MVPlayerNative.UI
         private int _homeCoverReleaseTick = -1;
         private int _playRetries;
         private string _retrySongId = "";
+        private bool _retryLowerQuality;
+        private string _retryLowerQualityKey = "";
+        private readonly HashSet<string> _lowerQualitySongs = new HashSet<string>();
         private int _skipStreak;
         private string _failKey;
         // 无限听歌：按喜欢歌手后台检索补充的候选池（仅本次运行缓存）
@@ -279,17 +283,15 @@ namespace MVPlayerNative.UI
             Resolver = new StreamResolver(Agg);
             Prefetch = new NextTrackPrefetcher(Agg);
             LyricWarm = new LyricWarmer(Agg);
+            AiService = new AiEnhanceService(Resolver, St);
+            AiService.Completed += OnAiEnhanceCompleted;
+            AiService.Failed += OnAiEnhanceFailed;
             LyricStore.BeginWarm();
 
             // 媒体键：PlayPause/Next/Prev 依赖队列，由这里处理；Stop/Pause 引擎内部已做
             Engine.MediaCommandReceived += delegate (MediaCommand cmd)
             {
-                switch (cmd)
-                {
-                    case MediaCommand.PlayPause: TogglePlay(); break;
-                    case MediaCommand.Next: Next(); break;
-                    case MediaCommand.Prev: Prev(); break;
-                }
+                DispatchMediaCommand(cmd, "appcommand");
             };
 
             Viz = new VizEngine(this);
@@ -424,6 +426,16 @@ namespace MVPlayerNative.UI
         // ================= 恢复 / 保存 =================
 
         private double _pendingSeek = -1;
+        private int _pendingSeekAt;
+        private void SetPendingSeek(double startAt)
+        {
+            if (startAt > 0.5)
+            {
+                _pendingSeek = startAt;
+                _pendingSeekAt = Environment.TickCount;
+            }
+            else _pendingSeek = -1;
+        }
         private double _saveT = 15;
         private double _dbgT = 3;
         private double _busyT;
@@ -433,9 +445,21 @@ namespace MVPlayerNative.UI
         private void ApplyPendingSeek()
         {
             if (_pendingSeek < 0) return;
-            if (Engine.DurationSec <= 0) return;
+            // waveOut 的起始定位已经交给预取线程在首次出声前完成，这里不再二次 seek（避免开头漏播）。
+            if (Engine.IsWaveOut) { _pendingSeek = -1; return; }
+            double dur = Engine.DurationSec;
+            if (dur <= 0) return;
+            // 刚 Open 时 MF 网络流还在建立缓冲，立刻 seek 容易 E_ABORT；等音频真正开始跑一小会儿再定位。
+            if (Environment.TickCount - _pendingSeekAt < 450) return;
+            var st = Engine.State;
+            if (st != PlayState.Playing && st != PlayState.Paused) return;
             double target = _pendingSeek;
             _pendingSeek = -1;
+            if (target >= dur - 1.5)
+            {
+                Log.Info("恢复位置接近结尾（" + target.ToString("0.0") + "s / " + dur.ToString("0.0") + "s），改为从头播放");
+                target = 0;
+            }
             try
             {
                 Engine.PositionSec = target;
@@ -516,6 +540,31 @@ namespace MVPlayerNative.UI
 
         // ================= 主循环 =================
 
+        // 模态弹窗（更新日志 / 公告等全屏遮罩窗体）显示期间暂停主窗定时器：
+        // 否则主窗仍按 30fps 重绘并叠加全屏半透明子窗体，弹窗打开/滚动会被拖得很卡。
+        private int _modalPauseDepth;
+
+        internal void SuspendRenderForModal()
+        {
+            _modalPauseDepth++;
+            if (_modalPauseDepth == 1)
+            {
+                try { _timer.Stop(); } catch { }
+            }
+        }
+
+        internal void ResumeRenderForModal()
+        {
+            if (_modalPauseDepth <= 0) return;
+            _modalPauseDepth--;
+            if (_modalPauseDepth == 0 && !IsDisposed)
+            {
+                _lastClock = _clock.Elapsed.TotalSeconds;
+                try { _timer.Start(); } catch { }
+                Invalidate();
+            }
+        }
+
         private void OnTick(object sender, EventArgs e)
         {
             // 累计播放时长（插件统计页用）
@@ -569,6 +618,7 @@ namespace MVPlayerNative.UI
                 }
 
                 UpdateDesktopLyric();
+                SyncSmtc();
             }
             catch (Exception ex) { Log.Error("主循环异常", ex); }
 
@@ -985,7 +1035,9 @@ namespace MVPlayerNative.UI
             base.OnHandleCreated(e);
             try { InitSystemIntegration(); }
             catch (Exception ex) { Log.Warn("系统集成初始化失败：" + ex.Message); }
+            try { InitSmtc(); } catch { }
             try { if (St != null && St.GlobalMediaKeys) RegisterGlobalHotkeys(); } catch { }
+            try { RegisterCustomHotkeys(false); } catch { }
             try { ApplySleepSetting(); } catch { }
         }
 
@@ -1012,11 +1064,14 @@ namespace MVPlayerNative.UI
             try { _timer.Stop(); } catch { }
             try { if (_playCts != null) _playCts.Cancel(); } catch { }
             try { if (Spec != null) Spec.Dispose(); } catch { }
+            try { if (AiService != null) AiService.Dispose(); } catch { }
             try { if (Proxy != null) Proxy.Dispose(); } catch { }
             try { if (Engine != null) Engine.Dispose(); } catch { }
             try { if (_dl != null && !_dl.IsDisposed) _dl.Close(); } catch { }
             try { StopSleepTimer(); } catch { }
             try { UnregisterGlobalHotkeys(); } catch { }
+            try { UnregisterCustomHotkeys(); } catch { }
+            try { DisposeSmtc(); } catch { }
             try
             {
                 if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
@@ -1252,6 +1307,10 @@ namespace MVPlayerNative.UI
             base.OnMouseDown(e);
             Point lp = ToLogical(e.Location);
 
+            // 录制自定义快捷键时，点到别处即取消录制；若点到录制按钮，下面的命中会重新开始录制。
+            if (_hotkeyCapture != 0)
+                CancelHotkeyCapture(false);
+
             // 3D 舞台封面转盘：按下、横向拖动切歌。
             // 头像菜单/模式菜单/抽屉开着时先让点击落到关闭浮层，不要被转盘中心吞掉。
             if (View == ViewMode.Now && Panel == PanelKind.None && !UserMenu && !ModeMenuOpen
@@ -1443,6 +1502,61 @@ namespace MVPlayerNative.UI
             LyricTarget = Math.Max(-3, Math.Min(LyricLines.Count + 2, LyricTarget + d * 0.9));
         }
 
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (_hotkeyCapture != 0)
+            {
+                Keys key = keyData & Keys.KeyCode;
+                if (key == Keys.None) return true;
+                if (key == Keys.Escape)
+                {
+                    CancelHotkeyCapture(true);
+                    return true;
+                }
+                if (key == Keys.ControlKey || key == Keys.ShiftKey || key == Keys.Menu ||
+                    key == Keys.LWin || key == Keys.RWin)
+                {
+                    // 只按下修饰键时继续等待主键。
+                    return true;
+                }
+                string spec = HotkeySpec.FromKeyData(keyData);
+                string err = null;
+                bool valid = spec != null && HotkeySpec.Validate(spec, out err);
+                if (!valid)
+                {
+                    Toast(err ?? "无法识别这个按键");
+                    return true;
+                }
+                int slot = _hotkeyCapture;
+                spec = HotkeySpec.Normalize(spec, "");
+                if (slot == 1)
+                {
+                    if (!string.IsNullOrEmpty(St.HotkeyNext) && string.Equals(spec, St.HotkeyNext, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Toast("上一首和下一首不能使用同一个快捷键");
+                        return true;
+                    }
+                    St.HotkeyPrev = spec;
+                }
+                else
+                {
+                    if (!string.IsNullOrEmpty(St.HotkeyPrev) && string.Equals(spec, St.HotkeyPrev, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Toast("下一首和上一首不能使用同一个快捷键");
+                        return true;
+                    }
+                    St.HotkeyNext = spec;
+                }
+                _hotkeyCapture = 0;
+                St.Save();
+                RebindCustomHotkeys();
+                Toast("已设置" + (slot == 1 ? "上一首" : "下一首") + "快捷键：" + HotkeySpec.Display(spec));
+                Invalidate();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
@@ -1461,6 +1575,34 @@ namespace MVPlayerNative.UI
                 return;
             }
             if (_searchBox.Focused && e.KeyCode != Keys.Escape) return;
+
+            // 自定义切歌键：窗口前台时即使全局热键被占用没注册上，也能直接生效（WM_HOTKEY 重复到达由去重拦截）。
+            if (HotkeySpec.Matches(St.HotkeyPrev, e.KeyData))
+            {
+                DispatchMediaCommand(MediaCommand.Prev, "custom-key");
+                e.Handled = true;
+                return;
+            }
+            if (HotkeySpec.Matches(St.HotkeyNext, e.KeyData))
+            {
+                DispatchMediaCommand(MediaCommand.Next, "custom-key");
+                e.Handled = true;
+                return;
+            }
+
+            // 兼容旧提示里的 Ctrl+← / Ctrl+→ 前台切歌（纯 ←/→ 仍是 ±5 秒快进快退）。
+            if (e.Control && !e.Alt && !e.Shift && e.KeyCode == Keys.Left)
+            {
+                DispatchMediaCommand(MediaCommand.Prev, "ctrl-arrow");
+                e.Handled = true;
+                return;
+            }
+            if (e.Control && !e.Alt && !e.Shift && e.KeyCode == Keys.Right)
+            {
+                DispatchMediaCommand(MediaCommand.Next, "ctrl-arrow");
+                e.Handled = true;
+                return;
+            }
 
             switch (e.KeyCode)
             {
@@ -1492,16 +1634,20 @@ namespace MVPlayerNative.UI
                     e.Handled = true;
                     break;
                 case Keys.MediaPlayPause:
-                    TogglePlay();
+                    DispatchMediaCommand(MediaCommand.PlayPause, "key");
+                    e.Handled = true;
                     break;
                 case Keys.MediaNextTrack:
-                    Next();
+                    DispatchMediaCommand(MediaCommand.Next, "key");
+                    e.Handled = true;
                     break;
                 case Keys.MediaPreviousTrack:
-                    Prev();
+                    DispatchMediaCommand(MediaCommand.Prev, "key");
+                    e.Handled = true;
                     break;
                 case Keys.MediaStop:
-                    Engine.Stop();
+                    DispatchMediaCommand(MediaCommand.Stop, "key");
+                    e.Handled = true;
                     break;
                 default:
                     // 交给插件命令处理（格式如 "Ctrl+Alt+R"）
@@ -2615,6 +2761,12 @@ namespace MVPlayerNative.UI
             _lastStartKey = s.Key;
             _lastStartTick = startTick;
 
+            bool oneShotLower = _retryLowerQuality &&
+                string.Equals(_retryLowerQualityKey, s.Key, StringComparison.Ordinal);
+            if (oneShotLower) { _retryLowerQuality = false; _retryLowerQualityKey = ""; }
+            bool lowerRetry = oneShotLower ||
+                (s.Source != Src.Local && !string.IsNullOrEmpty(s.Key) && _lowerQualitySongs.Contains(s.Key));
+
             int seq = ++_playSeq;
             if (_playCts != null) { try { _playCts.Cancel(); } catch { } }
             // 切到别的歌才取消旧预取；若正在解析的就是当前这首，保留任务并在下面等待。
@@ -2623,15 +2775,22 @@ namespace MVPlayerNative.UI
             var ct = _playCts.Token;
 
             Now = s;
-            // 音质偏好下发给插件：插件按这个优先试对应档位，拉不到自动降级
-            s.WantedLevel = St.Quality;
+            // 音质偏好下发给插件：auto 优先最高档，拉不到由插件自动降级；
+            // 若最高档解码/播放失败，失败重试会自动把这一首降到较高档重取。
+            string wantLevel = St.Quality;
+            if (lowerRetry)
+            {
+                wantLevel = St.Quality == "standard" ? "standard" : (St.Quality == "higher" ? "standard" : "higher");
+                Log.Warn("上一档音源解码/播放失败，降级重取：" + s.Name + " → " + wantLevel);
+            }
+            s.WantedLevel = wantLevel;
             View = ViewMode.Now;
 
             // 预取命中最先结算：先把播放地址搬过来，同时拿到预取 entry 里的歌词（内存命中 0ms）。
             ResolveOutcome ro = null;
             PrefetchEntry hit = null;
             PrefetchEntry lyricHit = null;
-            if (s.Source != Src.Local && Prefetch != null && Prefetch.TryGetFor(s, out hit))
+            if (s.Source != Src.Local && !lowerRetry && Prefetch != null && Prefetch.TryGetFor(s, out hit))
             {
                 lyricHit = hit;
                 if (hit.HasStream)
@@ -2668,17 +2827,24 @@ namespace MVPlayerNative.UI
                 Log.Info("开始播放本地文件 " + localPath);
                 if (s.Key != _playedLastKey) { _playedLastKey = s.Key; _playedCount++; }
 
+                string playLocal = localPath;
+                bool aiLocal = false;
+                if (St.AiEnhance && AiService != null)
+                {
+                    string aiCachedLocal = AiService.TryGetCachedPath(s);
+                    if (!string.IsNullOrEmpty(aiCachedLocal)) { playLocal = aiCachedLocal; aiLocal = true; }
+                }
                 string fileUri;
-                try { fileUri = new Uri(localPath).AbsoluteUri; }
-                catch { fileUri = localPath; }
+                try { fileUri = new Uri(playLocal).AbsoluteUri; }
+                catch { fileUri = playLocal; }
 
-                LoadText = "正在播放本地文件…";
-                Engine.Volume = 0;
+                LoadText = aiLocal ? "正在播放 AI 重制…" : "正在播放本地文件…";
                 Engine.SetRealtimeVolume(0);
-                _pendingSeek = startAt > 0.5 ? startAt : -1;
+                if (Engine != null) Engine.SyncPostEnhance(!aiLocal && St.AudioEnhance && AudioEnhancer.ShouldEnhanceSong(s));
+                SetPendingSeek(startAt);
                 try
                 {
-                    Engine.Open(fileUri);
+                    Engine.Open(fileUri, true, startAt);
                 }
                 catch (Exception openEx)
                 {
@@ -2693,6 +2859,10 @@ namespace MVPlayerNative.UI
                 LyricTarget = 0;
                 LyricStatus = "本地音乐";
                 try { LocalRecommender.OnStarted(s); } catch { }
+                if (St.AiEnhance && AiService != null && !aiLocal)
+                {
+                    try { AiService.QueueSong(s); } catch { }
+                }
                 return;
             }
 
@@ -2759,88 +2929,125 @@ namespace MVPlayerNative.UI
                 if (qi >= 0) LyricWarm.ResetQueue(Queue, qi, 6, 2);
             }
 
-            // 预取还在跑：等同一个解析任务，而不是取消后重新请求。
-            System.Threading.Tasks.Task<PrefetchEntry> pendingTask = null;
-            if (string.IsNullOrEmpty(s.StreamUrl) && ro == null
-                && Prefetch != null && Prefetch.TryGetPending(s, out pendingTask))
+            // AI 重制缓存命中时直接播本地 FLAC，不再等待平台解析/预取（已有缓存 = 零网络等待）。
+            bool aiPlayed = false;
+            string aiCached = null;
+            if (St.AiEnhance && AiService != null && !lowerRetry)
             {
-                int pendingStart = Environment.TickCount;
-                PrefetchEntry pendingEntry = null;
-                try { pendingEntry = await pendingTask; }
-                catch (Exception ex) { Log.Warn("等待预取解析异常：" + ex.Message); }
-                if (seq != _playSeq || ct.IsCancellationRequested) return;
-                if (pendingEntry != null)
+                aiCached = AiService.TryGetCachedPath(s);
+                if (!string.IsNullOrEmpty(aiCached))
                 {
-                    ro = pendingEntry.Outcome;
-                    if (pendingEntry.Outcome == null || !pendingEntry.Outcome.Cancelled) lyricHit = pendingEntry;
-                }
-                // 被取消的预取结果不能直接复用，否则下面会被当成"正在解析"跳过重试
-                if (ro != null && ro.Cancelled) ro = null;
-                Log.Info("等待进行中的预取解析 " + (Environment.TickCount - pendingStart) + "ms：" + s.Name);
-            }
-
-            if (string.IsNullOrEmpty(s.StreamUrl) && ro == null)
-            {
-                int resolveStart = Environment.TickCount;
-                try { ro = await Resolver.ResolveSongAsync(s, ct); }
-                catch (Exception ex) { Log.Warn("解析播放地址异常：" + ex.Message); }
-                Log.Info("播放地址解析耗时 " + (Environment.TickCount - resolveStart) + "ms：" + s.Name);
-                if (seq != _playSeq || ct.IsCancellationRequested) return;
-            }
-
-            // 失败/取消统一在这里收口：无论是刚解析的还是预取缓存里的失败结论都要走，
-            // 否则会拿着空 StreamUrl 去 Open 一个空代理地址，失败提示和自动跳歌全被吞掉。
-            if (string.IsNullOrEmpty(s.StreamUrl))
-            {
-                if (ro == null || ro.Cancelled)
-                {
-                    Loading = false;
-                    LoadText = "";
-                    return;
-                }
-                if (!ro.Ok)
-                {
-                    Loading = false;
-                    LoadText = "无法播放";
-                    LyricStatus = "";   // 别让歌词区永远停在「正在加载歌词…」
-                    Log.Warn("取不到播放地址：" + s.Name + " · " + ro.Text);
-                    Toast(ro.Text);     // 四档文案（VIP / 平台不可用 / 网络超时 / 全部来源失败）已在内
-                    Engine.Close();
-
-                    // 同一首歌连续两次取不到就自动跳下一首可播的，
-                    // 否则会卡在这首歌上无限重试（每两秒一次，CPU 直接爆）。
-                    string fk = s.Key;
-                    if (fk == _failKey) _failCount++;
-                    else { _failKey = fk; _failCount = 1; }
-                    if (_failCount >= 2)
+                    if (OpenAiCachedFile(s, aiCached, startAt))
                     {
-                        _failCount = 0; _failKey = null;
-                        BeginInvoke((MethodInvoker)delegate { Next(); });
+                        aiPlayed = true;
+                        Log.Info("AI 重制缓存命中（跳过解析）：" + s.Name + " → " + aiCached);
                     }
-                    return;
+                    else aiCached = null;
                 }
-                if (ro.Song != null && !ReferenceEquals(ro.Song, s)) StreamResolver.ApplyTo(s, ro.Song);
+            }
+
+            if (!aiPlayed)
+            {
+                // 预取还在跑：等同一个解析任务，而不是取消后重新请求。
+                System.Threading.Tasks.Task<PrefetchEntry> pendingTask = null;
+                if (string.IsNullOrEmpty(s.StreamUrl) && ro == null && !lowerRetry
+                    && Prefetch != null && Prefetch.TryGetPending(s, out pendingTask))
+                {
+                    int pendingStart = Environment.TickCount;
+                    PrefetchEntry pendingEntry = null;
+                    try { pendingEntry = await pendingTask; }
+                    catch (Exception ex) { Log.Warn("等待预取解析异常：" + ex.Message); }
+                    if (seq != _playSeq || ct.IsCancellationRequested) return;
+                    if (pendingEntry != null)
+                    {
+                        ro = pendingEntry.Outcome;
+                        if (pendingEntry.Outcome == null || !pendingEntry.Outcome.Cancelled) lyricHit = pendingEntry;
+                    }
+                    // 被取消的预取结果不能直接复用，否则下面会被当成"正在解析"跳过重试
+                    if (ro != null && ro.Cancelled) ro = null;
+                    Log.Info("等待进行中的预取解析 " + (Environment.TickCount - pendingStart) + "ms：" + s.Name);
+                }
+
+                if (string.IsNullOrEmpty(s.StreamUrl) && ro == null)
+                {
+                    int resolveStart = Environment.TickCount;
+                    try { ro = await Resolver.ResolveSongAsync(s, ct); }
+                    catch (Exception ex) { Log.Warn("解析播放地址异常：" + ex.Message); }
+                    Log.Info("播放地址解析耗时 " + (Environment.TickCount - resolveStart) + "ms：" + s.Name);
+                    if (seq != _playSeq || ct.IsCancellationRequested) return;
+                }
+
+                // 失败/取消统一在这里收口：无论是刚解析的还是预取缓存里的失败结论都要走，
+                // 否则会拿着空 StreamUrl 去 Open 一个空代理地址，失败提示和自动跳歌全被吞掉。
                 if (string.IsNullOrEmpty(s.StreamUrl))
                 {
-                    Loading = false;
-                    LoadText = "无法播放";
-                    LyricStatus = "";
-                    Log.Warn("解析结果没有可用地址：" + s.Name);
-                    Toast("取不到可播放的地址");
-                    return;
+                    if (ro == null || ro.Cancelled)
+                    {
+                        Loading = false;
+                        LoadText = "";
+                        return;
+                    }
+                    if (!ro.Ok)
+                    {
+                        Loading = false;
+                        LoadText = "无法播放";
+                        LyricStatus = "";   // 别让歌词区永远停在「正在加载歌词…」
+                        Log.Warn("取不到播放地址：" + s.Name + " · " + ro.Text);
+                        Toast(ro.Text);     // 四档文案（VIP / 平台不可用 / 网络超时 / 全部来源失败）已在内
+                        Engine.Close();
+
+                        // 同一首歌连续两次取不到就自动跳下一首可播的，
+                        // 否则会卡在这首歌上无限重试（每两秒一次，CPU 直接爆）。
+                        string fk = s.Key;
+                        if (fk == _failKey) _failCount++;
+                        else { _failKey = fk; _failCount = 1; }
+                        if (_failCount >= 2)
+                        {
+                            _failCount = 0; _failKey = null;
+                            BeginInvoke((MethodInvoker)delegate { Next(); });
+                        }
+                        return;
+                    }
+                    if (ro.Song != null && !ReferenceEquals(ro.Song, s)) StreamResolver.ApplyTo(s, ro.Song);
+                    if (string.IsNullOrEmpty(s.StreamUrl))
+                    {
+                        Loading = false;
+                        LoadText = "无法播放";
+                        LyricStatus = "";
+                        Log.Warn("解析结果没有可用地址：" + s.Name);
+                        Toast("取不到可播放的地址");
+                        return;
+                    }
+                }
+
+                aiCached = null;
+                if (St.AiEnhance && AiService != null)
+                    aiCached = AiService.TryGetCachedPath(s);
+
+                if (!string.IsNullOrEmpty(aiCached))
+                {
+                    if (OpenAiCachedFile(s, aiCached, startAt))
+                    {
+                        aiPlayed = true;
+                        Log.Info("AI 重制缓存播放：" + s.Name + " → " + aiCached);
+                    }
+                    else aiCached = null;
+                }
+
+                if (!aiPlayed)
+                {
+                    Log.Info("播放地址 " + s.StreamUrl + "  (referer=" + s.Referer + ")");
+
+                    string local = Proxy.Register(s.StreamUrl, s.Referer, s.Cookie);
+                    LoadText = "正在缓冲…";
+                    // 只在「换了一首歌」时清零重试计数；同一首歌被自动重试时保留，否则会无限重试。
+                    if (!string.Equals(_retrySongId, s.Id, StringComparison.Ordinal)) { _playRetries = 0; _retrySongId = s.Id; }
+                    Engine.SetRealtimeVolume(0);
+                    if (Engine != null) Engine.SyncPostEnhance(St.AudioEnhance && AudioEnhancer.ShouldEnhanceSong(s));
+                    SetPendingSeek(startAt);
+                    Engine.Open(local, true, startAt);
                 }
             }
-
-            Log.Info("播放地址 " + s.StreamUrl + "  (referer=" + s.Referer + ")");
-
-            string local = Proxy.Register(s.StreamUrl, s.Referer, s.Cookie);
-            LoadText = "正在缓冲…";
-            // 只在「换了一首歌」时清零重试计数；同一首歌被自动重试时保留，否则会无限重试。
-            if (!string.Equals(_retrySongId, s.Id, StringComparison.Ordinal)) { _playRetries = 0; _retrySongId = s.Id; }
-            Engine.Volume = 0;
-            Engine.SetRealtimeVolume(0);
-            _pendingSeek = startAt > 0.5 ? startAt : -1;
-            Engine.Open(local);
             if (s.Source == Src.Qishui && s.Quality == "试听")
             {
                 Log.Info("汽水会员曲试听：" + s.Name + "（当前账号非会员，播放试听片段）");
@@ -2860,6 +3067,62 @@ namespace MVPlayerNative.UI
             if (!lyricReady) LoadLyricSmart(s, ct, lyricHit);
             // 下一首预取：不延迟，开播立刻在后台起跑（连切下一首也已经在缓存里）
             PrefetchNextTrack();
+            // AI 重制实验：不阻塞当前播放；下一首优先排队，再补当前这首（命中缓存则跳过）
+            if (St.AiEnhance && AiService != null)
+            {
+                try
+                {
+                    int aiNext = FindPlayable(QueueIndex + 1, 1);
+                    if (aiNext >= 0 && aiNext < Queue.Count) AiService.QueueSong(Queue[aiNext]);
+                    if (!aiPlayed) AiService.QueueSong(s);
+                }
+                catch (Exception exAi) { Log.Warn("AI 重制排队失败：" + exAi.Message); }
+            }
+        }
+
+        private bool OpenAiCachedFile(Song s, string cachedPath, double startAt)
+        {
+            try
+            {
+                string aiUri = new Uri(cachedPath).AbsoluteUri;
+                LoadText = "正在播放 AI 重制…";
+                if (!string.Equals(_retrySongId, s.Id, StringComparison.Ordinal)) { _playRetries = 0; _retrySongId = s.Id; }
+                Engine.SetRealtimeVolume(0);
+                if (Engine != null) Engine.SyncPostEnhance(false);
+                SetPendingSeek(startAt);
+                Engine.Open(aiUri, true, startAt);
+                return true;
+            }
+            catch (Exception exAi)
+            {
+                Log.Warn("AI 重制缓存打开失败，回退在线流：" + PlayFailText.Short(exAi));
+                try { Engine.Close(); } catch { }
+                if (AiService != null) AiService.DiscardCache(s);
+                return false;
+            }
+        }
+
+        private void OnAiEnhanceCompleted(Song song, string path)
+        {
+            SafeInvoke(delegate
+            {
+                string nm = song == null ? "" : song.Name;
+                if (!string.IsNullOrEmpty(nm)) Toast("AI 重制已完成：" + nm + "（下次播放自动启用）");
+                Invalidate();
+            });
+        }
+
+        private void OnAiEnhanceFailed(Song song, string reason)
+        {
+            SafeInvoke(delegate
+            {
+                string nm = song == null ? "" : song.Name;
+                Log.Warn("AI 重制提示：" + nm + " · " + reason);
+                string r = reason ?? "未知错误";
+                if (r.Length > 64) r = r.Substring(0, 64);
+                Toast("AI 重制失败：" + r);
+                Invalidate();
+            });
         }
 
         /// <summary>把队列里接下来最多 5 首可播的歌交给预取器（实际解析前 4 首地址 + 后台歌词）。</summary>
@@ -2959,13 +3222,29 @@ namespace MVPlayerNative.UI
                 Loading = false;
                 LoadText = "加载失败";
                 string reason = ex != null ? ex.Message : "未知错误";
-                // 流偶发断开 / 首包解码失败：重新取一次地址续播
+                // 流偶发断开 / 首包解码失败：重新取一次地址续播；
+                // 在线流优先降一档重取，避免最高档（如 FLAC-in-MP4）解码失败后反复撞同一地址。
                 if (Now != null && _playRetries < 1)
                 {
                     _playRetries++;
                     double resume = Engine.PositionSec;
-                    Log.Warn("播放中断，自动重试：" + reason);
-                    Toast("播放中断，正在重试…");
+                    if (Now.Source != Src.Local)
+                    {
+                        _retryLowerQuality = true;
+                        _retryLowerQualityKey = Now.Key;
+                        if (!string.IsNullOrEmpty(Now.Key)) _lowerQualitySongs.Add(Now.Key);
+                        Now.StreamUrl = "";
+                        Now.Referer = "";
+                        Now.Cookie = "";
+                        Now.Quality = "";
+                        Log.Warn("播放中断/解码失败，降级音质重试：" + reason);
+                        Toast("音源播放失败，正在降档重试…");
+                    }
+                    else
+                    {
+                        Log.Warn("播放中断，自动重试：" + reason);
+                        Toast("播放中断，正在重试…");
+                    }
                     StartPlay(Now, resume);
                     return;
                 }
@@ -3359,11 +3638,8 @@ namespace MVPlayerNative.UI
         public void Prev()
         {
             if (Queue.Count == 0) return;
-            if (Engine.PositionSec > 3 && Now != null)
-            {
-                Engine.Position = TimeSpan.Zero;
-                return;
-            }
+            // 切歌键/媒体键统一直接切到上一首：以前播放超过 3 秒时只把进度归零，
+            // 用户按上一首看起来像“没反应/没切歌”，这里不再拦截。
             int prev = FindPlayable(QueueIndex - 1, -1);
             if (prev < 0) prev = 0;
             PlayQueueAt(prev);

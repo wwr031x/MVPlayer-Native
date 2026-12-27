@@ -222,10 +222,19 @@ namespace MVPlayerNative.Player
             if (p.EndsWith(".wav", StringComparison.Ordinal)) return "audio/wav";
             if (p.EndsWith(".ogg", StringComparison.Ordinal)) return "audio/ogg";
             if (p.EndsWith(".m4s", StringComparison.Ordinal)) return "audio/mp4";
-            // 扩展名不可用时才看上游，但只认 audio/*，否则一律 audio/mpeg 兜底
-            if (!string.IsNullOrEmpty(upstream) &&
-                upstream.StartsWith("audio/", StringComparison.OrdinalIgnoreCase))
-                return upstream;
+            // 扩展名不可用时才看上游；只认音频类型，octet-stream 一律按 mp3 兜底。
+            if (!string.IsNullOrEmpty(upstream))
+            {
+                string u = upstream.Trim();
+                int semi = u.IndexOf(';');
+                if (semi > 0) u = u.Substring(0, semi).Trim();
+                string ul = u.ToLowerInvariant();
+                // 汽水无损档常返回 video/mp4（容器里装 FLAC/AAC），WMP 只认 audio/*，这里统一归一化。
+                if (ul == "video/mp4") return "audio/mp4";
+                if (ul == "audio/x-flac" || ul == "application/x-flac") return "audio/flac";
+                if (ul == "audio/mp3" || ul == "audio/mpeg3") return "audio/mpeg";
+                if (ul.StartsWith("audio/", StringComparison.Ordinal)) return ul;
+            }
             return "audio/mpeg";
         }
 

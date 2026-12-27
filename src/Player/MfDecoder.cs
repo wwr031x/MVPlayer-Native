@@ -494,6 +494,7 @@ namespace MVPlayerNative.Player
         {
             lock (_ioGate)
             {
+            _logHr = 0;
             if (_reader == IntPtr.Zero) return 0;
             if (maxBytes <= 0) return 0;
 
@@ -596,37 +597,59 @@ namespace MVPlayerNative.Player
             return a;
         }
 
-        /// <summary>跳转（按毫秒）。</summary>
-        public void SeekMs(long ms)
+        /// <summary>
+        /// 跳转（按毫秒）。成功返回 true。
+        /// 先 SetCurrentPosition 再 Flush：反过来先 Flush 容易让 MF 异步 HTTP 流处于失效状态，
+        /// SetCurrentPosition 会偶发返回 E_ABORT(0x80004004) / 0xC00D36E5，随后 ReadSample 立刻 EOF
+        /// （表现为启动恢复进度失败、重开程序没声音、seek 后直接结束）。失败时短暂重试。
+        /// </summary>
+        public bool SeekMs(long ms)
         {
             lock (_ioGate)
             {
-            if (_reader == IntPtr.Zero) return;
-            try
-            {
-                _eof = false;
-                _leftoverOff = 0;
-                _leftoverLen = 0;
-                int hrF = VtFn<SRFlush>(_reader, SR_VT_FLUSH)(_reader, MF_SOURCE_READER_FIRST_AUDIO_STREAM);
-                // SetCurrentPosition 的时间格式必须是 GUID_NULL（100ns 单位）+ VT_I8；
-                // 以前传的“TIME_FORMAT_MEDIA_TIME”GUID 并不被所有源支持，定位失败后
-                // ReadSample 会卡在失效的队列状态里（表现就是 seek 后没声音/不结束）。
-                Guid fmt = Guid.Empty;
-                IntPtr pv = Marshal.AllocCoTaskMem(32);
+                if (_reader == IntPtr.Zero) return false;
+                if (ms < 0) ms = 0;
                 try
                 {
-                    byte[] zero = new byte[32];
-                    Marshal.Copy(zero, 0, pv, 32);
-                    Marshal.WriteInt16(pv, 0, 20);             // VT_I8
-                    Marshal.WriteInt64(pv, 8, ms * 10000L);
-                    int hrS = VtFn<SRSetPosition>(_reader, SR_VT_SET_CURRENT_POSITION)(_reader, ref fmt, pv);
-                    if (hrF != 0 || hrS != 0)
-                        MVPlayerNative.Core.Log.Warn("[mffmt] seek ms=" + ms
-                            + " flush=0x" + hrF.ToString("X8") + " set=0x" + hrS.ToString("X8"));
+                    Guid fmt = Guid.Empty;
+                    IntPtr pv = Marshal.AllocCoTaskMem(32);
+                    try
+                    {
+                        byte[] zero = new byte[32];
+                        int hrS = unchecked((int)0x80004004);
+                        for (int attempt = 0; attempt < 3; attempt++)
+                        {
+                            Marshal.Copy(zero, 0, pv, 32);
+                            Marshal.WriteInt16(pv, 0, 20);             // VT_I8
+                            Marshal.WriteInt64(pv, 8, ms * 10000L);
+                            hrS = VtFn<SRSetPosition>(_reader, SR_VT_SET_CURRENT_POSITION)(_reader, ref fmt, pv);
+                            if (hrS == 0) break;
+                            System.Threading.Thread.Sleep(35 + attempt * 35);
+                        }
+                        if (hrS != 0)
+                        {
+                            _logHr = hrS;
+                            MVPlayerNative.Core.Log.Warn("[mffmt] seek 失败 ms=" + ms
+                                + " set=0x" + hrS.ToString("X8") + "（重试 3 次）");
+                            return false;
+                        }
+                        int hrF = VtFn<SRFlush>(_reader, SR_VT_FLUSH)(_reader, MF_SOURCE_READER_FIRST_AUDIO_STREAM);
+                        _eof = false;
+                        _leftoverOff = 0;
+                        _leftoverLen = 0;
+                        _logHr = 0;
+                        if (hrF != 0)
+                            MVPlayerNative.Core.Log.Warn("[mffmt] seek flush ms=" + ms
+                                + " flush=0x" + hrF.ToString("X8"));
+                        return true;
+                    }
+                    finally { Marshal.FreeCoTaskMem(pv); }
                 }
-                finally { Marshal.FreeCoTaskMem(pv); }
-            }
-            catch (Exception ex) { MVPlayerNative.Core.Log.Warn("[mffmt] seek 异常：" + ex.Message); }
+                catch (Exception ex)
+                {
+                    MVPlayerNative.Core.Log.Warn("[mffmt] seek 异常：" + ex.Message);
+                    return false;
+                }
             }
         }
 

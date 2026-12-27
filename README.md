@@ -1,6 +1,6 @@
 # MVPlayer Native
 
-> 当前版本：**v1.0.8 测试版** · Windows 10/11 · macOS / iOS / Android 跨端测试版 v0.4.0 · MIT License
+> 当前版本：**v1.0.9 测试版** · Windows 10/11 · macOS / iOS / Android 跨端测试版 v0.4.0 · MIT License
 
 Windows 端使用纯 .NET Framework 4.8 / WinForms 原生编写，通过 `csc.exe` 单文件编译，**不依赖 Electron / Node / WebView2 运行时**。界面全部由 GDI+ 即时模式自绘，音频走 WPF `MediaPlayer` / waveOut 双后端与本地代理。macOS / iOS / Android 使用同源 Flutter 工程（`apps/mvplayer_multi`），支持本地音乐、后台播放、锁屏控制、汽水音乐、跨端多平台账号登录、插件中心与 10 段均衡器。
 
@@ -24,6 +24,8 @@ Windows 端使用纯 .NET Framework 4.8 / WinForms 原生编写，通过 `csc.ex
 | 音频设备 | 已实现 | 输出设备枚举与切换、蓝牙音频接入提示；部分后端下切换可能不生效（见已知问题） |
 | 设置 | 已实现 | 恢复上次播放、桌面歌词、随封面取色、歌词颜色自定义、启动动画、统一「恢复默认」字典等 |
 | 调音台 | 已实现 | 10 段均衡（±12 dB 峰值滤波、软限幅、多套预设）；默认自渲染 waveOut 后端在 PCM 输出链路实时处理，启停与拖动推子即时生效 |
+| 音质优化 | 已实现 | 自动档优先各平台最高音源（汽水含无损/加密档，失败自动降档重试）；检测到有损/低码率流时启用后优化 DSP（低频谐波修复、2.2–6.5kHz 细节激励、11kHz 空气感、Side 微展宽、软限幅），无损 FLAC 源自动直通；设置 → 渲染可开关 |
+| AI 音质重制（实验） | 实验性 | 内置 Python 运行时与 Overtone small 权重，无需手动配置；后台 3 线程低优先级把有损流重制为 48kHz/24-bit FLAC 并显示进度，首播直接放原音源不等待，缓存就绪后下次播放自动走本地 FLAC（零网络 + 零模型等待），无损源自动跳过；设置 → 渲染可开关 |
 | 插件系统 | 已实现 | 当前 9 个官方插件：4 个音乐平台、MuseViz、时钟叠加、运行统计、官方工具、官方主题 · 琥珀；官网「官方插件」页按可视化 / 音乐平台 / 界面与工具 / 主题与叠加分类，可一键直装（`mvplayer://install-plugin?id=...`，自动下载 + SHA-256 校验，运行中安装会提示重启生效）；支持可视化 / 数据源 / 登录 / 命令快捷键 / 主题 / 叠加层 / 自定义页面等扩展点，详见 [插件开发文档](docs/PLUGIN_API.md) |
 | 全屏 | 已实现 | 顶栏右上角全屏按钮（最小化左侧），一键切换无边框全屏；`F11` 切换、`Esc` 退出，进入/退出均有提示 |
 | 界面缩放 | 已实现 | 拖动窗口右下角缩放握把或窗口边缘时，整个界面（标题、卡片、播放条、设置面板、播放页、图标与全部字体）按同一比例等比放大 / 缩小；鼠标点击、滚轮、搜索框与拖动条命中同步适配，更新日志与引导弹窗保持一致缩放 |
@@ -46,7 +48,7 @@ Windows 端使用纯 .NET Framework 4.8 / WinForms 原生编写，通过 `csc.ex
 
 同时保留原有能力：本地音乐导入播放、后台播放与锁屏控制、网易云 / QQ / 酷狗 / 汽水四平台搜索与账号登录（扫码或 Cookie，Cookie 仅保存在本机）、跨端插件中心与 10 段均衡器。
 
-到 [Releases](../../releases) 或官网「多端下载」查看对应安装包（发布在 `v0.4.0` 标签下，Windows 用户请继续使用 `v1.0.8`）：
+到 [Releases](../../releases) 或官网「多端下载」查看对应安装包（发布在 `v0.4.0` 标签下，Windows 用户请继续使用 `v1.0.9`）：
 
 - **macOS**：下载 `MVPlayer-0.4.0-macos.zip`，解压得到 `MVPlayer.app`；首次打开若被 Gatekeeper 拦截，请右键选择「打开」，或执行 `xattr -dr com.apple.quarantine MVPlayer.app`。
 - **iOS**：下载 `MVPlayer-0.4.0-ios-unsigned.ipa`（未签名构建），需要借助 AltStore / Sideloadly 等工具使用自己的 Apple ID 自签安装。
@@ -106,6 +108,17 @@ public sealed class HelloPlugin : MVPluginBase
 - `plugins\`：插件 dll 与各插件私有数据。
 
 Cookie 与登录态仅保存在本机，不会上传到任何第三方服务器；卸载程序不会自动删除该目录，需要手动清理。
+
+## AI 音质重制（实验性）
+
+设置 → 渲染 → 开启「AI 音质重制（实验）」。这条链路**不阻塞播放**：
+
+1. 当前歌曲/下一首在后台排队，由 Overtone 生成 48 kHz / 24-bit FLAC 到 `%LOCALAPPDATA%\MVPlayerNative\cache\ai\`；
+2. 程序内置 Python 3.13 + PyTorch CPU + Overtone 运行时与 `small` 本地权重，**无需用户手动配置 Python**；背景进程低优先级、线程数取 CPU 核数减一（上限 4），状态栏显示重制进度百分比；首次播放仍立即播放平台原始音源，不等模型；
+3. 缓存就绪后再次播放会自动改走本地 FLAC（零网络、零模型延迟）；无损/FLAC 音源会被跳过；
+4. 缓存最多保留 16 首、约 1.5 GB，超出自动淘汰最旧文件。
+
+> 本机实测（2 核 4 线程 i3-6006U）：8 秒 48kbps 音频生成约 102 秒（约 10–13 倍时长）；CPU 已跑满时并行或批量推理反而更慢，因此保持单进程 3 线程策略。有 NVIDIA GPU 时脚本会自动尝试 CUDA 加速。若需自定义 Python / 模型，可在 `%LOCALAPPDATA%\MVPlayerNative\settings.json` 设置 `AiEnhancePython`、`AiEnhanceModel`（默认 `small`，`base` 质量更接近官方参考但约慢 3 倍）。`tools/overtone_enhance.py` 是独立 sidecar 脚本（运行时也会内嵌写出到缓存目录，单 exe 构建不依赖 tools 目录）。
 
 ## 已知问题与限制
 

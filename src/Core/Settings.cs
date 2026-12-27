@@ -161,6 +161,8 @@ namespace MVPlayerNative.Core
 
         // ---- 后台播放 / 系统集成 ----
         public bool GlobalMediaKeys = true;   // 全局媒体键：窗口在后台时键盘/耳机媒体键也能控制
+        public string HotkeyPrev = HotkeySpec.DefaultPrev; // 自定义全局切歌键：上一首
+        public string HotkeyNext = HotkeySpec.DefaultNext; // 自定义全局切歌键：下一首
         public bool TrayOnClose = false;      // 点关闭最小化到托盘（默认直接退出，避免后台偷跑）
         public int SleepMinutes = 0;          // 睡眠定时：0=关；可选 15/30/45/60/90
         public int SleepAction = 0;           // 到点动作：0=暂停播放，1=退出程序
@@ -195,9 +197,17 @@ namespace MVPlayerNative.Core
         public EqState Eq = new EqState();
 
         // ---- 音质偏好 ----
-        // auto=跟随平台默认（能拉到什么用什么）；standard=标准；higher=较高；lossless=无损/极高
+        // auto=优先最高音质（取不到再降级）；standard=标准；higher=较高；lossless=无损/极高
         // 插件 ResolvePlayUrlAsync 读 Song.WantedLevel 决定优先试哪一档
         public string Quality = "auto";
+        // 有损/低码率音源的后优化 DSP（谐波补偿、空气感、低频修复、微展宽）；无损源自动直通
+        public bool AudioEnhance = true;
+        // 实验性：后台用 Overtone 生成 48kHz/24bit AI 重制并缓存；首播直接放原始音源不等待
+        public bool AiEnhance = false;
+        // 可选：指定 python.exe 绝对路径（留空自动探测 python / py / python3）
+        public string AiEnhancePython = "";
+        // AI 模型：small（快、默认）/ base（质量更高、慢约 3 倍）
+        public string AiEnhanceModel = "small";
 
         // ---- 搜索历史 ----
         public List<string> History = new List<string>();
@@ -234,10 +244,16 @@ namespace MVPlayerNative.Core
             { "DesktopLyricY", -1 },
             { "DesktopLyricFont", 30 },
             { "GlobalMediaKeys", true },
+            { "HotkeyPrev", HotkeySpec.DefaultPrev },
+            { "HotkeyNext", HotkeySpec.DefaultNext },
             { "TrayOnClose", false },
             { "SleepMinutes", 0 },
             { "SleepAction", 0 },
             { "Quality", "auto" },
+            { "AudioEnhance", true },
+            { "AiEnhance", false },
+            { "AiEnhancePython", "" },
+            { "AiEnhanceModel", "small" },
             { "RailLeftLocked", false },
             { "RailRightLocked", false },
         };
@@ -335,6 +351,12 @@ namespace MVPlayerNative.Core
                 s.DesktopLyricFont = (int)j.Long("desktopLyricFont");
                 if (s.DesktopLyricFont < 16 || s.DesktopLyricFont > 72) s.DesktopLyricFont = 30;
                 s.GlobalMediaKeys = j.At("globalMediaKeys").IsNull ? true : j.Bool("globalMediaKeys");
+                s.HotkeyPrev = j.At("hotkeyPrev").IsNull
+                    ? HotkeySpec.DefaultPrev
+                    : HotkeySpec.Normalize(j.Str("hotkeyPrev"), HotkeySpec.DefaultPrev);
+                s.HotkeyNext = j.At("hotkeyNext").IsNull
+                    ? HotkeySpec.DefaultNext
+                    : HotkeySpec.Normalize(j.Str("hotkeyNext"), HotkeySpec.DefaultNext);
                 s.TrayOnClose = j.Bool("trayOnClose");
                 s.SleepMinutes = (int)j.Long("sleepMinutes");
                 if (s.SleepMinutes != 15 && s.SleepMinutes != 30 && s.SleepMinutes != 45 &&
@@ -344,6 +366,12 @@ namespace MVPlayerNative.Core
                 if (!string.IsNullOrEmpty(bs)) s.BootStyle = bs;
                 string ql = j.Str("quality");
                 if (!string.IsNullOrEmpty(ql)) s.Quality = ql;
+                s.AudioEnhance = j.At("audioEnhance").IsNull ? true : j.Bool("audioEnhance");
+                s.AiEnhance = j.Bool("aiEnhance");
+                string aip = j.Str("aiEnhancePython");
+                s.AiEnhancePython = aip == null ? "" : aip;
+                string aim = j.Str("aiEnhanceModel");
+                s.AiEnhanceModel = aim == "base" ? "base" : "small";
                 s.FpsCap = (int)j.Long("fps") >= 60 ? 60 : 30;
             try
             {
@@ -581,6 +609,8 @@ namespace MVPlayerNative.Core
                         { "desktopLyricY", DesktopLyricY },
                         { "desktopLyricFont", DesktopLyricFont },
                         { "globalMediaKeys", GlobalMediaKeys },
+                        { "hotkeyPrev", HotkeyPrev ?? "" },
+                        { "hotkeyNext", HotkeyNext ?? "" },
                         { "trayOnClose", TrayOnClose },
                         { "sleepMinutes", SleepMinutes },
                         { "sleepAction", SleepAction },
@@ -592,6 +622,10 @@ namespace MVPlayerNative.Core
                         { "railLeftLocked", RailLeftLocked },
                         { "railRightLocked", RailRightLocked },
                         { "quality", Quality },
+                        { "audioEnhance", AudioEnhance },
+                        { "aiEnhance", AiEnhance },
+                        { "aiEnhancePython", AiEnhancePython == null ? "" : AiEnhancePython },
+                        { "aiEnhanceModel", string.IsNullOrEmpty(AiEnhanceModel) ? "small" : AiEnhanceModel },
                         { "accounts", accounts },
                         { "loggedOutSources", LoggedOutSources },
                         { "queue", SongsToJson(Queue) },

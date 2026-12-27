@@ -1,4 +1,4 @@
-// 汽水音乐（qs）—— 车机开放平台免登录通道（搜索/播放/推荐），PC 通道补我的歌单。见 api-spec.md §6。
+﻿// 汽水音乐（qs）—— 车机开放平台免登录通道（搜索/播放/推荐），PC 通道补我的歌单。见 api-spec.md §6。
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -329,16 +329,17 @@ namespace MVPlayerNative.Platforms
                     {
                         var vm = ParseVideoModel(tp.At("video_model"));
                         double vidDur;
-                        string url = BestVideoUrl(vm, out vidDur);
-                        if (string.IsNullOrEmpty(url))
-                            url = await TryVodFromPlayerAsync(tp, ct).ConfigureAwait(false);
+                        VideoPick pick = BestVideo(vm, song.WantedLevel, out vidDur);
+                        string url = pick.Url;
                         if (!string.IsNullOrEmpty(url))
                         {
                             var track = seo.At("seo_track.track");
                             bool preview = IsPreviewTrack(track, vidDur);
-                            ApplyPlayUrl(song, url, QsRef, preview ? "试听" : "standard", preview);
+                            string quality = preview ? "试听" : pick.Quality;
+                            ApplyPlayUrl(song, url, QsRef, quality, preview);
                             Log.Info("汽水取地址成功（seo_track" + (preview ? " 试听" : " 完整") +
-                                     "）：" + song.Name);
+                                     "）：" + song.Name + " · " + quality +
+                                     (pick.Encrypted ? "（encrypted）" : ""));
                             return true;
                         }
                         Log.Warn("汽水 seo_track 未返回可用明文音源：" + song.Name);
@@ -420,26 +421,115 @@ namespace MVPlayerNative.Platforms
             return false;
         }
 
-        private static string BestVideoUrl(J vm, out double durationSec)
+        private static int VideoQualityRank(string quality)
+        {
+            switch ((quality ?? "").Trim().ToLowerInvariant())
+            {
+                case "hi_res":
+                case "hi-res":
+                case "hires": return 6;
+                case "lossless": return 5;
+                case "highest": return 4;
+                case "higher": return 3;
+                case "medium": return 2;
+                case "low": return 1;
+                default: return 0;
+            }
+        }
+
+        private static string VideoQualityLabel(J meta)
+        {
+            string q = (meta.Str("quality") ?? "").Trim().ToLowerInvariant();
+            string qName;
+            switch (q)
+            {
+                case "hi_res":
+                case "hi-res":
+                case "hires": qName = "Hi-Res"; break;
+                case "lossless": qName = "无损"; break;
+                case "highest": qName = "极高"; break;
+                case "higher": qName = "较高"; break;
+                case "medium": qName = "标准"; break;
+                case "low": qName = "低"; break;
+                default: qName = q.Length > 0 ? q : "未知音质"; break;
+            }
+            string codec = (meta.Str("codec_type") ?? "").Trim().ToUpperInvariant();
+            if (string.IsNullOrEmpty(codec)) codec = (meta.Str("vtype") ?? "").Trim().ToUpperInvariant();
+            double br = meta.Dbl("real_bitrate");
+            if (br <= 0) br = meta.Dbl("bitrate");
+            string label = qName;
+            if (!string.IsNullOrEmpty(codec)) label += " " + codec;
+            if (br > 0) label += " " + (int)Math.Round(br / 1000.0) + "k";
+            return label;
+        }
+
+        private sealed class VideoPick
+        {
+            public string Url = "";
+            public string Quality = "";
+            public bool Encrypted;
+        }
+
+        private static VideoPick BestVideo(J vm, string wantedLevel, out double durationSec)
         {
             durationSec = 0;
-            if (vm == null || vm.IsNull) return "";
+            var pick = new VideoPick();
+            if (vm == null || vm.IsNull) return pick;
             durationSec = vm.Dbl("video_duration");
-            string best = "";
             double bestScore = -1;
+            bool wantStandard = wantedLevel == "standard";
+            bool wantHigher = wantedLevel == "higher";
             foreach (var v in vm.At("video_list").Items)
             {
-                if (IsEncryptedVideo(v)) continue;
+                // 文档实测：encrypt=true 的 main_url 仍然可直接播放，不再跳过加密档；
+                // 只有 GET 真返回 403 时才应回退，这里保留未加密档作为同档优先项。
                 string u = v.Str("main_url");
                 if (string.IsNullOrEmpty(u)) u = v.Str("backup_url");
                 if (string.IsNullOrEmpty(u)) continue;
                 var meta = v.At("video_meta");
-                string q = meta.Str("quality");
-                int rank = q == "highest" ? 3 : (q == "higher" ? 2 : (q == "medium" ? 1 : 0));
-                double score = rank * 1000000000.0 + meta.Dbl("bitrate");
-                if (score > bestScore) { bestScore = score; best = u; }
+                string q = (meta.Str("quality") ?? "").Trim().ToLowerInvariant();
+                double br = meta.Dbl("real_bitrate");
+                if (br <= 0) br = meta.Dbl("bitrate");
+                bool enc = IsEncryptedVideo(v);
+
+                double score;
+                if (wantStandard)
+                {
+                    int pref = q == "medium" ? 6
+                        : q == "low" ? 5
+                        : q == "higher" ? 4
+                        : q == "highest" ? 3
+                        : q == "lossless" ? 2
+                        : q == "hi_res" || q == "hi-res" || q == "hires" ? 1 : 0;
+                    score = pref * 1000000000.0 + br;
+                }
+                else if (wantHigher)
+                {
+                    // 「较高」优先最高码率 AAC，不把无损大文件排在前面；无损只在 AAC 档都没有时兜底。
+                    int pref = q == "highest" ? 6
+                        : q == "higher" ? 5
+                        : q == "medium" ? 4
+                        : q == "lossless" ? 3
+                        : q == "hi_res" || q == "hi-res" || q == "hires" ? 2
+                        : q == "low" ? 1 : 0;
+                    score = pref * 1000000000.0 + br;
+                }
+                else
+                {
+                    // auto / lossless：无条件先拿最高档（Hi-Res → 无损 → 极高…）。
+                    // 汽水无损是 FLAC-in-MP4，若宿主解码失败，MainForm 会自动降档重取较高 AAC。
+                    score = VideoQualityRank(q) * 1000000000.0 + br;
+                }
+                if (!enc) score += 1;   // 同档同码率优先未加密，少一层 403 风险
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    pick.Url = u;
+                    pick.Quality = VideoQualityLabel(meta);
+                    pick.Encrypted = enc;
+                }
             }
-            return best;
+            return pick;
         }
 
         private static bool IsPreviewTrack(J track, double vidDurSec)
@@ -459,42 +549,6 @@ namespace MVPlayerNative.Platforms
             song.Cookie = "";
             song.Quality = quality;
             if (preview) song.Fee = 1;
-        }
-
-        private async Task<string> TryVodFromPlayerAsync(J tp, CancellationToken ct)
-        {
-            string vod = tp.Str("url_player_info");
-            if (string.IsNullOrEmpty(vod)) return "";
-            return await UrlFromVodAsync(vod, ct).ConfigureAwait(false);
-        }
-
-        private async Task<string> UrlFromVodAsync(string vodUrl, CancellationToken ct)
-        {
-            string text;
-            try
-            {
-                using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
-                {
-                    cts.CancelAfter(1800);
-                    text = await _seo.GetAsync(vodUrl, QsRef, null, cts.Token).ConfigureAwait(false);
-                }
-            }
-            catch (Exception ex) { Log.Warn("汽水 VOD 失败：" + ex.Message); return ""; }
-            if (string.IsNullOrEmpty(text)) return "";
-            try
-            {
-                var j = J.Parse(text);
-                var list = j.At("Result.Data.PlayInfoList");
-                if (list.IsNull) list = j.At("data.PlayInfoList");
-                if (list.IsNull) list = j.At("PlayInfoList");
-                foreach (var it in list.Items)
-                {
-                    string u = it.Str("MainPlayUrl");
-                    if (!string.IsNullOrEmpty(u)) return u;
-                }
-            }
-            catch { }
-            return "";
         }
 
         private async Task<bool> ResolvePlayUrlByMgetAsync(Song song, CancellationToken ct)
@@ -527,21 +581,18 @@ namespace MVPlayerNative.Platforms
                 if (vmi.IsNull) continue;
 
                 double dummy;
-                string url = BestVideoUrl(ParseVideoModel(vmi.At("video_model")), out dummy);
-                if (string.IsNullOrEmpty(url))
-                {
-                    string vod = vmi.Str("url_player_info");
-                    if (!string.IsNullOrEmpty(vod)) url = await UrlFromVodAsync(vod, ct).ConfigureAwait(false);
-                }
+                VideoPick pick = BestVideo(ParseVideoModel(vmi.At("video_model")), song.WantedLevel, out dummy);
+                string url = pick.Url;
                 if (!string.IsNullOrEmpty(url))
                 {
                     bool preview = v == "preview";
-                    ApplyPlayUrl(song, url, DzRef, preview ? "试听" : "standard", preview);
+                    string quality = preview ? "试听" : pick.Quality;
+                    ApplyPlayUrl(song, url, DzRef, quality, preview);
                     song.Cookie = RawCookie;
                     return true;
                 }
             }
-            Log.Warn("汽水只返回了受保护音源（需要客户端解密，本项目不做）");
+            Log.Warn("汽水没有返回可用音源（video_list 为空或全部无 main_url）");
             return false;
         }
 

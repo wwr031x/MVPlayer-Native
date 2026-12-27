@@ -1,4 +1,4 @@
-﻿// 官方插件目录、mvplayer:// 协议和官网一键直装逻辑。
+// 官方插件目录、mvplayer:// 协议和官网一键直装逻辑。
 //
 // 官网插件页上的「一键安装到 MVPlayer」按钮指向：
 //   mvplayer://install-plugin?id=<插件 id>
@@ -44,8 +44,8 @@ namespace MVPlayerNative.Core
     /// <summary>官网在售的官方插件清单（与网站官方插件页保持一致）。</summary>
     public static class OfficialPlugins
     {
-        // 官网资源根目录：豆包 html 应用发布后 assets/plugins/ 下就是这些 dll。
-        public const string CdnBase = "https://4kjch59a1jkev.doubao.link/app/app_17m0vemj1yc/assets/plugins/";
+        // 官网资源根目录：mvplayer.localhost.cc 的 assets/plugins/ 下就是这些 dll。
+        public const string CdnBase = "https://mvplayer.localhost.cc/assets/plugins/";
         // 备用下载源：GitHub 仓库 plugins-dist 目录（与 CDN 文件逐字节一致）。
         public const string RawBase = "https://raw.githubusercontent.com/wwr031x/MVPlayer-Native/main/plugins-dist/";
 
@@ -54,39 +54,39 @@ namespace MVPlayerNative.Core
             new OfficialPluginInfo(
                 "muse-viz", "MuseViz.dll", "沉浸舞台 · Muse", "可视化",
                 "Mineradio 封面、群唱舞台与莫比乌斯环三种沉浸式可视化，支持节拍驱动、封面取色与双击回正。",
-                "1.0", "3f1a86a2a52d9e8a57d685104f265c625d8a799e0ac5d281244c3b680743df5e"),
+                "1.0", "284908e56d88ba318b144ed8b5df470e3f0a9de4b0279125f09937c60f24b30b"),
             new OfficialPluginInfo(
                 "platform-ne", "platform-ne.dll", "网易云平台", "音乐平台",
                 "网易云音乐搜索、推荐歌单、扫码 / Cookie 登录与播放取流。",
-                "1.0", "36a24262fa839ce811aa93f98d45e594fdc72a071b5ff5d03ab203662ead6514"),
+                "1.0", "85f5d95c1aad3a092fcab58db58d521f7a00a05cf27e15b486aaf0dc27976f11"),
             new OfficialPluginInfo(
                 "platform-qq", "platform-qq.dll", "QQ 音乐平台", "音乐平台",
                 "QQ 音乐搜索、歌单、扫码 / Cookie 登录与播放取流。",
-                "1.0", "8cd211106f981cf64d388b12b7ac8d005144ba0cf20f47b27a8015de12d2e15f"),
+                "1.0", "fa6bbf94fa7188f2e824ebf6f93868bf0b3ebc4ade0c45b12ad0db8bb08d44b1"),
             new OfficialPluginInfo(
                 "platform-kg", "platform-kg.dll", "酷狗音乐平台", "音乐平台",
                 "酷狗音乐搜索、歌单、扫码 / Cookie 登录与播放取流。",
-                "1.0", "f2016d5b54b46d7e8284c81e5f0ac351fc336ab51d57e6dd1ec64532903deacd"),
+                "1.0", "2be9cd4fe331f85b194784506e30a9b1495f0addef3639cadb28a54142a0aca2"),
             new OfficialPluginInfo(
                 "platform-qs", "platform-qs.dll", "汽水音乐平台", "音乐平台",
                 "汽水音乐搜索、歌单、扫码 / Cookie 登录与播放取流。",
-                "1.0", "4c00cfcbbb3676966485ff3f81d39b3a2a5661eed85d5b76b8cb201f82466d4b"),
+                "1.0", "df4a15b3c0c5176837d0d3ab6f2be2efac659c729f1dc708681686383e9e453e"),
             new OfficialPluginInfo(
                 "official-stats", "OfficialStats.dll", "官方统计页", "界面与工具",
                 "在插件页提供「运行统计」整屏页面：播放首数、累计时长、内存占用与实时 8 段频谱。",
-                "1.0", "1d7fa288788b11f15060a27b054726dcfdcafeeef9996c7856c4a2d62d014f42"),
+                "1.0", "bbe9da19b31552b181b9a12671ea103e5535f9424b7e348af5f18b341bd2a579"),
             new OfficialPluginInfo(
                 "official-tools", "OfficialTools.dll", "官方工具", "界面与工具",
                 "提供静音、复制当前歌名、打开插件目录、音量加减五组快捷键命令。",
-                "1.0", "b1e63b60ba46de67326100d81b53c958c63e43375a276c07239c978ce11c7ec9"),
+                "1.0", "31d01beedf2e9f33608ecdcadc65a97a4a6810a8407824841d85feb3fb73bc5a"),
             new OfficialPluginInfo(
                 "official-theme-amber", "OfficialTheme.dll", "官方主题 · 琥珀", "主题与叠加",
                 "把界面强调色切换为琥珀金，不改背景与排版，让按钮、进度条与高亮统一换色。",
-                "1.0", "5dcba9c9a3a7df291fc5bbdb6c7a4c8a835c5fcef645d3a775c6eb30f3f2b010"),
+                "1.0", "eda8d4dbd2917fadd5b4fc4054e0d5abab1ba02128663916afb6896d17e09d56"),
             new OfficialPluginInfo(
                 "official-overlay", "OfficialOverlay.dll", "官方叠加 · 时钟", "主题与叠加",
                 "在播放页右上角叠加时钟与随节拍呼吸的脉冲点，不遮挡任何点击操作。",
-                "1.0", "ee250f7d5fad4955ea02f82b98702d8dca28db621cec3654da0e17588ed253c6")
+                "1.0", "b2cf6b32ec98424edc289aeb8c6a244eecfe403356a56d664f3633c407344a4e")
         };
 
         public static OfficialPluginInfo[] Catalog { get { return _catalog; } }
