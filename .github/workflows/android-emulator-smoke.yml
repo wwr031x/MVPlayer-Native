@@ -85,24 +85,24 @@ jobs:
           "$ADB" shell getprop ro.build.version.sdk
           "$ADB" install -r -g mvplayer.apk 2>&1 | tee shots/install.log
           "$ADB" logcat -c
-          "$ADB" shell am start -W -n "$PKG/.MainActivity" 2>&1 | tee shots/start.log
-          sleep 20
           cap() { "$ADB" exec-out screencap -p > "shots/$1.png"; }
+          RE() { "$ADB" shell am start -n "$PKG/.MainActivity" >/dev/null 2>&1; sleep 6; }
+          "$ADB" shell am start -W -n "$PKG/.MainActivity" 2>&1 | tee shots/start.log
+          sleep 18
           cap 01-home
           "$ADB" shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
           "$ADB" pull /sdcard/ui.xml shots/ui-home.xml >/dev/null 2>&1 || true
-          "$ADB" shell input tap 940 170; sleep 3; cap 10-settings
-          "$ADB" shell input swipe 540 1900 540 800 300; sleep 2; cap 11-settings-scrolled
-          "$ADB" shell input swipe 540 1900 540 800 300; sleep 2; cap 12-settings-bottom
-          "$ADB" shell input keyevent 4; sleep 2
-          "$ADB" shell input tap 985 1822; sleep 14; cap 13-playing
+          "$ADB" shell input tap 908 170; sleep 4; cap 10-settings
+          "$ADB" shell input swipe 540 1900 540 700 300; sleep 2; cap 11-settings-scrolled
+          "$ADB" shell input swipe 540 1900 540 700 300; sleep 2; cap 12-settings-bottom
+          RE
+          "$ADB" shell input tap 985 1822; sleep 15; cap 13-playing
           "$ADB" shell dumpsys media_session > shots/media-session.txt 2>&1 || true
           "$ADB" shell dumpsys audio > shots/audio.txt 2>&1 || true
           "$ADB" shell dumpsys notification --noredact > shots/notif.txt 2>&1 || true
-          "$ADB" shell input tap 540 2190; sleep 4; cap 14-player
-          "$ADB" shell input keyevent 4; sleep 2; cap 15-back-to-home
-          "$ADB" shell input tap 1015 170; sleep 3; cap 20-login
-          "$ADB" shell input keyevent 4; sleep 2; cap 21-after-login-back
+          "$ADB" shell input tap 540 2180; sleep 5; cap 14-player
+          RE
+          "$ADB" shell input tap 1013 170; sleep 4; cap 20-login
           "$ADB" logcat -d > shots/logcat.txt 2>/dev/null || true
           (grep -E 'FATAL EXCEPTION|ANR in com.mvplayer|E/flutter' shots/logcat.txt || echo NO_CRASH) > shots/crash.txt 2>&1
           (grep -iE 'flutter|mvplayer|ExoPlayer|AudioTrack' shots/logcat.txt | tail -300 || true) > shots/app-log.txt 2>&1
