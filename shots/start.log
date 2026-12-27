@@ -2,6 +2,6 @@ Starting: Intent { cmp=com.mvplayer.mvplayer/.MainActivity }
 Status: ok
 LaunchState: COLD
 Activity: com.mvplayer.mvplayer/.MainActivity
-TotalTime: 5635
-WaitTime: 5672
+TotalTime: 7686
+WaitTime: 7927
 Complete
