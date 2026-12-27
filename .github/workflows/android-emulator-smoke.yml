@@ -7,8 +7,8 @@ on:
 permissions:
   contents: write
 env:
-  APK_URL: https://aka.doubaocdn.com/s/xvWLHO4IYV
-  APK_SHA256: 709683bc5498c1502943c830048eb8227f2e6f9de3d19a51f71d35bcd9ed9c9a
+  APK_URL: https://aka.doubaocdn.com/s/qK01ObFIKp
+  APK_SHA256: a77bc26f7c8da9791fb5034dde875a9f1f32be9603882540e4af770238b04276
   PKG: com.mvplayer.mvplayer
   ANDROID_AVD_HOME: /home/runner/.android/avd
 jobs:
@@ -49,57 +49,57 @@ jobs:
           "$ADB" logcat -c || true
           "$ADB" shell am start -W -n "$PKG/.MainActivity" 2>&1 | tee shots/start.log || true
           sleep 24
-          cap g01-announce; focus
+          cap h01-announce; focus
           key 4
           sleep 3
-          cap g02-home
+          cap h02-home
           tap 540 685
           sleep 4
-          cap g03-library-liked; focus
+          cap h03-library-liked; focus
           key 4
           sleep 3
-          cap g04-home-back
+          cap h04-home-back
           tap 540 1300
           sleep 12
-          cap g05-play-stayhome
+          cap h05-play-stayhome
           sleep 45
-          cap g06-progress
+          cap h06-progress
           tap 540 2180
           sleep 5
-          cap g07-player; focus
+          cap h07-player; focus
           sleep 25
-          cap g08-player-later
+          cap h08-player-later
           "$ADB" shell dumpsys media_session > shots/media-session.txt 2>&1 || true
           "$ADB" shell dumpsys audio > shots/audio.txt 2>&1 || true
           "$ADB" shell dumpsys notification > shots/notif.txt 2>&1 || true
           "$ADB" shell settings put system accelerometer_rotation 0 || true
           "$ADB" shell settings put system user_rotation 1 || true
-          sleep 5; cap g09-landscape-player
+          sleep 5; cap h09-landscape-player
           "$ADB" shell settings put system user_rotation 0 || true
           sleep 4
           key 4
           sleep 3
-          cap g10-back-home; focus
+          cap h10-back-home; focus
           "$ADB" shell settings put system user_rotation 1 || true
-          sleep 5; cap g11-landscape-home
+          sleep 5; cap h11-landscape-home
           "$ADB" shell settings put system user_rotation 0 || true
-          sleep 4; cap g12-portrait; focus
+          sleep 4; cap h12-portrait; focus
           tap 729 185
           sleep 3
-          cap g13-search; focus
+          cap h13-search; focus
           key 4
           sleep 2
           tap 917 185
           sleep 3
-          cap g14-settings; focus
+          cap h14-settings; focus
           key 4
           sleep 2
           tap 1014 185
           sleep 3
-          cap g15-account-sheet
+          cap h15-account-sheet
           key 4
           sleep 2
-          cap g16-home-final; focus
+          cap h16-home-final; focus
           "$ADB" shell dumpsys gfxinfo "$PKG" > shots/gfxinfo.txt 2>&1 || true
           "$ADB" logcat -d > shots/logcat.txt 2>/dev/null || true
           (grep -E 'FATAL EXCEPTION|ANR in com.mvplayer|E/flutter' shots/logcat.txt || echo NO_CRASH) > shots/crash.txt 2>&1 || true
@@ -112,5 +112,5 @@ jobs:
           echo "[$(date -u +%H:%M:%S)] publish run=$GITHUB_RUN_ID" >> shots/progress.txt || true
           ls -laR shots >> shots/progress.txt 2>&1 || true
           git add -f shots
-          git commit -m "ci: walk g (run $GITHUB_RUN_ID)" || echo "nothing to commit"
+          git commit -m "ci: walk h (run $GITHUB_RUN_ID)" || echo "nothing to commit"
           git push origin ci/android-emulator || echo PUSH_FAILED
