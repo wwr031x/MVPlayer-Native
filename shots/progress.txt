@@ -1,37 +1,40 @@
 mvplayer.apk: OK
--rw-r--r-- 1 runner runner 56316334 Dec 27 18:47 mvplayer.apk
-[18:52:12] publish run=52154735724
+-rw-r--r-- 1 runner runner 56316331 Dec 27 19:02 mvplayer.apk
+[19:08:09] publish run=52156327485
 shots:
-total 20020
-drwxr-xr-x  2 runner runner    4096 Dec 27 18:52 .
-drwxr-xr-x 13 runner runner    4096 Dec 27 18:47 ..
--rw-r--r--  1 runner runner   18717 Dec 27 18:51 audio.txt
--rw-r--r--  1 runner runner     195 Dec 27 18:48 avd.log
--rw-r--r--  1 runner runner     100 Dec 27 18:52 crash.txt
--rw-r--r--  1 runner runner   13425 Dec 27 18:49 emulator.log
--rw-r--r--  1 runner runner     736 Dec 27 18:52 focus.txt
--rw-r--r--  1 runner runner    2846 Dec 27 18:52 gfxinfo.txt
--rw-r--r--  1 runner runner  469763 Dec 27 18:49 h01-announce.png
--rw-r--r--  1 runner runner  720719 Dec 27 18:49 h02-home.png
--rw-r--r--  1 runner runner  273190 Dec 27 18:49 h03-library-liked.png
--rw-r--r--  1 runner runner  721057 Dec 27 18:49 h04-home-back.png
--rw-r--r--  1 runner runner  974897 Dec 27 18:50 h05-play-stayhome.png
--rw-r--r--  1 runner runner  974699 Dec 27 18:50 h06-progress.png
--rw-r--r--  1 runner runner  851584 Dec 27 18:51 h07-player.png
--rw-r--r--  1 runner runner  851444 Dec 27 18:51 h08-player-later.png
--rw-r--r--  1 runner runner  717015 Dec 27 18:51 h09-landscape-player.png
--rw-r--r--  1 runner runner  985213 Dec 27 18:51 h10-back-home.png
--rw-r--r--  1 runner runner  637054 Dec 27 18:51 h11-landscape-home.png
--rw-r--r--  1 runner runner  984947 Dec 27 18:51 h12-portrait.png
--rw-r--r--  1 runner runner  803788 Dec 27 18:51 h13-search.png
--rw-r--r--  1 runner runner  697522 Dec 27 18:52 h14-settings.png
--rw-r--r--  1 runner runner  531793 Dec 27 18:52 h15-account-sheet.png
--rw-r--r--  1 runner runner  823705 Dec 27 18:52 h16-home-final.png
--rw-r--r--  1 runner runner      36 Dec 27 18:49 install.log
--rw-r--r--  1 runner runner 8215055 Dec 27 18:52 logcat.txt
--rw-r--r--  1 runner runner    6216 Dec 27 18:51 media-session.txt
--rw-r--r--  1 runner runner  110930 Dec 27 18:51 notif.txt
--rw-r--r--  1 runner runner     114 Dec 27 18:52 progress.txt
--rw-r--r--  1 runner runner   31997 Dec 27 18:48 sdk.log
--rw-r--r--  1 runner runner     176 Dec 27 18:49 start.log
--rw-r--r--  1 runner runner      25 Dec 27 18:49 wm.txt
+total 20040
+drwxr-xr-x  2 runner runner    4096 Dec 27 19:08 .
+drwxr-xr-x 13 runner runner    4096 Dec 27 19:00 ..
+-rw-r--r--  1 runner runner   18344 Dec 27 19:07 audio.txt
+-rw-r--r--  1 runner runner     195 Dec 27 19:04 avd.log
+-rw-r--r--  1 runner runner     100 Dec 27 19:08 crash.txt
+-rw-r--r--  1 runner runner   13425 Dec 27 19:04 emulator.log
+-rw-r--r--  1 runner runner     736 Dec 27 19:08 focus.txt
+-rw-r--r--  1 runner runner    2893 Dec 27 19:08 gfxinfo.txt
+-rw-r--r--  1 runner runner  468627 Dec 27 19:05 i01-announce.png
+-rw-r--r--  1 runner runner  723109 Dec 27 19:05 i02-home.png
+-rw-r--r--  1 runner runner  273209 Dec 27 19:05 i03-library-liked.png
+-rw-r--r--  1 runner runner  723109 Dec 27 19:05 i04-home-back.png
+-rw-r--r--  1 runner runner  974652 Dec 27 19:05 i05-play-stayhome.png
+-rw-r--r--  1 runner runner  974405 Dec 27 19:06 i06-progress.png
+-rw-r--r--  1 runner runner  851691 Dec 27 19:06 i07-player.png
+-rw-r--r--  1 runner runner  851293 Dec 27 19:07 i08-player-later.png
+-rw-r--r--  1 runner runner  716768 Dec 27 19:07 i09-landscape-player.png
+-rw-r--r--  1 runner runner  822255 Dec 27 19:07 i10-back-home.png
+-rw-r--r--  1 runner runner  480007 Dec 27 19:07 i11-landscape-home.png
+-rw-r--r--  1 runner runner  984908 Dec 27 19:07 i12-portrait.png
+-rw-r--r--  1 runner runner  803163 Dec 27 19:07 i13-search.png
+-rw-r--r--  1 runner runner  932066 Dec 27 19:07 i14-search-results.png
+-rw-r--r--  1 runner runner  904844 Dec 27 19:07 i15-search-scrolled.png
+-rw-r--r--  1 runner runner  809156 Dec 27 19:07 i16-settings.png
+-rw-r--r--  1 runner runner  850462 Dec 27 19:08 i17-settings-scrolled.png
+-rw-r--r--  1 runner runner  581399 Dec 27 19:08 i18-account-sheet.png
+-rw-r--r--  1 runner runner  826199 Dec 27 19:08 i19-home-final.png
+-rw-r--r--  1 runner runner      36 Dec 27 19:04 install.log
+-rw-r--r--  1 runner runner 5706946 Dec 27 19:08 logcat.txt
+-rw-r--r--  1 runner runner    6244 Dec 27 19:07 media-session.txt
+-rw-r--r--  1 runner runner  112085 Dec 27 19:07 notif.txt
+-rw-r--r--  1 runner runner     114 Dec 27 19:08 progress.txt
+-rw-r--r--  1 runner runner   31997 Dec 27 19:04 sdk.log
+-rw-r--r--  1 runner runner     176 Dec 27 19:04 start.log
+-rw-r--r--  1 runner runner      25 Dec 27 19:04 wm.txt
