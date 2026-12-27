@@ -1,1 +1,81 @@
-$(cat /tmp/wf.yml)
+name: android-emulator-smoke
+on:
+  push:
+    branches: [ci/android-emulator]
+    paths: ['.github/workflows/android-emulator-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  APK_URL: https://aka.doubaocdn.com/s/xWadZxe3vh
+  APK_SHA256: 5de42bac7c0cd859c55c8bb49393124d3d1cce10e81e1e62d62214b2d7447d04
+  PKG: com.mvplayer.mvplayer
+  ANDROID_AVD_HOME: /home/runner/.android/avd
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: prep
+        continue-on-error: true
+        run: |
+          mkdir -p shots
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules || true
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          ls -l /dev/kvm | tee -a shots/progress.txt || true
+          curl -sL --retry 3 -o mvplayer.apk "$APK_URL" || echo CURL_FAIL | tee -a shots/progress.txt
+          echo "$APK_SHA256  mvplayer.apk" | sha256sum -c - | tee -a shots/progress.txt || true
+          CD="$ANDROID_HOME/cmdline-tools/latest/bin"
+          (yes | "$CD/sdkmanager" --licenses >/dev/null 2>&1) || true
+          "$CD/sdkmanager" --install "platform-tools" "platforms;android-33" "emulator" "system-images;android-33;google_apis;x86_64" > shots/sdk.log 2>&1 || echo SDKFAIL | tee -a shots/progress.txt
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$CD/avdmanager" create avd -n smoke -k "system-images;android-33;google_apis;x86_64" -d pixel_5 -p "$ANDROID_AVD_HOME/smoke.avd" --force > shots/avd.log 2>&1 || echo AVDFAIL | tee -a shots/progress.txt
+          tail -3 shots/sdk.log shots/avd.log >> shots/progress.txt 2>&1 || true
+      - name: walk
+        continue-on-error: true
+        run: |
+          set -x
+          ADB="$ANDROID_HOME/platform-tools/adb"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd smoke -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 -no-metrics > shots/emulator.log 2>&1 &
+          "$ADB" start-server || true
+          cap() { "$ADB" exec-out screencap -p > "shots/$1.png"; }
+          dump() { "$ADB" shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1; "$ADB" pull /sdcard/u.xml "shots/$1.xml" >/dev/null 2>&1; echo "dumpsize $1: $(wc -c < "shots/$1.xml" 2>/dev/null)"; }
+          for i in $(seq 1 120); do sleep 5; b=$("$ADB" shell getprop sys.boot_completed | tr -d '\r'); echo "t=$((i*5)) boot=$b"; if [ "$b" = "1" ]; then break; fi; done
+          "$ADB" install -r -g mvplayer.apk 2>&1 | tee shots/install.log || true
+          "$ADB" shell wm size | tee shots/wm.txt || true
+          "$ADB" shell wm density | tee -a shots/wm.txt || true
+          "$ADB" shell settings put secure accessibility_enabled 1 || true
+          "$ADB" shell settings put secure touch_exploration_enabled 1 || true
+          "$ADB" logcat -c || true
+          "$ADB" shell am start -W -n "$PKG/.MainActivity" 2>&1 | tee shots/start.log || true
+          sleep 22
+          cap d01-first || true
+          dump u01 || true
+          "$ADB" shell input keyevent 4 || true
+          sleep 3
+          cap d02-back || true
+          dump u02 || true
+          "$ADB" shell input tap 917 185 || true
+          sleep 4
+          cap d03-gear || true
+          dump u03 || true
+          "$ADB" shell input tap 1013 185 || true
+          sleep 4
+          cap d04-avatar || true
+          dump u04 || true
+          "$ADB" shell dumpsys gfxinfo "$PKG" > shots/gfxinfo.txt 2>&1 || true
+          "$ADB" logcat -d > shots/logcat.txt 2>/dev/null || true
+          (grep -E 'FATAL EXCEPTION|ANR in com.mvplayer|E/flutter' shots/logcat.txt || echo NO_CRASH) > shots/crash.txt 2>&1 || true
+      - name: publish
+        if: always()
+        continue-on-error: true
+        run: |
+          git config user.name android-ci
+          git config user.email ci@mvplayer.local
+          echo "[$(date -u +%H:%M:%S)] publish run=$GITHUB_RUN_ID" >> shots/progress.txt || true
+          ls -laR shots >> shots/progress.txt 2>&1 || true
+          git add -f shots
+          git commit -m "ci: diagnostic artifacts (run $GITHUB_RUN_ID)" || echo "nothing to commit"
+          git push origin ci/android-emulator || echo PUSH_FAILED
