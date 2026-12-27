@@ -14,6 +14,7 @@ env:
   APK_URL: https://aka.doubaocdn.com/s/xWadZxe3vh
   APK_SHA256: 5de42bac7c0cd859c55c8bb49393124d3d1cce10e81e1e62d62214b2d7447d04
   PKG: com.mvplayer.mvplayer
+  ANDROID_AVD_HOME: /home/runner/.android/avd
 
 jobs:
   smoke:
@@ -40,23 +41,23 @@ jobs:
       - name: Install SDK packages
         run: |
           CD="$ANDROID_HOME/cmdline-tools/latest/bin"
-          { echo "sdk root: $ANDROID_HOME"; ls "$ANDROID_HOME"; ls "$CD"; } >> shots/progress.txt 2>&1
           (yes | "$CD/sdkmanager" --licenses > /dev/null 2>&1) || true
           "$CD/sdkmanager" --install "platform-tools" "platforms;android-33" "emulator" \
             "system-images;android-33;google_apis;x86_64" > shots/sdkmanager.log 2>&1
           echo "sdkmanager exit=$?" >> shots/progress.txt
-          tail -3 shots/sdkmanager.log >> shots/progress.txt
 
       - name: Create AVD
         run: |
           CD="$ANDROID_HOME/cmdline-tools/latest/bin"
-          echo no | "$CD/avdmanager" create avd -n smoke -k "system-images;android-33;google_apis;x86_64" -d pixel_5 \
-            > shots/avd.log 2>&1 || echo no | "$CD/avdmanager" create avd -n smoke -k "system-images;android-33;google_apis;x86_64" >> shots/avd.log 2>&1
-          cat shots/avd.log >> shots/progress.txt
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$CD/avdmanager" create avd -n smoke -k "system-images;android-33;google_apis;x86_64" \
+            -d pixel_5 -p "$ANDROID_AVD_HOME/smoke.avd" --force > shots/avd.log 2>&1
+          echo "avdmanager exit=$?" >> shots/progress.txt
+          tail -5 shots/avd.log >> shots/progress.txt
+          { ls -la "$ANDROID_AVD_HOME"; "$ANDROID_HOME/emulator/emulator" -list-avds; } >> shots/progress.txt 2>&1
 
       - name: Boot emulator
         run: |
-          ls "$ANDROID_HOME/emulator/emulator" >> shots/progress.txt 2>&1 || true
           nohup "$ANDROID_HOME/emulator/emulator" -avd smoke -no-window -no-audio -no-snapshot -no-boot-anim \
             -gpu swiftshader_indirect -accel on -memory 2048 > shots/emulator.log 2>&1 &
           adb start-server
