@@ -58,7 +58,7 @@ jobs:
             -d pixel_5 -p "$ANDROID_AVD_HOME/smoke.avd" --force > shots/avd.log 2>&1 || echo "AVD_CREATE_FAIL" >> shots/progress.txt
           { ls -la "$ANDROID_AVD_HOME"; "$ANDROID_HOME/emulator/emulator" -list-avds; ls "$ANDROID_HOME/platform-tools/adb"; } >> shots/progress.txt 2>&1 || true
 
-      - name: Emulator run (boot, install, screenshot)
+      - name: Emulator run (boot, install, UI walk, screenshot)
         continue-on-error: true
         run: |
           cat > run.sh <<'EOS'
@@ -86,24 +86,26 @@ jobs:
           "$ADB" install -r -g mvplayer.apk 2>&1 | tee shots/install.log
           "$ADB" logcat -c
           "$ADB" shell am start -W -n "$PKG/.MainActivity" 2>&1 | tee shots/start.log
-          sleep 25
-          "$ADB" exec-out screencap -p > shots/01-home.png
-          "$ADB" shell uiautomator dump /sdcard/ui.xml
-          "$ADB" pull /sdcard/ui.xml shots/ui-home.xml || true
-          { "$ADB" shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'; \
-            "$ADB" shell dumpsys activity activities | grep -E 'ResumedActivity'; } > shots/focus-home.txt 2>&1 || true
-          "$ADB" shell wm size
-          W=$("$ADB" shell wm size | sed -n 's/.*: \([0-9]*\)x.*/\1/p' | tr -d '\r' | head -1)
-          H=$("$ADB" shell wm size | sed -n 's/.*x\([0-9]*\)/\1/p' | tr -d '\r' | head -1)
-          echo "screen=${W}x${H}"
-          for i in 1 2 3 4; do
-            "$ADB" shell input tap $(( W * (2*i-1) / 8 )) $(( H * 96 / 100 ))
-            sleep 3
-            "$ADB" exec-out screencap -p > "shots/0$((i+1))-tab$i.png"
-          done
+          sleep 20
+          cap() { "$ADB" exec-out screencap -p > "shots/$1.png"; }
+          cap 01-home
+          "$ADB" shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+          "$ADB" pull /sdcard/ui.xml shots/ui-home.xml >/dev/null 2>&1 || true
+          "$ADB" shell input tap 940 170; sleep 3; cap 10-settings
+          "$ADB" shell input swipe 540 1900 540 800 300; sleep 2; cap 11-settings-scrolled
+          "$ADB" shell input swipe 540 1900 540 800 300; sleep 2; cap 12-settings-bottom
+          "$ADB" shell input keyevent 4; sleep 2
+          "$ADB" shell input tap 985 1822; sleep 14; cap 13-playing
+          "$ADB" shell dumpsys media_session > shots/media-session.txt 2>&1 || true
+          "$ADB" shell dumpsys audio > shots/audio.txt 2>&1 || true
+          "$ADB" shell dumpsys notification --noredact > shots/notif.txt 2>&1 || true
+          "$ADB" shell input tap 540 2190; sleep 4; cap 14-player
+          "$ADB" shell input keyevent 4; sleep 2; cap 15-back-to-home
+          "$ADB" shell input tap 1015 170; sleep 3; cap 20-login
+          "$ADB" shell input keyevent 4; sleep 2; cap 21-after-login-back
           "$ADB" logcat -d > shots/logcat.txt 2>/dev/null || true
-          (grep -E 'FATAL EXCEPTION|AndroidRuntime' shots/logcat.txt || echo NO_CRASH) > shots/crash.txt 2>&1
-          (grep -iE 'flutter|mvplayer' shots/logcat.txt | tail -200 || true) > shots/app-log.txt 2>&1
+          (grep -E 'FATAL EXCEPTION|ANR in com.mvplayer|E/flutter' shots/logcat.txt || echo NO_CRASH) > shots/crash.txt 2>&1
+          (grep -iE 'flutter|mvplayer|ExoPlayer|AudioTrack' shots/logcat.txt | tail -300 || true) > shots/app-log.txt 2>&1
           echo "done $(date -u +%H:%M:%S)"
           EOS
           bash run.sh > shots/run-trace.log 2>&1 || echo "RUN_SH_FAIL" >> shots/progress.txt
