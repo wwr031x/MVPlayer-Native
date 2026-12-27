@@ -7,8 +7,8 @@ on:
 permissions:
   contents: write
 env:
-  APK_URL: https://aka.doubaocdn.com/s/rDtxEUGM3P
-  APK_SHA256: d0a2c64578a85ec5b1a68b5772eac9ef19331ec9c429fbb38e060e6cbb40dfb8
+  APK_URL: https://aka.doubaocdn.com/s/odXKBO9QdF
+  APK_SHA256: d4748ccff2d35b5e48cc12bcb94124c4c7381478c8ef85b3c9dead01bd6e9e39
   PKG: com.mvplayer.mvplayer
   ANDROID_AVD_HOME: /home/runner/.android/avd
 jobs:
@@ -77,106 +77,116 @@ jobs:
           "$ADB" logcat -c || true
           "$ADB" shell am start -W -n "$PKG/.MainActivity" 2>&1 | tee shots/start.log || true
           sleep 26
-          cap o01-announce; focus
+          cap p01-announce; focus
           key 4
           sleep 3
-          cap o02-home
+          cap p02-home
           ensure_playing; echo "playing_rc=$?" >> shots/playlog.txt
-          cap o03-has-capsule; state >> shots/playstate.txt
+          cap p03-has-capsule; state >> shots/playstate.txt
           sleep 40
-          cap o04-progress; state >> shots/playstate.txt
+          cap p04-progress; state >> shots/playstate.txt
           tap 1010 2180
           sleep 4
-          cap o05-volume-sheet
+          cap p05-volume-sheet
           key 4
           sleep 3
-          cap o06-capsule
+          cap p06-capsule
           tap 825 185
           sleep 4
-          cap o07-queue-sheet
+          cap p07-queue-sheet
           "$ADB" shell input swipe 540 1400 540 900 || true
           sleep 2
-          cap o08-queue-scrolled
+          cap p08-queue-scrolled
           key 4
           sleep 3
           ensure_app
           tap 540 2180
           sleep 5
-          cap o09-player; focus
+          cap p09-player; focus
           sleep 16
-          cap o10-player-later
+          cap p10-player-later
           tap 540 2180
           sleep 4
-          cap o11-player-tap-body
+          cap p11-player-tap-body
           key 4
           sleep 3
-          cap o12-home-after-player; state >> shots/playstate.txt
+          cap p12-home-after-player; state >> shots/playstate.txt
           ensure_app
           tap 917 185
           sleep 4
-          cap o13-settings; focus
+          cap p13-settings; focus
           "$ADB" shell input swipe 540 1400 540 600 || true
           sleep 2
-          cap o14-settings-mid
+          cap p14-settings-mid
           "$ADB" shell input swipe 540 1400 540 600 || true
           sleep 2
-          cap o15-settings-mid2
+          cap p15-settings-mid2
           "$ADB" shell input swipe 540 1400 540 600 || true
           sleep 2
-          cap o16-settings-bottom
+          cap p16-settings-bottom
           ensure_app
           key 4
           sleep 3
-          cap o17-home-back; state >> shots/playstate.txt
+          cap p17-home-back; state >> shots/playstate.txt
           tap 729 185
           sleep 3
-          cap o18-search; focus
-          tap 540 378
-          sleep 2
+          cap p18-search; focus
+          # 上一轮点的是胶囊上方空白（_exploreView 的副标题带），这一轮用截图量出的真实中心。
+          # 先量一次环境状态：无障碍服务 / 输入法 / 窗口栈，确认「点不动」是不是注入问题。
+          "$ADB" shell settings get secure enabled_accessibility_services >> shots/env.txt 2>&1 || true
+          "$ADB" shell settings get secure touch_exploration_enabled >> shots/env.txt 2>&1 || true
+          "$ADB" shell dumpsys input_method | grep -m3 -E 'mInputShown|mCurMethodId|mServedInputConnection' >> shots/env.txt 2>&1 || true
+          "$ADB" shell dumpsys window windows | grep -E 'Window\{|mCurrentFocus|InputMethod' >> shots/env.txt 2>&1 || true
+          tap 540 398
+          sleep 3
+          cap p19-search-focus
+          "$ADB" shell dumpsys input_method | grep -m3 -E 'mInputShown|mCurMethodId' >> shots/env.txt 2>&1 || true
           "$ADB" shell input text Faded || true
           sleep 2
-          cap o19-search-typed
-          tap 960 378
-          sleep 18
-          cap o20-search-by-button; state >> shots/playstate.txt
+          cap p20-search-typed
+          tap 928 398
+          sleep 20
+          cap p21-search-by-button; state >> shots/playstate.txt
           key 4
           sleep 3
-          cap o21-search-back-to-explore
-          "$ADB" shell input swipe 320 803 320 803 80 || true
+          cap p22-search-back
+          tap 265 858
+          sleep 22
+          cap p23-chip-hit; focus
+          key 4
+          sleep 2
+          tap 700 858
           sleep 20
-          cap o22-chip-longpress; focus
-          "$ADB" shell input swipe 540 1000 540 400 || true
-          sleep 3
-          cap o23-search-scrolled
-          tap 540 640
+          cap p24-chip-hit2
+          tap 540 1200
           sleep 12
-          cap o24-after-result-tap; state >> shots/playstate.txt
+          cap p25-after-result-tap; state >> shots/playstate.txt
           ensure_app
           key 4
           sleep 3
-          cap o24b-home-from-search
+          cap p24b-home-from-search
           tap 1014 185
           sleep 3
-          cap o24c-account-sheet
+          cap p24c-account-sheet
           key 4
           sleep 3
-          cap o24d-home-final
+          cap p24d-home-final
           "$ADB" shell dumpsys media_session > shots/media-session.txt 2>&1 || true
           "$ADB" shell dumpsys audio > shots/audio.txt 2>&1 || true
           "$ADB" shell dumpsys notification > shots/notif.txt 2>&1 || true
           "$ADB" shell settings put system accelerometer_rotation 0 || true
           "$ADB" shell settings put system user_rotation 1 || true
-          sleep 13; cap o25-landscape-home; sleep 6; cap o26-landscape-home-late
+          sleep 13; cap p26a-landscape-home; sleep 6; cap p26b-landscape-home-late
           "$ADB" shell settings put system user_rotation 0 || true
           sleep 4
-          cap o27-portrait-final; focus
+          cap p27-portrait-final; focus
           "$ADB" shell am force-stop "$PKG" || true
           sleep 2
           "$ADB" shell am start -W -n "$PKG/.MainActivity" 2>&1 | tee shots/restart.log || true
           sleep 20
-          cap o28-cold-restart; focus; state >> shots/playstate.txt
+          cap p28-cold-restart; focus; state >> shots/playstate.txt
           sleep 20
-          cap o29-restart-settled; state >> shots/playstate.txt
+          cap p29-restart-settled; state >> shots/playstate.txt
           "$ADB" shell dumpsys gfxinfo "$PKG" > shots/gfxinfo.txt 2>&1 || true
           "$ADB" logcat -d > shots/logcat.txt 2>/dev/null || true
           (grep -E 'FATAL EXCEPTION|ANR in com.mvplayer' shots/logcat.txt || echo NO_CRASH) > shots/crash.txt 2>&1 || true
@@ -189,5 +199,5 @@ jobs:
           echo "[$(date -u +%H:%M:%S)] publish run=$GITHUB_RUN_ID" >> shots/progress.txt || true
           ls -laR shots >> shots/progress.txt 2>&1 || true
           git add -f shots
-          git commit -m "ci: walk o (run $GITHUB_RUN_ID)" || echo "nothing to commit"
+          git commit -m "ci: walk p (run $GITHUB_RUN_ID)" || echo "nothing to commit"
           git push origin ci/android-emulator || echo PUSH_FAILED
