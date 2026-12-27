@@ -306,3 +306,56 @@ drwxr-xr-x 13 runner runner    4096 Dec 27 16:18 ..
 -rw-r--r--  1 runner runner   31997 Dec 27 16:18 sdkmanager.log
 -rw-r--r--  1 runner runner     176 Dec 27 16:20 start.log
 -rw-r--r--  1 runner runner    6750 Dec 27 16:20 ui-home.xml
+crw-rw-rw- 1 root kvm 10, 232 Dec 27 16:29 /dev/kvm
+mvplayer.apk: OK
+error: unexpected argument '-3' found
+
+  tip: to pass '-3' as a value, use '-- -3'
+
+Usage: tail [OPTION]... [FILE]...
+
+For more information, try '--help'.
+[16:32:30] publish run=52137716978
+shots:
+total 15604
+drwxr-xr-x  2 runner runner    4096 Dec 27 16:32 .
+drwxr-xr-x 13 runner runner    4096 Dec 27 16:29 ..
+-rw-r--r--  1 runner runner  520482 Dec 27 16:28 01-home.png
+-rw-r--r--  1 runner runner  681720 Dec 27 16:28 02-tab1.png
+-rw-r--r--  1 runner runner  681720 Dec 27 16:28 03-tab2.png
+-rw-r--r--  1 runner runner  681202 Dec 27 16:28 04-tab3.png
+-rw-r--r--  1 runner runner  681202 Dec 27 16:28 05-tab4.png
+-rw-r--r--  1 runner runner  713677 Dec 27 16:28 10-settings.png
+-rw-r--r--  1 runner runner  713710 Dec 27 16:28 11-settings-scrolled.png
+-rw-r--r--  1 runner runner  714031 Dec 27 16:28 12-settings-bottom.png
+-rw-r--r--  1 runner runner  898347 Dec 27 16:28 13-playing.png
+-rw-r--r--  1 runner runner  897878 Dec 27 16:28 14-player.png
+-rw-r--r--  1 runner runner 1356181 Dec 27 16:28 15-back-to-home.png
+-rw-r--r--  1 runner runner  897228 Dec 27 16:28 20-login.png
+-rw-r--r--  1 runner runner 1356051 Dec 27 16:28 21-after-login-back.png
+-rw-r--r--  1 runner runner   12393 Dec 27 16:28 app-log.txt
+-rw-r--r--  1 runner runner   19357 Dec 27 16:28 audio.txt
+-rw-r--r--  1 runner runner     195 Dec 27 16:30 avd.log
+-rw-r--r--  1 runner runner     100 Dec 27 16:32 crash.txt
+-rw-r--r--  1 runner runner  416414 Dec 27 16:32 d01-first.png
+-rw-r--r--  1 runner runner  288750 Dec 27 16:32 d02-back.png
+-rw-r--r--  1 runner runner  334843 Dec 27 16:32 d03-gear.png
+-rw-r--r--  1 runner runner  271055 Dec 27 16:32 d04-avatar.png
+-rw-r--r--  1 runner runner   13467 Dec 27 16:31 emulator.log
+-rw-r--r--  1 runner runner     564 Dec 27 16:28 focus-home.txt
+-rw-r--r--  1 runner runner    2847 Dec 27 16:32 gfxinfo.txt
+-rw-r--r--  1 runner runner      36 Dec 27 16:31 install.log
+-rw-r--r--  1 runner runner 3322988 Dec 27 16:32 logcat.txt
+-rw-r--r--  1 runner runner    6503 Dec 27 16:28 media-session.txt
+-rw-r--r--  1 runner runner  113505 Dec 27 16:28 notif.txt
+-rw-r--r--  1 runner runner  148745 Dec 27 16:32 progress.txt
+-rw-r--r--  1 runner runner    6247 Dec 27 16:28 run-trace.log
+-rw-r--r--  1 runner runner   31997 Dec 27 16:30 sdk.log
+-rw-r--r--  1 runner runner   31997 Dec 27 16:28 sdkmanager.log
+-rw-r--r--  1 runner runner     176 Dec 27 16:31 start.log
+-rw-r--r--  1 runner runner    7097 Dec 27 16:32 u01.xml
+-rw-r--r--  1 runner runner   10891 Dec 27 16:32 u02.xml
+-rw-r--r--  1 runner runner   23984 Dec 27 16:32 u03.xml
+-rw-r--r--  1 runner runner    7500 Dec 27 16:32 u04.xml
+-rw-r--r--  1 runner runner    6750 Dec 27 16:28 ui-home.xml
+-rw-r--r--  1 runner runner      47 Dec 27 16:31 wm.txt
