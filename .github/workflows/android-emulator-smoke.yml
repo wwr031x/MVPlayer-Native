@@ -7,8 +7,8 @@ on:
 permissions:
   contents: write
 env:
-  APK_URL: https://aka.doubaocdn.com/s/VIhKM9lk4J
-  APK_SHA256: 148b3f8564792262e68032eb85825e03c5bbd4a1f3ca6fa5e864a9aaf4d910f7
+  APK_URL: https://aka.doubaocdn.com/s/wxAWuKcHFN
+  APK_SHA256: 235968f10780e7656981813bb2898a45a7b732363a5404cf5103712c65081400
   PKG: com.mvplayer.mvplayer
   ANDROID_AVD_HOME: /home/runner/.android/avd
 jobs:
@@ -49,84 +49,105 @@ jobs:
           "$ADB" logcat -c || true
           "$ADB" shell am start -W -n "$PKG/.MainActivity" 2>&1 | tee shots/start.log || true
           sleep 24
-          cap j01-announce; focus
+          cap k01-announce; focus
           key 4
           sleep 3
-          cap j02-home
+          cap k02-home
           tap 540 685
           sleep 4
-          cap j03-library-liked; focus
+          cap k03-library-liked; focus
           key 4
           sleep 3
-          cap j04-home-back
+          tap 540 915
+          sleep 4
+          cap k04-library-local; focus
+          key 4
+          sleep 3
+          cap k05-home-back
           tap 540 1300
           sleep 12
-          cap j05-play-stayhome
+          cap k06-play-stayhome
           sleep 45
-          cap j06-progress
+          cap k07-progress
           tap 1010 2180
           sleep 4
-          cap j07-volume-sheet
+          cap k08-volume-sheet
           key 4
           sleep 3
-          cap j08-volume-closed
+          cap k09-volume-closed
           tap 825 185
           sleep 4
-          cap j09-queue-sheet
+          cap k10-queue-sheet
           key 4
           sleep 3
-          cap j10-queue-closed
+          cap k11-queue-closed
           tap 540 2180
           sleep 5
-          cap j11-player; focus
-          sleep 25
-          cap j12-player-later
-          "$ADB" shell dumpsys media_session > shots/media-session.txt 2>&1 || true
-          "$ADB" shell dumpsys audio > shots/audio.txt 2>&1 || true
-          "$ADB" shell dumpsys notification > shots/notif.txt 2>&1 || true
-          "$ADB" shell settings put system accelerometer_rotation 0 || true
-          "$ADB" shell settings put system user_rotation 1 || true
-          sleep 5; cap j13-landscape-player
-          "$ADB" shell settings put system user_rotation 0 || true
-          sleep 4
+          cap k12-player; focus
+          sleep 20
+          cap k13-player-later
           key 4
           sleep 3
-          cap j14-back-home; focus
-          "$ADB" shell settings put system user_rotation 1 || true
-          sleep 5; cap j15-landscape-home
-          "$ADB" shell settings put system user_rotation 0 || true
-          sleep 4; cap j16-portrait; focus
+          cap k14-home-after-player
+          tap 917 185
+          sleep 3
+          cap k15-settings; focus
+          "$ADB" shell input swipe 540 1600 540 400 || true
+          sleep 2
+          cap k16-settings-mid
+          "$ADB" shell input swipe 540 1600 540 400 || true
+          sleep 2
+          cap k17-settings-mid2
+          "$ADB" shell input swipe 540 1600 540 400 || true
+          sleep 2
+          cap k18-settings-bottom
+          "$ADB" shell input swipe 540 1600 540 400 || true
+          sleep 2
+          cap k19-settings-bottom2
+          key 4
+          sleep 2
           tap 729 185
           sleep 3
-          cap j17-search; focus
+          cap k20-search; focus
           tap 540 300
           sleep 2
           "$ADB" shell input text "zhoujielun" || true
           sleep 1
           key 66
           sleep 12
-          cap j18-search-results
+          cap k21-search-results
           "$ADB" shell input swipe 540 900 540 300 || true
           sleep 3
-          cap j19-search-scrolled
-          key 4
-          sleep 3
-          tap 917 185
-          sleep 3
-          cap j20-settings; focus
-          "$ADB" shell input swipe 540 1600 540 500 || true
-          sleep 2
-          "$ADB" shell input swipe 540 1600 540 500 || true
-          sleep 3
-          cap j21-settings-scrolled
+          cap k22-search-scrolled
           key 4
           sleep 2
           tap 1014 185
           sleep 3
-          cap j22-account-sheet
+          cap k23-account-sheet
           key 4
           sleep 2
-          cap j23-home-final; focus
+          tap 540 2180
+          sleep 4
+          cap k24-player-again
+          tap 540 2180
+          sleep 6
+          cap k25-player-tap-bottom
+          "$ADB" shell dumpsys media_session > shots/media-session.txt 2>&1 || true
+          "$ADB" shell dumpsys audio > shots/audio.txt 2>&1 || true
+          "$ADB" shell dumpsys notification > shots/notif.txt 2>&1 || true
+          key 4
+          sleep 3
+          "$ADB" shell settings put system accelerometer_rotation 0 || true
+          "$ADB" shell settings put system user_rotation 1 || true
+          sleep 5; cap k26-landscape-home
+          "$ADB" shell settings put system user_rotation 0 || true
+          sleep 4
+          cap k27-portrait-final; focus
+          "$ADB" shell am force-stop "$PKG" || true
+          sleep 2
+          "$ADB" shell am start -W -n "$PKG/.MainActivity" 2>&1 | tee shots/restart.log || true
+          sleep 18
+          cap k28-cold-restart; focus
           "$ADB" shell dumpsys gfxinfo "$PKG" > shots/gfxinfo.txt 2>&1 || true
           "$ADB" logcat -d > shots/logcat.txt 2>/dev/null || true
           (grep -E 'FATAL EXCEPTION|ANR in com.mvplayer|E/flutter' shots/logcat.txt || echo NO_CRASH) > shots/crash.txt 2>&1 || true
@@ -139,5 +160,5 @@ jobs:
           echo "[$(date -u +%H:%M:%S)] publish run=$GITHUB_RUN_ID" >> shots/progress.txt || true
           ls -laR shots >> shots/progress.txt 2>&1 || true
           git add -f shots
-          git commit -m "ci: walk j (run $GITHUB_RUN_ID)" || echo "nothing to commit"
+          git commit -m "ci: walk k (run $GITHUB_RUN_ID)" || echo "nothing to commit"
           git push origin ci/android-emulator || echo PUSH_FAILED
