@@ -9,12 +9,13 @@ void main() {
       final client = overrides.createHttpClient(null);
       addTearDown(client.close);
       expect(client.userAgent, kDesktopUserAgent);
+      expect(client.userAgent, contains('Mozilla/5.0'));
+      expect(client.userAgent, isNot(contains('Dart')));
     });
 
     test('桌面 UA 常量与各平台 UA 约定一致', () {
-      expect(kDesktopUserAgent, contains('Mozilla/5.0'));
       expect(kDesktopUserAgent, contains('Chrome/'));
-      expect(kDesktopUserAgent.contains('Dart/'), isFalse);
+      expect(kDesktopUserAgent, contains('Windows NT 10.0'));
     });
   });
 }
