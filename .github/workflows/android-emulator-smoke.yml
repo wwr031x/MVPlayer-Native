@@ -39,22 +39,24 @@ jobs:
 
       - name: Install SDK packages
         run: |
-          echo "sdk root: $ANDROID_HOME" >> shots/progress.txt
-          (yes | sdkmanager --licenses > /dev/null 2>&1) || true
-          sdkmanager --install "platform-tools" "platforms;android-33" "emulator" "system-images;android-33;google_apis;x86_64" \
-            > shots/sdkmanager.log 2>&1
+          CD="$ANDROID_HOME/cmdline-tools/latest/bin"
+          { echo "sdk root: $ANDROID_HOME"; ls "$ANDROID_HOME"; ls "$CD"; } >> shots/progress.txt 2>&1
+          (yes | "$CD/sdkmanager" --licenses > /dev/null 2>&1) || true
+          "$CD/sdkmanager" --install "platform-tools" "platforms;android-33" "emulator" \
+            "system-images;android-33;google_apis;x86_64" > shots/sdkmanager.log 2>&1
           echo "sdkmanager exit=$?" >> shots/progress.txt
-          tail -5 shots/sdkmanager.log >> shots/progress.txt
+          tail -3 shots/sdkmanager.log >> shots/progress.txt
 
       - name: Create AVD
         run: |
-          echo no | avdmanager create avd -n smoke -k "system-images;android-33;google_apis;x86_64" -d pixel_5 \
-            > shots/avd.log 2>&1
-          echo "avdmanager exit=$?" >> shots/progress.txt
+          CD="$ANDROID_HOME/cmdline-tools/latest/bin"
+          echo no | "$CD/avdmanager" create avd -n smoke -k "system-images;android-33;google_apis;x86_64" -d pixel_5 \
+            > shots/avd.log 2>&1 || echo no | "$CD/avdmanager" create avd -n smoke -k "system-images;android-33;google_apis;x86_64" >> shots/avd.log 2>&1
           cat shots/avd.log >> shots/progress.txt
 
       - name: Boot emulator
         run: |
+          ls "$ANDROID_HOME/emulator/emulator" >> shots/progress.txt 2>&1 || true
           nohup "$ANDROID_HOME/emulator/emulator" -avd smoke -no-window -no-audio -no-snapshot -no-boot-anim \
             -gpu swiftshader_indirect -accel on -memory 2048 > shots/emulator.log 2>&1 &
           adb start-server
