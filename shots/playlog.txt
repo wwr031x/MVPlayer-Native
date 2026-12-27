@@ -3,3 +3,8 @@ app focused
 tap 988,1682 ->     state=null
 app focused
 tap 320,803 ->     state=null
+playing_rc=1
+app focused
+app focused
+app focused
+app focused

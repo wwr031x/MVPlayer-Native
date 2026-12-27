@@ -1,0 +1,3 @@
++ grep -E 'FATAL EXCEPTION|ANR in com.mvplayer' shots/logcat.txt
++ echo NO_CRASH
+NO_CRASH

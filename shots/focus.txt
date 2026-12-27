@@ -1,1 +1,6 @@
-  mCurrentFocus=Window{17a919c u0 com.mvplayer.mvplayer/com.mvplayer.mvplayer.MainActivity}
+  mCurrentFocus=Window{dadecc8 u0 com.mvplayer.mvplayer/com.mvplayer.mvplayer.MainActivity}
+  mCurrentFocus=Window{dadecc8 u0 com.mvplayer.mvplayer/com.mvplayer.mvplayer.MainActivity}
+  mCurrentFocus=Window{dadecc8 u0 com.mvplayer.mvplayer/com.mvplayer.mvplayer.MainActivity}
+  mCurrentFocus=Window{dadecc8 u0 com.mvplayer.mvplayer/com.mvplayer.mvplayer.MainActivity}
+  mCurrentFocus=Window{dadecc8 u0 com.mvplayer.mvplayer/com.mvplayer.mvplayer.MainActivity}
+  mCurrentFocus=Window{b26a7f6 u0 com.mvplayer.mvplayer/com.mvplayer.mvplayer.MainActivity}
