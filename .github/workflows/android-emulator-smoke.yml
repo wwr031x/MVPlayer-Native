@@ -53,49 +53,60 @@ jobs:
           echo no | "$CD/avdmanager" create avd -n smoke -k "system-images;android-33;google_apis;x86_64" \
             -d pixel_5 -p "$ANDROID_AVD_HOME/smoke.avd" --force > shots/avd.log 2>&1
           echo "avdmanager exit=$?" >> shots/progress.txt
-          tail -5 shots/avd.log >> shots/progress.txt
-          { ls -la "$ANDROID_AVD_HOME"; "$ANDROID_HOME/emulator/emulator" -list-avds; } >> shots/progress.txt 2>&1
+          { ls -la "$ANDROID_AVD_HOME"; "$ANDROID_HOME/emulator/emulator" -list-avds; which adb; } >> shots/progress.txt 2>&1
 
-      - name: Boot emulator
+      - name: Emulator run (boot, install, screenshot)
+        continue-on-error: true
         run: |
-          nohup "$ANDROID_HOME/emulator/emulator" -avd smoke -no-window -no-audio -no-snapshot -no-boot-anim \
-            -gpu swiftshader_indirect -accel on -memory 2048 > shots/emulator.log 2>&1 &
-          adb start-server
-          for i in $(seq 1 100); do
+          cat > run.sh <<'EOS'
+          #!/usr/bin/env bash
+          set -x
+          ADB="$ANDROID_HOME/platform-tools/adb"
+          echo "start $(date -u +%H:%M:%S)"
+          "$ANDROID_HOME/emulator/emulator" -avd smoke -no-window -no-audio -no-snapshot -no-boot-anim \
+            -gpu swiftshader_indirect -memory 2048 -no-metrics > shots/emulator.log 2>&1 &
+          EMU_PID=$!
+          echo "emulator pid=$EMU_PID"
+          "$ADB" start-server
+          BOOTED=0
+          for i in $(seq 1 120); do
             sleep 5
-            b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
-            echo "t=$((i*5))s boot=${b:-none}" >> shots/boot.txt
-            [ "$b" = "1" ] && break
+            b=$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            echo "t=$((i*5))s boot=${b:-none}"
+            if [ "$b" = "1" ]; then BOOTED=1; break; fi
+            if ! kill -0 $EMU_PID 2>/dev/null; then echo "EMULATOR_DIED"; tail -30 shots/emulator.log; break; fi
           done
-          adb devices >> shots/progress.txt
-          tail -40 shots/emulator.log >> shots/progress.txt
-
-      - name: Install and launch
-        run: |
-          adb shell getprop ro.build.version.sdk >> shots/progress.txt
-          adb install -r -g mvplayer.apk > shots/install.log 2>&1
-          echo "install exit=$?" >> shots/progress.txt
-          cat shots/install.log >> shots/progress.txt
-          adb logcat -c || true
-          adb shell am start -W -n "$PKG/.MainActivity" >> shots/progress.txt 2>&1
+          echo "BOOTED=$BOOTED"
+          "$ADB" devices
+          if [ "$BOOTED" != "1" ]; then tail -40 shots/emulator.log; echo "BOOT_FAIL"; exit 1; fi
+          "$ADB" shell getprop ro.build.version.sdk
+          "$ADB" install -r -g mvplayer.apk 2>&1 | tee shots/install.log
+          "$ADB" logcat -c
+          "$ADB" shell am start -W -n "$PKG/.MainActivity" 2>&1 | tee shots/start.log
           sleep 25
-          adb exec-out screencap -p > shots/01-home.png 2>/dev/null || true
-          adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1 || true
-          adb pull /sdcard/ui.xml shots/ui-home.xml > /dev/null 2>&1 || true
-          { adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'; adb shell dumpsys activity activities | grep -E 'ResumedActivity'; } > shots/focus-home.txt 2>&1 || true
-          adb shell wm size >> shots/progress.txt
-          W=$(adb shell wm size | sed -n 's/.*: \([0-9]*\)x.*/\1/p' | tr -d '\r' | head -1)
-          H=$(adb shell wm size | sed -n 's/.*x\([0-9]*\)/\1/p' | tr -d '\r' | head -1)
-          echo "screen=${W}x${H}" >> shots/progress.txt
+          "$ADB" exec-out screencap -p > shots/01-home.png
+          "$ADB" shell uiautomator dump /sdcard/ui.xml
+          "$ADB" pull /sdcard/ui.xml shots/ui-home.xml || true
+          { "$ADB" shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'; \
+            "$ADB" shell dumpsys activity activities | grep -E 'ResumedActivity'; } > shots/focus-home.txt 2>&1 || true
+          "$ADB" shell wm size
+          W=$("$ADB" shell wm size | sed -n 's/.*: \([0-9]*\)x.*/\1/p' | tr -d '\r' | head -1)
+          H=$("$ADB" shell wm size | sed -n 's/.*x\([0-9]*\)/\1/p' | tr -d '\r' | head -1)
+          echo "screen=${W}x${H}"
           for i in 1 2 3 4; do
-            adb shell input tap $(( W * (2*i-1) / 8 )) $(( H * 96 / 100 ))
+            "$ADB" shell input tap $(( W * (2*i-1) / 8 )) $(( H * 96 / 100 ))
             sleep 3
-            adb exec-out screencap -p > "shots/0$((i+1))-tab$i.png" 2>/dev/null || true
+            "$ADB" exec-out screencap -p > "shots/0$((i+1))-tab$i.png"
           done
-          adb logcat -d > shots/logcat.txt 2>/dev/null || true
+          "$ADB" logcat -d > shots/logcat.txt 2>/dev/null || true
           (grep -E 'FATAL EXCEPTION|AndroidRuntime' shots/logcat.txt || echo NO_CRASH) > shots/crash.txt 2>&1
           (grep -iE 'flutter|mvplayer' shots/logcat.txt | tail -200 || true) > shots/app-log.txt 2>&1
-          echo "[$(date -u +%H:%M:%S)] smoke done" >> shots/progress.txt
+          echo "done $(date -u +%H:%M:%S)"
+          EOS
+          chmod +x run.sh
+          bash run.sh > shots/run-trace.log 2>&1
+          echo "run.sh exit=$?" >> shots/progress.txt
+          tail -25 shots/run-trace.log >> shots/progress.txt 2>&1 || true
 
       - name: Publish artifacts
         if: always()
@@ -106,4 +117,4 @@ jobs:
           ls -laR shots >> shots/progress.txt 2>&1 || true
           git add -f shots || true
           git commit -m "ci: emulator smoke artifacts (run $GITHUB_RUN_ID)" || echo "nothing to commit"
-          git push origin HEAD:ci/android-emulator || echo "PUSH_FAILED"
+          git push origin ci/android-emulator || echo "PUSH_FAILED"
