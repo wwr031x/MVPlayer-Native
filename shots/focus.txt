@@ -1,6 +1,1 @@
-  mCurrentFocus=Window{256464 u0 com.mvplayer.mvplayer/com.mvplayer.mvplayer.MainActivity}
-  mCurrentFocus=Window{af982ce u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}
-  mCurrentFocus=Window{af982ce u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}
-  mCurrentFocus=Window{af982ce u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}
-  mCurrentFocus=Window{647a482 u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}
-  mCurrentFocus=Window{fb19082 u0 com.mvplayer.mvplayer/com.mvplayer.mvplayer.MainActivity}
+  mCurrentFocus=Window{17a919c u0 com.mvplayer.mvplayer/com.mvplayer.mvplayer.MainActivity}

@@ -1,6 +1,0 @@
-    state=null
-    state=null
-    state=null
-    state=null
-    state=null
-    state=null

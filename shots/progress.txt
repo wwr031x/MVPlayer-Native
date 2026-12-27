@@ -1,51 +1,17 @@
 mvplayer.apk: OK
--rw-r--r-- 1 runner runner 56398390 Dec 27 19:46 mvplayer.apk
-[19:53:18] publish run=52161935987
+[20:01:56] publish run=52163288595
 shots:
-total 29792
-drwxr-xr-x  2 runner runner    4096 Dec 27 19:53 .
-drwxr-xr-x 13 runner runner    4096 Dec 27 19:46 ..
--rw-r--r--  1 runner runner   18343 Dec 27 19:52 audio.txt
--rw-r--r--  1 runner runner     195 Dec 27 19:48 avd.log
--rw-r--r--  1 runner runner     266 Dec 27 19:53 crash.txt
--rw-r--r--  1 runner runner   13467 Dec 27 19:48 emulator.log
--rw-r--r--  1 runner runner     715 Dec 27 19:52 focus.txt
--rw-r--r--  1 runner runner    2850 Dec 27 19:53 gfxinfo.txt
--rw-r--r--  1 runner runner      36 Dec 27 19:48 install.log
--rw-r--r--  1 runner runner  533411 Dec 27 19:49 l01-announce.png
--rw-r--r--  1 runner runner  762640 Dec 27 19:49 l02-home.png
--rw-r--r--  1 runner runner  763009 Dec 27 19:49 l03-play-stayhome.png
--rw-r--r--  1 runner runner  762069 Dec 27 19:50 l04-progress.png
--rw-r--r--  1 runner runner  762069 Dec 27 19:50 l05-volume-sheet.png
--rw-r--r--  1 runner runner 1356456 Dec 27 19:50 l06-volume-closed.png
--rw-r--r--  1 runner runner 1356456 Dec 27 19:50 l07-queue-sheet.png
--rw-r--r--  1 runner runner  287316 Dec 27 19:50 l08-queue-scrolled.png
--rw-r--r--  1 runner runner  131090 Dec 27 19:50 l09-player.png
--rw-r--r--  1 runner runner  130626 Dec 27 19:51 l10-player-later.png
--rw-r--r--  1 runner runner 1355987 Dec 27 19:51 l11-home-after-player.png
--rw-r--r--  1 runner runner 1355987 Dec 27 19:51 l12-settings.png
--rw-r--r--  1 runner runner  286392 Dec 27 19:51 l13-settings-mid.png
--rw-r--r--  1 runner runner  270982 Dec 27 19:51 l14-settings-mid2.png
--rw-r--r--  1 runner runner  270982 Dec 27 19:51 l15-settings-bottom.png
--rw-r--r--  1 runner runner 1355987 Dec 27 19:51 l16-home-back.png
--rw-r--r--  1 runner runner 1355987 Dec 27 19:51 l17-search.png
--rw-r--r--  1 runner runner 1356172 Dec 27 19:51 l18-search-results.png
--rw-r--r--  1 runner runner  286759 Dec 27 19:51 l19-search-scrolled.png
--rw-r--r--  1 runner runner  286759 Dec 27 19:51 l20-after-result-tap.png
--rw-r--r--  1 runner runner 1356634 Dec 27 19:52 l21-home-from-search.png
--rw-r--r--  1 runner runner 1356634 Dec 27 19:52 l22-account-sheet.png
--rw-r--r--  1 runner runner  131064 Dec 27 19:52 l23-player-again.png
--rw-r--r--  1 runner runner 1358010 Dec 27 19:52 l24-player-tap-bottom.png
--rw-r--r--  1 runner runner 1358010 Dec 27 19:52 l25-landscape-home.png
--rw-r--r--  1 runner runner 1358010 Dec 27 19:52 l26-portrait-final.png
--rw-r--r--  1 runner runner  770782 Dec 27 19:52 l27-cold-restart.png
--rw-r--r--  1 runner runner  771319 Dec 27 19:53 l28-restart-settled.png
--rw-r--r--  1 runner runner 6692434 Dec 27 19:53 logcat.txt
--rw-r--r--  1 runner runner    5417 Dec 27 19:52 media-session.txt
--rw-r--r--  1 runner runner  113042 Dec 27 19:52 notif.txt
--rw-r--r--  1 runner runner      90 Dec 27 19:53 playstate.txt
--rw-r--r--  1 runner runner     114 Dec 27 19:53 progress.txt
--rw-r--r--  1 runner runner     176 Dec 27 19:52 restart.log
--rw-r--r--  1 runner runner   31997 Dec 27 19:48 sdk.log
--rw-r--r--  1 runner runner     176 Dec 27 19:48 start.log
--rw-r--r--  1 runner runner      25 Dec 27 19:48 wm.txt
+total 916
+drwxr-xr-x  2 runner runner   4096 Dec 27 20:01 .
+drwxr-xr-x 13 runner runner   4096 Dec 27 19:58 ..
+-rw-r--r--  1 runner runner    195 Dec 27 20:00 avd.log
+-rw-r--r--  1 runner runner  13425 Dec 27 20:00 emulator.log
+-rw-r--r--  1 runner runner     92 Dec 27 20:01 focus.txt
+-rw-r--r--  1 runner runner     36 Dec 27 20:00 install.log
+-rw-r--r--  1 runner runner 512130 Dec 27 20:01 m01-announce.png
+-rw-r--r--  1 runner runner 332517 Dec 27 20:01 m02-home.png
+-rw-r--r--  1 runner runner    116 Dec 27 20:01 playlog.txt
+-rw-r--r--  1 runner runner     52 Dec 27 20:01 progress.txt
+-rw-r--r--  1 runner runner  31997 Dec 27 19:59 sdk.log
+-rw-r--r--  1 runner runner    176 Dec 27 20:00 start.log
+-rw-r--r--  1 runner runner     25 Dec 27 20:00 wm.txt

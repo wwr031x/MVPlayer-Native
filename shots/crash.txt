@@ -1,3 +1,0 @@
-+ grep -E 'FATAL EXCEPTION|ANR in com.mvplayer|E/flutter' shots/logcat.txt
-12-27 19:52:14.870   983  2044 E AndroidRuntime: FATAL EXCEPTION: com.google.android.googlequicksearchbox
-12-27 19:52:15.092  1602  7371 E AndroidRuntime: FATAL EXCEPTION: aiai-echo-search-5
