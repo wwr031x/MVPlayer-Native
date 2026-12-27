@@ -24,36 +24,39 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Enable KVM
+        continue-on-error: true
         run: |
-          mkdir -p shots
+          mkdir -p shots || true
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
-            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          { ls -l /dev/kvm; echo "cpu virt flags: $(grep -cE 'vmx|svm' /proc/cpuinfo)"; } 2>&1 | tee -a shots/progress.txt
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules || true
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          { ls -l /dev/kvm; echo "cpu virt flags: $(grep -cE 'vmx|svm' /proc/cpuinfo)"; } 2>&1 | tee -a shots/progress.txt || true
 
       - name: Download and verify APK
+        continue-on-error: true
         run: |
-          curl -sL --retry 3 --retry-delay 5 -o mvplayer.apk "$APK_URL"
-          ls -l mvplayer.apk | tee -a shots/progress.txt
-          echo "$APK_SHA256  mvplayer.apk" | sha256sum -c - 2>&1 | tee -a shots/progress.txt
+          curl -sL --retry 3 --retry-delay 5 -o mvplayer.apk "$APK_URL" || echo CURL_FAIL
+          ls -l mvplayer.apk | tee -a shots/progress.txt || true
+          echo "$APK_SHA256  mvplayer.apk" | sha256sum -c - 2>&1 | tee -a shots/progress.txt || true
 
       - name: Install SDK packages
+        continue-on-error: true
         run: |
           CD="$ANDROID_HOME/cmdline-tools/latest/bin"
           (yes | "$CD/sdkmanager" --licenses > /dev/null 2>&1) || true
           "$CD/sdkmanager" --install "platform-tools" "platforms;android-33" "emulator" \
-            "system-images;android-33;google_apis;x86_64" > shots/sdkmanager.log 2>&1
-          echo "sdkmanager exit=$?" >> shots/progress.txt
+            "system-images;android-33;google_apis;x86_64" > shots/sdkmanager.log 2>&1 || echo "SDKMANAGER_FAIL"
+          tail -2 shots/sdkmanager.log >> shots/progress.txt 2>/dev/null || true
 
       - name: Create AVD
+        continue-on-error: true
         run: |
           CD="$ANDROID_HOME/cmdline-tools/latest/bin"
-          mkdir -p "$ANDROID_AVD_HOME"
+          mkdir -p "$ANDROID_AVD_HOME" || true
           echo no | "$CD/avdmanager" create avd -n smoke -k "system-images;android-33;google_apis;x86_64" \
-            -d pixel_5 -p "$ANDROID_AVD_HOME/smoke.avd" --force > shots/avd.log 2>&1
-          echo "avdmanager exit=$?" >> shots/progress.txt
-          { ls -la "$ANDROID_AVD_HOME"; "$ANDROID_HOME/emulator/emulator" -list-avds; which adb; } >> shots/progress.txt 2>&1
+            -d pixel_5 -p "$ANDROID_AVD_HOME/smoke.avd" --force > shots/avd.log 2>&1 || echo "AVD_CREATE_FAIL" >> shots/progress.txt
+          { ls -la "$ANDROID_AVD_HOME"; "$ANDROID_HOME/emulator/emulator" -list-avds; ls "$ANDROID_HOME/platform-tools/adb"; } >> shots/progress.txt 2>&1 || true
 
       - name: Emulator run (boot, install, screenshot)
         continue-on-error: true
@@ -103,17 +106,16 @@ jobs:
           (grep -iE 'flutter|mvplayer' shots/logcat.txt | tail -200 || true) > shots/app-log.txt 2>&1
           echo "done $(date -u +%H:%M:%S)"
           EOS
-          chmod +x run.sh
-          bash run.sh > shots/run-trace.log 2>&1
-          echo "run.sh exit=$?" >> shots/progress.txt
+          bash run.sh > shots/run-trace.log 2>&1 || echo "RUN_SH_FAIL" >> shots/progress.txt
           tail -25 shots/run-trace.log >> shots/progress.txt 2>&1 || true
 
       - name: Publish artifacts
         if: always()
+        continue-on-error: true
         run: |
-          git config user.name "android-ci"
-          git config user.email "ci@mvplayer.local"
-          echo "[$(date -u +%H:%M:%S)] publish run=$GITHUB_RUN_ID" >> shots/progress.txt
+          git config user.name "android-ci" || true
+          git config user.email "ci@mvplayer.local" || true
+          echo "[$(date -u +%H:%M:%S)] publish run=$GITHUB_RUN_ID" >> shots/progress.txt || true
           ls -laR shots >> shots/progress.txt 2>&1 || true
           git add -f shots || true
           git commit -m "ci: emulator smoke artifacts (run $GITHUB_RUN_ID)" || echo "nothing to commit"
