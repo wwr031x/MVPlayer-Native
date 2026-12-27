@@ -13,7 +13,7 @@ import 'qishui_api.dart';
 String _decodeLoose(String body) {
   var s = body.trim();
   if (s.startsWith('\uFEFF')) s = s.substring(1);
-  // JSONP 兜底：callback({...});
+  // JSONP 兑底：callback({...});
   if (s.isNotEmpty && s[0] != '{' && s[0] != '[') {
     final start = s.indexOf('{');
     final end = s.lastIndexOf('}');
@@ -531,6 +531,36 @@ class QQPlatform implements MusicPlatform {
 
   @override
   Future<List<Song>> search(String keyword, {int limit = 12}) async {
+    // 主通道：c.y.qq.com 综合搜索，字段最全，但会偶发 500（服务端限流/风控）。
+    Object? primaryError;
+    try {
+      final out = await _searchByCgi(keyword, limit: limit);
+      if (out.isNotEmpty) return out;
+    } catch (e) {
+      primaryError = e;
+    }
+    // 兑底 1：smartbox 联想搜索（主通道 500 时仍稳定可用），再批量补详情拿封面/时长/媒体 mid。
+    try {
+      final out = await _searchBySmartbox(keyword, limit: limit);
+      if (out.isNotEmpty) return out;
+    } catch (e) {
+      primaryError ??= e;
+    }
+    // 兑底 2：musicu 移动端搜索（部分网络环境下只有这条通道能出结果）。
+    try {
+      final out = await _searchByMusicU(keyword, limit: limit);
+      if (out.isNotEmpty) return out;
+    } catch (e) {
+      primaryError ??= e;
+    }
+    if (primaryError != null) {
+      throw HttpFetchException(
+          'QQ音乐搜索暂时不可用（$primaryError），备用通道也没有结果；可先切换到网易云搜索');
+    }
+    return const <Song>[];
+  }
+
+  Future<List<Song>> _searchByCgi(String keyword, {required int limit}) async {
     final url = 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp'
         '?w=${Uri.encodeQueryComponent(keyword)}&format=json&p=1&n=$limit&cr=1&new_json=1';
     final res = await httpGet(url, headers: _headers());
@@ -541,31 +571,112 @@ class QQPlatform implements MusicPlatform {
     final list = _asList(_asMap(_asMap(root['data'])['song'])['list']);
     final out = <Song>[];
     for (final raw in list) {
-      final m = _asMap(raw);
-      final mid = '${m['mid'] ?? ''}'.trim();
-      if (mid.isEmpty) continue;
-      final album = _asMap(m['album']);
-      final albumMid = '${album['mid'] ?? ''}'.trim();
-      final pay = _asMap(m['pay']);
-      final payPlay = (pay['payplay'] as num?)?.toInt() ?? (pay['pay_play'] as num?)?.toInt() ?? 0;
-      final fileInfo = _asMap(m['file']);
-      final mediaMid = '${m['media_mid'] ?? fileInfo['media_mid'] ?? fileInfo['strMediaMid'] ?? ''}'.trim();
-      out.add(Song(
-        id: mid,
-        source: MusicSource.qq,
-        title: '${m['name'] ?? m['title'] ?? '未知歌曲'}'.trim(),
-        artist: _joinArtists(m['singer']),
-        album: '${album['name'] ?? ''}'.trim(),
-        coverUrl: albumMid.isEmpty
-            ? null
-            : 'https://y.gtimg.cn/music/photo_new/T002R300x300M000$albumMid.jpg',
-        duration: Duration(seconds: (m['interval'] as num?)?.toInt() ?? 0),
-        vip: payPlay != 0,
-        playable: true,
-        mediaMid: mediaMid.isEmpty ? null : mediaMid,
-      ));
+      final song = _songFromTrack(_asMap(raw), null);
+      if (song != null) out.add(song);
     }
     return out;
+  }
+
+  /// smartbox 只返回 名称/歌手/songmid，需要再批量查一次详情才有封面、时长与媒体 mid。
+  Future<List<Song>> _searchBySmartbox(String keyword, {required int limit}) async {
+    if (limit <= 0) return const <Song>[];
+    final url = 'https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg'
+        '?key=${Uri.encodeQueryComponent(keyword)}&format=json';
+    final res = await httpGet(url, headers: _headers());
+    if (res.statusCode != 200) {
+      throw HttpFetchException('QQ音乐联想搜索返回 ${res.statusCode}');
+    }
+    final root = _asMap(jsonDecode(_decodeLoose(res.text)));
+    final items = _asList(_asMap(_asMap(root['data'])['song'])['itemlist']);
+    final mids = <String>[];
+    for (final raw in items) {
+      final mid = '${_asMap(raw)['mid'] ?? ''}'.trim();
+      if (mid.isNotEmpty && !mids.contains(mid)) mids.add(mid);
+      if (mids.length >= limit) break;
+    }
+    if (mids.isEmpty) return const <Song>[];
+    return _songDetailsBatch(mids);
+  }
+
+  /// 一次请求批量取多首歌详情：musicu 支持 req_0/req_1/... 多模块并行，避免 N 次往返。
+  Future<List<Song>> _songDetailsBatch(List<String> mids) async {
+    final body = <String, dynamic>{
+      'comm': {'ct': 24, 'cv': 0},
+    };
+    for (var i = 0; i < mids.length; i++) {
+      body['req_$i'] = {
+        'module': 'music.pf_song_detail_svr',
+        'method': 'get_song_detail',
+        'param': {'song_mid': mids[i]},
+      };
+    }
+    final text = await _musicUPost(jsonEncode(body));
+    final root = _asMap(jsonDecode(_decodeLoose(text)));
+    final out = <Song>[];
+    for (var i = 0; i < mids.length; i++) {
+      final track = _asMap(_asMap(_asMap(root['req_$i'])['data'])['track_info']);
+      if (track.isEmpty) continue;
+      final song = _songFromTrack(track, mids[i]);
+      if (song != null) out.add(song);
+    }
+    return out;
+  }
+
+  Future<List<Song>> _searchByMusicU(String keyword, {required int limit}) async {
+    final body = jsonEncode({
+      'comm': {'ct': 24, 'cv': 0},
+      'req_1': {
+        'module': 'music.search.SearchCgiService',
+        'method': 'DoSearchForQQMusicMobile',
+        'param': {
+          'query': keyword,
+          'num_per_page': limit,
+          'page_num': 1,
+          'search_type': 0,
+          'grp': 1,
+        },
+      },
+    });
+    final text = await _musicUPost(body);
+    final root = _asMap(jsonDecode(_decodeLoose(text)));
+    final box = _asMap(_asMap(_asMap(root['req_1'])['data'])['body'])['item_song'];
+    final list = box is Map ? _asList(_asMap(box)['list']) : _asList(box);
+    final out = <Song>[];
+    for (final raw in list) {
+      final song = _songFromTrack(_asMap(raw), null);
+      if (song != null) out.add(song);
+    }
+    return out;
+  }
+
+  /// 把 QQ 的 track 结构（综合搜索 / 详情接口 / 移动搜索）统一转成 [Song]。
+  Song? _songFromTrack(Map<String, dynamic> m, String? fallbackMid) {
+    final mid = '${m['mid'] ?? fallbackMid ?? ''}'.trim();
+    if (mid.isEmpty) return null;
+    final title = '${m['name'] ?? m['title'] ?? ''}'.trim();
+    if (title.isEmpty) return null;
+    final album = _asMap(m['album']);
+    final albumMid = '${album['mid'] ?? ''}'.trim();
+    final pay = _asMap(m['pay']);
+    final payPlay =
+        (pay['payplay'] as num?)?.toInt() ?? (pay['pay_play'] as num?)?.toInt() ?? 0;
+    final fileInfo = _asMap(m['file']);
+    final mediaMid =
+        '${m['media_mid'] ?? fileInfo['media_mid'] ?? fileInfo['strMediaMid'] ?? ''}'.trim();
+    return Song(
+      id: mid,
+      source: MusicSource.qq,
+      title: title,
+      artist: _joinArtists(m['singer']),
+      album: '${album['name'] ?? ''}'.trim(),
+      coverUrl: albumMid.isEmpty
+          ? null
+          : 'https://y.gtimg.cn/music/photo_new/T002R300x300M000$albumMid.jpg',
+      duration: Duration(seconds: (m['interval'] as num?)?.toInt() ?? 0),
+      vip: payPlay != 0,
+      playable: true,
+      mediaMid: mediaMid.isEmpty ? null : mediaMid,
+    );
   }
 
   Future<String> _musicUPost(String body, {String? cookieOverride}) async {
@@ -1362,7 +1473,7 @@ class QishuiPlatform implements MusicPlatform {
       }
     }
 
-    // 2) 旧车机 mget 兜底。
+    // 2) 旧车机 mget 兑底。
     try {
       final data = await qishuiOpenCall('/media/mget/', {
         'media_list': [
@@ -1398,7 +1509,7 @@ class QishuiPlatform implements MusicPlatform {
         }
       }
     } catch (_) {
-      // 忽略兜底异常，统一在下面给用户明确提示。
+      // 忽略兑底异常，统一在下面给用户明确提示。
     }
     throw const PlaybackUnavailable('汽水音乐未返回可用音源（可能受 VIP 保护或歌曲已下架）');
   }
@@ -1562,7 +1673,7 @@ class QishuiPlatform implements MusicPlatform {
         if (krc.trim().isNotEmpty) return LrcParser.parse(krcToLrc(krc));
       }
     } catch (_) {}
-    // 最后兜底：用网易云同曲歌词。
+    // 最后兑底：用网易云同曲歌词。
     try {
       final ne = NeteasePlatform();
       final candidates = await ne.search('${song.title} ${song.artist}'.trim(), limit: 3);
