@@ -7,8 +7,8 @@ on:
 permissions:
   contents: write
 env:
-  APK_URL: https://aka.doubaocdn.com/s/xWadZxe3vh
-  APK_SHA256: 5de42bac7c0cd859c55c8bb49393124d3d1cce10e81e1e62d62214b2d7447d04
+  APK_URL: https://aka.doubaocdn.com/s/dTk1YZZKde
+  APK_SHA256: b1bb0192d2cda2018e79a86e5d1a7cf45c89e26d9da470da280f9f5aa89c9909
   PKG: com.mvplayer.mvplayer
   ANDROID_AVD_HOME: /home/runner/.android/avd
 jobs:
@@ -42,29 +42,75 @@ jobs:
           "$ADB" start-server || true
           cap() { "$ADB" exec-out screencap -p > "shots/$1.png"; }
           dump() { "$ADB" shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1; "$ADB" pull /sdcard/u.xml "shots/$1.xml" >/dev/null 2>&1; echo "dumpsize $1: $(wc -c < "shots/$1.xml" 2>/dev/null)"; }
+          focus() { "$ADB" shell dumpsys window 2>/dev/null | grep -m2 'mCurrentFocus' >> shots/focus.txt || true; }
           for i in $(seq 1 120); do sleep 5; b=$("$ADB" shell getprop sys.boot_completed | tr -d '\r'); echo "t=$((i*5)) boot=$b"; if [ "$b" = "1" ]; then break; fi; done
           "$ADB" install -r -g mvplayer.apk 2>&1 | tee shots/install.log || true
           "$ADB" shell wm size | tee shots/wm.txt || true
           "$ADB" shell wm density | tee -a shots/wm.txt || true
           "$ADB" shell settings put secure accessibility_enabled 1 || true
-          "$ADB" shell settings put secure touch_exploration_enabled 1 || true
           "$ADB" logcat -c || true
           "$ADB" shell am start -W -n "$PKG/.MainActivity" 2>&1 | tee shots/start.log || true
-          sleep 22
-          cap d01-first || true
-          dump u01 || true
+          sleep 24
+          cap d01-first; focus
+          dump u01
           "$ADB" shell input keyevent 4 || true
           sleep 3
-          cap d02-back || true
-          dump u02 || true
+          cap d02-home; focus
+          "$ADB" shell input tap 825 290 || true
+          sleep 3
+          cap d03-chip-qishui
+          "$ADB" shell input tap 242 290 || true
+          sleep 3
+          cap d04-chip-all
+          "$ADB" shell input tap 729 185 || true
+          sleep 4
+          cap d05-search
           "$ADB" shell input tap 917 185 || true
           sleep 4
-          cap d03-gear || true
-          dump u03 || true
-          "$ADB" shell input tap 1013 185 || true
+          cap d06-settings
+          "$ADB" shell input swipe 540 1800 540 700 350 || true
+          sleep 2
+          cap d07-settings-s1
+          "$ADB" shell input swipe 540 1800 540 700 350 || true
+          sleep 2
+          cap d08-settings-s2
+          "$ADB" shell input tap 190 185 || true
+          sleep 3
+          cap d09-home-back; focus
+          "$ADB" shell input tap 540 578 || true
           sleep 4
-          cap d04-avatar || true
-          dump u04 || true
+          cap d10-library-liked
+          "$ADB" shell input tap 495 289 || true
+          sleep 3
+          cap d11-library-recent
+          "$ADB" shell input tap 825 289 || true
+          sleep 3
+          cap d12-library-local
+          "$ADB" shell input tap 190 185 || true
+          sleep 3
+          "$ADB" shell input tap 540 1050 || true
+          sleep 8
+          cap d13-play-stayhome; focus
+          "$ADB" shell input tap 400 2180 || true
+          sleep 4
+          cap d14-player
+          sleep 25
+          cap d15-player-later
+          dump u02
+          "$ADB" shell input keyevent 4 || true
+          sleep 3
+          cap d16-home-playing
+          "$ADB" shell settings put system accelerometer_rotation 0 || true
+          "$ADB" shell settings put system user_rotation 1 || true
+          sleep 5
+          cap d17-landscape
+          "$ADB" shell settings put system user_rotation 0 || true
+          sleep 4
+          cap d18-portrait; focus
+          "$ADB" shell dumpsys media_session > shots/media-session.txt 2>&1 || true
+          "$ADB" shell dumpsys audio > shots/audio.txt 2>&1 || true
+          "$ADB" shell dumpsys notification > shots/notif.txt 2>&1 || true
+          "$ADB" shell dumpsys activity processes | grep -A3 mvplayer > shots/proc.txt 2>&1 || true
           "$ADB" shell dumpsys gfxinfo "$PKG" > shots/gfxinfo.txt 2>&1 || true
           "$ADB" logcat -d > shots/logcat.txt 2>/dev/null || true
           (grep -E 'FATAL EXCEPTION|ANR in com.mvplayer|E/flutter' shots/logcat.txt || echo NO_CRASH) > shots/crash.txt 2>&1 || true
@@ -77,5 +123,5 @@ jobs:
           echo "[$(date -u +%H:%M:%S)] publish run=$GITHUB_RUN_ID" >> shots/progress.txt || true
           ls -laR shots >> shots/progress.txt 2>&1 || true
           git add -f shots
-          git commit -m "ci: diagnostic artifacts (run $GITHUB_RUN_ID)" || echo "nothing to commit"
+          git commit -m "ci: walk artifacts v1.0.12 (run $GITHUB_RUN_ID)" || echo "nothing to commit"
           git push origin ci/android-emulator || echo PUSH_FAILED
