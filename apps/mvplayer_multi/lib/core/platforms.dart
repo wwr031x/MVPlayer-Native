@@ -13,7 +13,7 @@ import 'qishui_api.dart';
 String _decodeLoose(String body) {
   var s = body.trim();
   if (s.startsWith('\uFEFF')) s = s.substring(1);
-  // JSONP 兑底：callback({...});
+  // JSONP 兜底：callback({...});
   if (s.isNotEmpty && s[0] != '{' && s[0] != '[') {
     final start = s.indexOf('{');
     final end = s.lastIndexOf('}');
@@ -26,6 +26,17 @@ Map<String, dynamic> _asMap(Object? v) =>
     v is Map ? v.map((k, val) => MapEntry('$k', val)) : <String, dynamic>{};
 
 List<dynamic> _asList(Object? v) => v is List ? v : const [];
+
+/// 统一把响应体解析成 JSON 对象。
+/// 非 JSON（HTML 错误页、空体、被劫持）时给出可读错误，而不是把 FormatException
+/// 直接抛到界面上（汽水未登录/登录态过期时就会返回非 JSON）。
+Map<String, dynamic> _jsonObject(String body, String label) {
+  try {
+    return _asMap(jsonDecode(_decodeLoose(body)));
+  } on FormatException {
+    throw HttpFetchException('$label 返回了非 JSON 内容（可能是登录态失效、被风控或网络劫持）');
+  }
+}
 
 String _joinArtists(Object? raw) {
   final names = _asList(raw)
@@ -345,7 +356,7 @@ class NeteasePlatform implements MusicPlatform {
     if (res.statusCode != 200) {
       throw HttpFetchException('网易云接口返回 ${res.statusCode}');
     }
-    final root = _asMap(jsonDecode(_decodeLoose(res.text)));
+    final root = _jsonObject(res.text, '网易云接口');
     final code = (root['code'] as num?)?.toInt() ?? 0;
     if (code == 301 || code == 401) {
       throw const PlaybackUnavailable('网易云登录态已失效，请重新登录网易云音乐');
@@ -429,6 +440,10 @@ class NeteasePlatform implements MusicPlatform {
       } else {
         out.add(pl);
       }
+    }
+    if (out.isEmpty && favs.isEmpty) {
+      // 接口在 Cookie 过期时不报错、只返回空歌单，这里显式提示，避免显示成「无歌单」。
+      throw const PlaybackUnavailable('未取到网易云歌单，登录态可能已过期，请重新登录网易云音乐');
     }
     return [...favs, ...out];
   }
@@ -539,14 +554,14 @@ class QQPlatform implements MusicPlatform {
     } catch (e) {
       primaryError = e;
     }
-    // 兑底 1：smartbox 联想搜索（主通道 500 时仍稳定可用），再批量补详情拿封面/时长/媒体 mid。
+    // 兜底 1：smartbox 联想搜索（主通道 500 时仍稳定可用），再批量补详情拿封面/时长/媒体 mid。
     try {
       final out = await _searchBySmartbox(keyword, limit: limit);
       if (out.isNotEmpty) return out;
     } catch (e) {
       primaryError ??= e;
     }
-    // 兑底 2：musicu 移动端搜索（部分网络环境下只有这条通道能出结果）。
+    // 兜底 2：musicu 移动端搜索（部分网络环境下只有这条通道能出结果）。
     try {
       final out = await _searchByMusicU(keyword, limit: limit);
       if (out.isNotEmpty) return out;
@@ -611,7 +626,7 @@ class QQPlatform implements MusicPlatform {
       };
     }
     final text = await _musicUPost(jsonEncode(body));
-    final root = _asMap(jsonDecode(_decodeLoose(text)));
+    final root = _jsonObject(text, 'QQ音乐接口');
     final out = <Song>[];
     for (var i = 0; i < mids.length; i++) {
       final track = _asMap(_asMap(_asMap(root['req_$i'])['data'])['track_info']);
@@ -638,7 +653,7 @@ class QQPlatform implements MusicPlatform {
       },
     });
     final text = await _musicUPost(body);
-    final root = _asMap(jsonDecode(_decodeLoose(text)));
+    final root = _jsonObject(text, 'QQ音乐接口');
     final box = _asMap(_asMap(_asMap(root['req_1'])['data'])['body'])['item_song'];
     final list = box is Map ? _asList(_asMap(box)['list']) : _asList(box);
     final out = <Song>[];
@@ -751,7 +766,7 @@ class QQPlatform implements MusicPlatform {
       },
     });
     final text = await _musicUPost(body);
-    final root = _asMap(jsonDecode(_decodeLoose(text)));
+    final root = _jsonObject(text, 'QQ音乐接口');
     final req0 = _asMap(root['req_0']);
     final data = _asMap(req0['data']);
     final sipList = _asList(data['sip']);
@@ -861,9 +876,13 @@ class QQPlatform implements MusicPlatform {
       },
     });
     final text = await _musicUPost(body, cookieOverride: cookie);
-    final root = _asMap(jsonDecode(_decodeLoose(text)));
+    final root = _jsonObject(text, 'QQ音乐接口');
     final req0 = _asMap(root['req_0']);
     final code = (req0['code'] as num?)?.toInt() ?? -1;
+    if (code == 80030) {
+      // 实测未登录 / 凭据无效时固定返回 80030。
+      throw const PlaybackUnavailable('QQ 音乐登录态无效或已过期，请重新登录 QQ 音乐');
+    }
     if (code != 0) {
       throw PlaybackUnavailable('QQ 音乐歌单接口返回 code=$code，请检查登录态是否过期');
     }
@@ -934,7 +953,7 @@ class QQPlatform implements MusicPlatform {
           },
         });
         final text = await _musicUPost(body, cookieOverride: cookie);
-        final root = _asMap(jsonDecode(_decodeLoose(text)));
+        final root = _jsonObject(text, 'QQ音乐接口');
         final data = _asMap(_asMap(root['req_0'])['data']);
         if (data.isEmpty) break;
         var got = 0;
@@ -969,7 +988,7 @@ class QQPlatform implements MusicPlatform {
         },
       });
       final text = await _musicUPost(body, cookieOverride: cookie);
-      final root = _asMap(jsonDecode(_decodeLoose(text)));
+      final root = _jsonObject(text, 'QQ音乐接口');
       final data = _asMap(_asMap(root['req_0'])['data']);
       if (data.isEmpty) break;
       var got = 0;
@@ -1473,7 +1492,7 @@ class QishuiPlatform implements MusicPlatform {
       }
     }
 
-    // 2) 旧车机 mget 兑底。
+    // 2) 旧车机 mget 兜底。
     try {
       final data = await qishuiOpenCall('/media/mget/', {
         'media_list': [
@@ -1509,7 +1528,7 @@ class QishuiPlatform implements MusicPlatform {
         }
       }
     } catch (_) {
-      // 忽略兑底异常，统一在下面给用户明确提示。
+      // 忽略兜底异常，统一在下面给用户明确提示。
     }
     throw const PlaybackUnavailable('汽水音乐未返回可用音源（可能受 VIP 保护或歌曲已下架）');
   }
@@ -1525,10 +1544,21 @@ class QishuiPlatform implements MusicPlatform {
       },
       timeout: const Duration(seconds: 12),
     );
+    if (res.statusCode == 401 || res.statusCode == 403) {
+      throw const PlaybackUnavailable('汽水音乐登录态已失效，请重新登录汽水音乐');
+    }
     if (res.statusCode != 200) {
       throw HttpFetchException('汽水音乐接口返回 ${res.statusCode}');
     }
-    return _asMap(jsonDecode(res.text));
+    // 实测未登录 / 登录态过期时该接口返回的不是 JSON（HTML 或空体），
+    // 必须在这里转成可读提示，否则界面上会直接显示 FormatException。
+    final root = _jsonObject(res.text, '汽水音乐接口');
+    final statusRaw = root['status_code'] ?? _asMap(root['status_info'])['status_code'];
+    final status = (statusRaw as num?)?.toInt() ?? 0;
+    if (status == 8 || status == 401) {
+      throw const PlaybackUnavailable('汽水音乐登录态已失效，请重新登录汽水音乐');
+    }
+    return root;
   }
 
   static String _lunaCover(Object? raw) {
@@ -1605,6 +1635,10 @@ class QishuiPlatform implements MusicPlatform {
   @override
   Future<List<Song>> fetchPlaylistTracks(Playlist playlist) async {
     if (playlist.id.trim().isEmpty) return const [];
+    if (PlatformCookies.of(MusicSource.qishui).trim().isEmpty) {
+      // 未登录时该接口返回非 JSON，先给出可执行提示，避免抛出解析异常。
+      throw const PlaybackUnavailable('请先在「设置 → 账号登录」登录汽水音乐后打开歌单');
+    }
     final seen = <String>{};
     final out = <Song>[];
     var cursor = 0;
@@ -1673,7 +1707,7 @@ class QishuiPlatform implements MusicPlatform {
         if (krc.trim().isNotEmpty) return LrcParser.parse(krcToLrc(krc));
       }
     } catch (_) {}
-    // 最后兑底：用网易云同曲歌词。
+    // 最后兜底：用网易云同曲歌词。
     try {
       final ne = NeteasePlatform();
       final candidates = await ne.search('${song.title} ${song.artist}'.trim(), limit: 3);
