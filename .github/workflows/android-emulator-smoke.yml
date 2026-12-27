@@ -29,9 +29,10 @@ jobs:
           ls -l mvplayer.apk | tee -a shots/progress.txt || true
           CD="$ANDROID_HOME/cmdline-tools/latest/bin"
           (yes | "$CD/sdkmanager" --licenses >/dev/null 2>&1) || true
-          "$CD/sdkmanager" --install "platform-tools" "platforms;android-33" "emulator" "system-images;android-33;google羔apis;x86_64" > shots/sdk.log 2>&1 || echo SDKFAIL | tee -a shots/progress.txt
+          IMG="system-images;android-33;google_apis;x86_64"
+          "$CD/sdkmanager" --install "platform-tools" "platforms;android-33" "emulator" "$IMG" > shots/sdk.log 2>&1 || echo SDKFAIL | tee -a shots/progress.txt
           mkdir -p "$ANDROID_AVD_HOME"
-          echo no | "$CD/avdmanager" create avd -n smoke -k "system-images;android-33;google羔apis;x86_64" -d pixel_5 -p "$ANDROID_AVD_HOME/smoke.avd" --force > shots/avd.log 2>&1 || echo AVDFAIL | tee -a shots/progress.txt
+          echo no | "$CD/avdmanager" create avd -n smoke -k "$IMG" -d pixel_5 -p "$ANDROID_AVD_HOME/smoke.avd" --force > shots/avd.log 2>&1 || echo AVDFAIL | tee -a shots/progress.txt
       - name: walk
         continue-on-error: true
         run: |
