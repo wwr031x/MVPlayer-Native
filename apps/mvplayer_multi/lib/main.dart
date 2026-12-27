@@ -63,3 +63,16 @@ class _MvPlayerAppState extends State<MvPlayerApp> {
         debugShowCheckedModeBanner: false,
         theme: buildAppTheme(),
         scaffoldMessengerKey: _state.messengerKey,
+        builder: (context, child) {
+          final app = AppScope.of(context);
+          final mq = MediaQuery.of(context);
+          return MediaQuery(
+            data: mq.copyWith(textScaler: TextScaler.linear(app.fontScale)),
+            child: child ?? const SizedBox.shrink(),
+          );
+        },
+        home: const HomeShell(),
+      ),
+    );
+  }
+}
