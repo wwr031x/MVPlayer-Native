@@ -8,6 +8,7 @@ import 'core/app_state.dart';
 import 'core/http_ua.dart';
 import 'core/platform_services.dart';
 import 'core/playback_service.dart';
+import 'core/ui_scale.dart';
 import 'screens/home_shell.dart';
 import 'theme.dart';
 
@@ -65,9 +66,11 @@ class _MvPlayerAppState extends State<MvPlayerApp> {
         scaffoldMessengerKey: _state.messengerKey,
         builder: (context, child) {
           final app = AppScope.of(context);
-          final mq = MediaQuery.of(context);
-          return MediaQuery(
-            data: mq.copyWith(textScaler: TextScaler.linear(app.fontScale)),
+          // 对齐 Windows v1.0.7「整窗等比缩放」：窗口改变大小时布局、图标、字号同比例。
+          // macOS 端启用；移动端仍走屏幕自适应，避免整屏被压小。
+          return WindowScaledSurface(
+            fontScale: app.fontScale,
+            enabled: windowScaleSupported,
             child: child ?? const SizedBox.shrink(),
           );
         },
