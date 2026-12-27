@@ -267,38 +267,98 @@ class NeteaseAuth implements PlatformAuth {
   }
 
   final Map<String, Map<String, String>> _qrJars = {};
+  final Map<String, String> _qrChannels = {};
+
+  /// 网易云风控码：账号或网络级限制，继续扫码只会加重，必须改用 Cookie 登录。
+  /// 800 过期 / 801 等待 / 802 已扫待确认 / 803 成功 之外的都是异常码。
+  static String? _riskHintFor(int code) {
+    switch (code) {
+      case 8821:
+        return '网易云提示当前网络或账号触发风控（8821），已停止扫码。'
+            '请先在手机网易云正常登录，再改用「粘贴 Cookie」登录；24 小时后再尝试扫码。';
+      case 8810:
+      case -462:
+        return '网易云要求安全验证（code=$code），请改用「粘贴 Cookie」登录'
+            '（复制浏览器中带 MUSIC_U 的 Cookie）。';
+      default:
+        return null;
+    }
+  }
+
+  Map<String, String> get _formHeaders => {
+        ..._headers,
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      };
+
+  String _weapiForm(Map<String, dynamic> payload) {
+    final built = buildWeapiPayload(payload);
+    return 'params=${Uri.encodeQueryComponent(built.params)}'
+        '&encSecKey=${Uri.encodeQueryComponent(built.encSecKey)}';
+  }
+
+  QrLoginChallenge _challengeFor(String key, String channel) => QrLoginChallenge(
+        source: source,
+        key: key,
+        qrData: 'https://music.163.com/login?codekey=$key',
+        hint: '请使用网易云音乐 App 扫码，然后在手机上确认登录',
+        context: {'channel': channel},
+      );
 
   @override
   Future<QrLoginChallenge> createQrChallenge() async {
-    final hosts = ['https://interface.music.163.com', _base];
-    Object? lastError;
-    for (final host in hosts) {
-      try {
-        final res = await _http.post(
-          '$host/api/login/qrcode/unikey',
-          headers: {
-            ..._headers,
-            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-            'X-Real-IP': '116.25.146.177',
-            'X-Forwarded-For': '116.25.146.177',
-          },
-          body: 'type=1',
-          timeout: const Duration(seconds: 12),
-        );
-        if (res.statusCode != 200) continue;
+    // 通道 1：weapi（与官方网页 music.163.com 完全一致，不带伪造 IP，风控最宽）。
+    try {
+      final res = await _http.post(
+        '$_base/weapi/login/qrcode/unikey',
+        headers: _formHeaders,
+        body: _weapiForm(const {'type': 1}),
+        timeout: const Duration(seconds: 12),
+      );
+      if (res.statusCode == 200) {
         final root = _tryJsonMap(res.text);
         final code = (root['code'] as num?)?.toInt() ?? -1;
         final key = '${root['unikey'] ?? ''}'.trim();
         if (code == 200 && key.isNotEmpty) {
           final jar = _qrJars.putIfAbsent(key, () => <String, String>{});
           mergeSetCookies(jar, res.setCookies);
-          return QrLoginChallenge(
-            source: source,
-            key: key,
-            qrData: 'https://music.163.com/login?codekey=$key',
-            hint: '请使用网易云音乐 App 扫码，然后在手机上确认登录',
-          );
+          _qrChannels[key] = 'weapi';
+          return _challengeFor(key, 'weapi');
         }
+        final risk = _riskHintFor(code);
+        if (risk != null) throw AuthException(risk);
+      }
+    } on AuthException {
+      rethrow;
+    } catch (_) {
+      // 网络波动继续走备用通道。
+    }
+
+    // 通道 2：interface / api（不再伪造 X-Real-IP，伪造 IP 是风控 8821 的常见诱因）。
+    final hosts = ['https://interface.music.163.com', _base];
+    Object? lastError;
+    for (final host in hosts) {
+      try {
+        final res = await _http.post(
+          '$host/api/login/qrcode/unikey',
+          headers: _formHeaders,
+          body: 'type=1',
+          timeout: const Duration(seconds: 12),
+        );
+        if (res.statusCode != 200) {
+          lastError = AuthException('网易云二维码接口返回 ${res.statusCode}');
+          continue;
+        }
+        final root = _tryJsonMap(res.text);
+        final code = (root['code'] as num?)?.toInt() ?? -1;
+        final key = '${root['unikey'] ?? ''}'.trim();
+        if (code == 200 && key.isNotEmpty) {
+          final jar = _qrJars.putIfAbsent(key, () => <String, String>{});
+          mergeSetCookies(jar, res.setCookies);
+          _qrChannels[key] = 'api';
+          return _challengeFor(key, 'api');
+        }
+        final risk = _riskHintFor(code);
+        if (risk != null) throw AuthException(risk);
         lastError = AuthException(
             '取网易云二维码失败 code=$code ${root['message'] ?? ''}');
       } catch (e) {
@@ -313,16 +373,23 @@ class NeteaseAuth implements PlatformAuth {
   @override
   Future<QrPollResult> pollQrChallenge(QrLoginChallenge challenge) async {
     final jar = _qrJars.putIfAbsent(challenge.key, () => <String, String>{});
+    // 轮询必须与取码走同一条通道，跨通道 sess 不通用会导致永远 801。
+    final channel =
+        _qrChannels[challenge.key] ?? challenge.context['channel'] ?? 'api';
+    final useWeapi = channel == 'weapi';
     try {
       final jarCookie = cookieMapToString(jar);
       final res = await _http.post(
-        '$_base/api/login/qrcode/client/login',
+        useWeapi
+            ? '$_base/weapi/login/qrcode/client/login'
+            : '$_base/api/login/qrcode/client/login',
         headers: {
-          ..._headers,
-          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          ..._formHeaders,
           if (jarCookie.isNotEmpty) 'Cookie': jarCookie,
         },
-        body: 'key=${Uri.encodeQueryComponent(challenge.key)}&type=1',
+        body: useWeapi
+            ? _weapiForm({'key': challenge.key, 'type': 1})
+            : 'key=${Uri.encodeQueryComponent(challenge.key)}&type=1',
         timeout: const Duration(seconds: 10),
       );
       mergeSetCookies(jar, res.setCookies);
@@ -331,8 +398,15 @@ class NeteaseAuth implements PlatformAuth {
       }
       final root = _tryJsonMap(res.text);
       final code = (root['code'] as num?)?.toInt() ?? 0;
+      final risk = _riskHintFor(code);
+      if (risk != null) {
+        _qrJars.remove(challenge.key);
+        _qrChannels.remove(challenge.key);
+        return QrPollResult(QrPhase.failed, message: risk);
+      }
       if (code == 800) {
         _qrJars.remove(challenge.key);
+        _qrChannels.remove(challenge.key);
         return const QrPollResult(QrPhase.expired, message: '二维码已过期，请刷新');
       }
       if (code == 801) {
@@ -348,15 +422,18 @@ class NeteaseAuth implements PlatformAuth {
         final cookie = cookieMapToString(jar);
         if (cookie.isEmpty) {
           _qrJars.remove(challenge.key);
+          _qrChannels.remove(challenge.key);
           return const QrPollResult(QrPhase.failed,
               message: '登录已确认，但没有拿到会话 Cookie，请改用粘贴 Cookie');
         }
         try {
           final account = await loginByCookie(cookie);
           _qrJars.remove(challenge.key);
+          _qrChannels.remove(challenge.key);
           return QrPollResult(QrPhase.confirmed, account: account, message: '登录成功');
         } on AuthException catch (e) {
           _qrJars.remove(challenge.key);
+          _qrChannels.remove(challenge.key);
           return QrPollResult(QrPhase.failed, message: e.message);
         }
       }
