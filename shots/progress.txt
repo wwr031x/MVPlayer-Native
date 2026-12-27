@@ -61,3 +61,25 @@ drwxr-xr-x 13 runner runner  4096 Dec 27 16:00 ..
 -rw-r--r--  1 runner runner   406 Dec 27 16:01 emulator.log
 -rw-r--r--  1 runner runner 40994 Dec 27 16:01 progress.txt
 -rw-r--r--  1 runner runner 31997 Dec 27 16:01 sdkmanager.log
+crw-rw-rw- 1 root kvm 10, 232 Dec 27 16:02 /dev/kvm
+cpu virt flags: 4
+-rw-r--r-- 1 runner runner 56234295 Dec 27 16:02 mvplayer.apk
+mvplayer.apk: OK
+sdkmanager exit=0
+avdmanager exit=0
+Loading local repository...                                                     [=========                              ] 25% Loading local repository...       Auto-selecting single ABI x86_64
+total 16
+drwxr-xr-x 3 runner runner 4096 Dec 27 16:03 .
+drwxr-xr-x 3 runner runner 4096 Dec 27 16:03 ..
+drwxr-xr-x 2 runner runner 4096 Dec 27 16:03 smoke.avd
+-rw-r--r-- 1 runner runner   82 Dec 27 16:03 smoke.ini
+smoke
+[16:03:47] publish run=52134414691
+shots:
+total 92
+drwxr-xr-x  2 runner runner  4096 Dec 27 16:02 .
+drwxr-xr-x 13 runner runner  4096 Dec 27 16:02 ..
+-rw-r--r--  1 runner runner   195 Dec 27 16:03 avd.log
+-rw-r--r--  1 runner runner   226 Dec 27 16:03 emulator.log
+-rw-r--r--  1 runner runner 41981 Dec 27 16:03 progress.txt
+-rw-r--r--  1 runner runner 31997 Dec 27 16:03 sdkmanager.log
