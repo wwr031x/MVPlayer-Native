@@ -1,1 +1,193 @@
-$(cat)
+name: android-emulator-smoke
+on:
+  push:
+    branches: [ci/android-emulator]
+    paths: ['.github/workflows/android-emulator-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  APK_URL: https://aka.doubaocdn.com/s/rDtxEUGM3P
+  APK_SHA256: d0a2c64578a85ec5b1a68b5772eac9ef19331ec9c429fbb38e060e6cbb40dfb8
+  PKG: com.mvplayer.mvplayer
+  ANDROID_AVD_HOME: /home/runner/.android/avd
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - name: prep
+        continue-on-error: true
+        run: |
+          rm -rf shots && mkdir -p shots
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules || true
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          curl -sL --retry 3 -o mvplayer.apk "$APK_URL" || echo CURL_FAIL | tee -a shots/progress.txt
+          echo "$APK_SHA256  mvplayer.apk" | sha256sum -c - | tee -a shots/progress.txt || true
+          CD="$ANDROID_HOME/cmdline-tools/latest/bin"
+          (yes | "$CD/sdkmanager" --licenses >/dev/null 2>&1) || true
+          IMG="system-images;android-33;google_apis;x86_64"
+          "$CD/sdkmanager" --install "platform-tools" "platforms;android-33" "emulator" "$IMG" > shots/sdk.log 2>&1 || echo SDKFAIL | tee -a shots/progress.txt
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$CD/avdmanager" create avd -n smoke -k "$IMG" -d pixel_5 -p "$ANDROID_AVD_HOME/smoke.avd" --force > shots/avd.log 2>&1 || echo AVDFAIL | tee -a shots/progress.txt
+      - name: walk
+        continue-on-error: true
+        run: |
+          set -x
+          set +e
+          ADB="$ANDROID_HOME/platform-tools/adb"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd smoke -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 -no-metrics > shots/emulator.log 2>&1 &
+          "$ADB" start-server || true
+          cap() { "$ADB" exec-out screencap -p > "shots/$1.png"; }
+          tap() { "$ADB" shell input tap $1 $2 || true; }
+          key() { "$ADB" shell input keyevent $1 || true; }
+          focus() { "$ADB" shell dumpsys window 2>/dev/null | grep -m1 'mCurrentFocus' >> shots/focus.txt || true; }
+          state() { "$ADB" shell dumpsys media_session 2>/dev/null | grep -m1 'state=' | tr -d '\r' || true; }
+          ensure_app() {
+            local f
+            f=$("$ADB" shell dumpsys window 2>/dev/null | grep -m1 'mCurrentFocus' | tr -d '\r' || true)
+            case "$f" in
+              *com.mvplayer*) echo "app focused" >> shots/playlog.txt ;;
+              *) echo "refocus from: $f" >> shots/playlog.txt
+                 "$ADB" shell am start -W -n "$PKG/.MainActivity" >> shots/playlog.txt 2>&1 || true
+                 sleep 8 ;;
+            esac
+          }
+          try_play() {
+            tap $1 $2; sleep 14
+            local st
+            st=$(state || true)
+            echo "tap $1,$2 -> ${st:-<none>}" >> shots/playlog.txt
+            case "$st" in *state=3*|*state=2*) return 0 ;; esac
+            return 1
+          }
+          ensure_playing() {
+            try_play 200 1300 && return 0
+            ensure_app
+            try_play 988 1682 && return 0
+            ensure_app
+            try_play 320 803 && sleep 16 && try_play 540 640 && return 0
+            return 1
+          }
+          for i in $(seq 1 120); do sleep 5; b=$("$ADB" shell getprop sys.boot_completed | tr -d '\r' || true); echo "t=$((i*5)) boot=$b"; if [ "$b" = "1" ]; then break; fi; done
+          "$ADB" install -r -g mvplayer.apk 2>&1 | tee shots/install.log || true
+          "$ADB" shell wm size | tee shots/wm.txt || true
+          "$ADB" logcat -c || true
+          "$ADB" shell am start -W -n "$PKG/.MainActivity" 2>&1 | tee shots/start.log || true
+          sleep 26
+          cap o01-announce; focus
+          key 4
+          sleep 3
+          cap o02-home
+          ensure_playing; echo "playing_rc=$?" >> shots/playlog.txt
+          cap o03-has-capsule; state >> shots/playstate.txt
+          sleep 40
+          cap o04-progress; state >> shots/playstate.txt
+          tap 1010 2180
+          sleep 4
+          cap o05-volume-sheet
+          key 4
+          sleep 3
+          cap o06-capsule
+          tap 825 185
+          sleep 4
+          cap o07-queue-sheet
+          "$ADB" shell input swipe 540 1400 540 900 || true
+          sleep 2
+          cap o08-queue-scrolled
+          key 4
+          sleep 3
+          ensure_app
+          tap 540 2180
+          sleep 5
+          cap o09-player; focus
+          sleep 16
+          cap o10-player-later
+          tap 540 2180
+          sleep 4
+          cap o11-player-tap-body
+          key 4
+          sleep 3
+          cap o12-home-after-player; state >> shots/playstate.txt
+          ensure_app
+          tap 917 185
+          sleep 4
+          cap o13-settings; focus
+          "$ADB" shell input swipe 540 1400 540 600 || true
+          sleep 2
+          cap o14-settings-mid
+          "$ADB" shell input swipe 540 1400 540 600 || true
+          sleep 2
+          cap o15-settings-mid2
+          "$ADB" shell input swipe 540 1400 540 600 || true
+          sleep 2
+          cap o16-settings-bottom
+          ensure_app
+          key 4
+          sleep 3
+          cap o17-home-back; state >> shots/playstate.txt
+          tap 729 185
+          sleep 3
+          cap o18-search; focus
+          tap 540 378
+          sleep 2
+          "$ADB" shell input text Faded || true
+          sleep 2
+          cap o19-search-typed
+          tap 960 378
+          sleep 18
+          cap o20-search-by-button; state >> shots/playstate.txt
+          key 4
+          sleep 3
+          cap o21-search-back-to-explore
+          "$ADB" shell input swipe 320 803 320 803 80 || true
+          sleep 20
+          cap o22-chip-longpress; focus
+          "$ADB" shell input swipe 540 1000 540 400 || true
+          sleep 3
+          cap o23-search-scrolled
+          tap 540 640
+          sleep 12
+          cap o24-after-result-tap; state >> shots/playstate.txt
+          ensure_app
+          key 4
+          sleep 3
+          cap o24b-home-from-search
+          tap 1014 185
+          sleep 3
+          cap o24c-account-sheet
+          key 4
+          sleep 3
+          cap o24d-home-final
+          "$ADB" shell dumpsys media_session > shots/media-session.txt 2>&1 || true
+          "$ADB" shell dumpsys audio > shots/audio.txt 2>&1 || true
+          "$ADB" shell dumpsys notification > shots/notif.txt 2>&1 || true
+          "$ADB" shell settings put system accelerometer_rotation 0 || true
+          "$ADB" shell settings put system user_rotation 1 || true
+          sleep 13; cap o25-landscape-home; sleep 6; cap o26-landscape-home-late
+          "$ADB" shell settings put system user_rotation 0 || true
+          sleep 4
+          cap o27-portrait-final; focus
+          "$ADB" shell am force-stop "$PKG" || true
+          sleep 2
+          "$ADB" shell am start -W -n "$PKG/.MainActivity" 2>&1 | tee shots/restart.log || true
+          sleep 20
+          cap o28-cold-restart; focus; state >> shots/playstate.txt
+          sleep 20
+          cap o29-restart-settled; state >> shots/playstate.txt
+          "$ADB" shell dumpsys gfxinfo "$PKG" > shots/gfxinfo.txt 2>&1 || true
+          "$ADB" logcat -d > shots/logcat.txt 2>/dev/null || true
+          (grep -E 'FATAL EXCEPTION|ANR in com.mvplayer' shots/logcat.txt || echo NO_CRASH) > shots/crash.txt 2>&1 || true
+      - name: publish
+        if: always()
+        continue-on-error: true
+        run: |
+          git config user.name android-ci
+          git config user.email ci@mvplayer.local
+          echo "[$(date -u +%H:%M:%S)] publish run=$GITHUB_RUN_ID" >> shots/progress.txt || true
+          ls -laR shots >> shots/progress.txt 2>&1 || true
+          git add -f shots
+          git commit -m "ci: walk o (run $GITHUB_RUN_ID)" || echo "nothing to commit"
+          git push origin ci/android-emulator || echo PUSH_FAILED
