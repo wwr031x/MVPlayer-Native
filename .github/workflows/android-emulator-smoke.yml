@@ -1,0 +1,91 @@
+name: android-emulator-smoke
+
+on:
+  push:
+    branches: [ci/android-emulator]
+    paths:
+      - '.github/workflows/android-emulator-smoke.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  APK_URL: https://aka.doubaocdn.com/s/xWadZxe3vh
+  APK_SHA256: 5de42bac7c0cd859c55c8bb49393124d3d1cce10e81e1e62d62214b2d7447d04
+  PKG: com.mvplayer.mvplayer
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        run: |
+          mkdir -p shots
+          echo "[$(date -u +%H:%M:%S)] enable kvm" >> shots/progress.txt
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          (ls -l /dev/kvm || echo "NO /dev/kvm") | tee -a shots/progress.txt
+
+      - name: Download and verify APK
+        run: |
+          set -x
+          echo "[$(date -u +%H:%M:%S)] download apk" >> shots/progress.txt
+          curl -L --retry 3 --retry-delay 5 -o mvplayer.apk "$APK_URL" 2>&1 | tail -5 >> shots/progress.txt
+          ls -l mvplayer.apk >> shots/progress.txt || true
+          sha256sum mvplayer.apk >> shots/progress.txt 2>&1 || true
+          echo "$APK_SHA256  mvplayer.apk" | sha256sum -c - >> shots/progress.txt 2>&1 || echo "SHA_MISMATCH" >> shots/progress.txt
+
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: |
+            set -x
+            exec > >(tee -a shots/script.log) 2>&1
+            mkdir -p shots
+            echo "[$(date -u +%H:%M:%S)] emulator up" >> shots/progress.txt
+            adb shell getprop ro.build.version.sdk > shots/sdk.txt || true
+            adb logcat -c || true
+            adb install -r -g mvplayer.apk && echo "INSTALL_OK" >> shots/progress.txt || echo "INSTALL_FAIL" >> shots/progress.txt
+            adb shell am start -W -n "$PKG/.MainActivity" >> shots/progress.txt 2>&1 || true
+            sleep 25
+            cap() { adb shell screencap -p "/sdcard/$1.png" && adb pull "/sdcard/$1.png" "shots/$1.png" || true; }
+            cap 01-home
+            adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+            adb pull /sdcard/ui.xml shots/ui-home.xml || true
+            adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' > shots/focus-home.txt || true
+            adb shell dumpsys activity activities | grep -E 'ResumedActivity' >> shots/focus-home.txt || true
+            W=$(adb shell wm size | sed -n 's/.*: \([0-9]*\)x.*/\1/p' | tr -d '\r')
+            H=$(adb shell wm size | sed -n 's/.*x\([0-9]*\)/\1/p' | tr -d '\r')
+            echo "screen=${W}x${H}" > shots/screen.txt
+            for i in 1 2 3 4; do
+              adb shell input tap $(( W * (2*i-1) / 8 )) $(( H * 96 / 100 ))
+              sleep 3
+              cap "0$((i+1))-tab$i"
+            done
+            adb logcat -d > shots/logcat.txt || true
+            (grep -E 'FATAL EXCEPTION|AndroidRuntime' shots/logcat.txt || echo NO_CRASH) > shots/crash.txt 2>&1
+            (grep -iE 'flutter|mvplayer' shots/logcat.txt | tail -200 || true) > shots/app-log.txt 2>&1
+            echo "[$(date -u +%H:%M:%S)] emulator done" >> shots/progress.txt
+
+      - name: Publish artifacts
+        if: always()
+        run: |
+          git config user.name "android-ci"
+          git config user.email "ci@mvplayer.local"
+          echo "[$(date -u +%H:%M:%S)] publish run=$GITHUB_RUN_ID" >> shots/progress.txt || true
+          ls -R shots >> shots/progress.txt 2>&1 || true
+          git add -f shots || true
+          git commit -m "ci: emulator smoke artifacts (run $GITHUB_RUN_ID)" || echo "nothing to commit"
+          git push origin HEAD:ci/android-emulator || echo "PUSH_FAILED"
