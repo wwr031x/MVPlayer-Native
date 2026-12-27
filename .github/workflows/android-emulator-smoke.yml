@@ -7,14 +7,14 @@ on:
 permissions:
   contents: write
 env:
-  APK_URL: https://aka.doubaocdn.com/s/wxAWuKcHFN
-  APK_SHA256: 235968f10780e7656981813bb2898a45a7b732363a5404cf5103712c65081400
+  APK_URL: https://aka.doubaocdn.com/s/Vs4mGDzhgB
+  APK_SHA256: 21d3dc8591c47e6bcf809f0616a9e87176fe21f3ab040df314c0899fdd531766
   PKG: com.mvplayer.mvplayer
   ANDROID_AVD_HOME: /home/runner/.android/avd
 jobs:
   smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - name: prep
@@ -29,9 +29,9 @@ jobs:
           ls -l mvplayer.apk | tee -a shots/progress.txt || true
           CD="$ANDROID_HOME/cmdline-tools/latest/bin"
           (yes | "$CD/sdkmanager" --licenses >/dev/null 2>&1) || true
-          "$CD/sdkmanager" --install "platform-tools" "platforms;android-33" "emulator" "system-images;android-33;google_apis;x86_64" > shots/sdk.log 2>&1 || echo SDKFAIL | tee -a shots/progress.txt
+          "$CD/sdkmanager" --install "platform-tools" "platforms;android-33" "emulator" "system-images;android-33;google羔apis;x86_64" > shots/sdk.log 2>&1 || echo SDKFAIL | tee -a shots/progress.txt
           mkdir -p "$ANDROID_AVD_HOME"
-          echo no | "$CD/avdmanager" create avd -n smoke -k "system-images;android-33;google_apis;x86_64" -d pixel_5 -p "$ANDROID_AVD_HOME/smoke.avd" --force > shots/avd.log 2>&1 || echo AVDFAIL | tee -a shots/progress.txt
+          echo no | "$CD/avdmanager" create avd -n smoke -k "system-images;android-33;google羔apis;x86_64" -d pixel_5 -p "$ANDROID_AVD_HOME/smoke.avd" --force > shots/avd.log 2>&1 || echo AVDFAIL | tee -a shots/progress.txt
       - name: walk
         continue-on-error: true
         run: |
@@ -43,95 +43,85 @@ jobs:
           tap() { "$ADB" shell input tap $1 $2 || true; }
           key() { "$ADB" shell input keyevent $1 || true; }
           focus() { "$ADB" shell dumpsys window 2>/dev/null | grep -m1 'mCurrentFocus' >> shots/focus.txt || true; }
+          playing() { "$ADB" shell dumpsys media_session 2>/dev/null | grep -m1 'state=' >> shots/playstate.txt || true; }
           for i in $(seq 1 120); do sleep 5; b=$("$ADB" shell getprop sys.boot_completed | tr -d '\r'); echo "t=$((i*5)) boot=$b"; if [ "$b" = "1" ]; then break; fi; done
           "$ADB" install -r -g mvplayer.apk 2>&1 | tee shots/install.log || true
           "$ADB" shell wm size | tee shots/wm.txt || true
           "$ADB" logcat -c || true
           "$ADB" shell am start -W -n "$PKG/.MainActivity" 2>&1 | tee shots/start.log || true
           sleep 24
-          cap k01-announce; focus
+          cap l01-announce; focus
           key 4
           sleep 3
-          cap k02-home
-          tap 540 685
-          sleep 4
-          cap k03-library-liked; focus
-          key 4
-          sleep 3
-          tap 540 915
-          sleep 4
-          cap k04-library-local; focus
-          key 4
-          sleep 3
-          cap k05-home-back
-          tap 540 1300
-          sleep 12
-          cap k06-play-stayhome
+          cap l02-home
+          tap 275 1644
+          sleep 14
+          cap l03-play-stayhome; playing
           sleep 45
-          cap k07-progress
+          cap l04-progress; playing
           tap 1010 2180
           sleep 4
-          cap k08-volume-sheet
+          cap l05-volume-sheet
           key 4
           sleep 3
-          cap k09-volume-closed
+          cap l06-volume-closed
           tap 825 185
           sleep 4
-          cap k10-queue-sheet
+          cap l07-queue-sheet
+          "$ADB" shell input swipe 540 1400 540 800 || true
+          sleep 2
+          cap l08-queue-scrolled
           key 4
           sleep 3
-          cap k11-queue-closed
           tap 540 2180
           sleep 5
-          cap k12-player; focus
-          sleep 20
-          cap k13-player-later
+          cap l09-player; focus
+          sleep 18
+          cap l10-player-later
           key 4
           sleep 3
-          cap k14-home-after-player
+          cap l11-home-after-player; playing
           tap 917 185
-          sleep 3
-          cap k15-settings; focus
-          "$ADB" shell input swipe 540 1600 540 400 || true
+          sleep 4
+          cap l12-settings; focus
+          "$ADB" shell input swipe 540 1500 540 500 || true
           sleep 2
-          cap k16-settings-mid
-          "$ADB" shell input swipe 540 1600 540 400 || true
+          cap l13-settings-mid
+          "$ADB" shell input swipe 540 1500 540 500 || true
           sleep 2
-          cap k17-settings-mid2
-          "$ADB" shell input swipe 540 1600 540 400 || true
+          cap l14-settings-mid2
+          "$ADB" shell input swipe 540 1500 540 500 || true
           sleep 2
-          cap k18-settings-bottom
-          "$ADB" shell input swipe 540 1600 540 400 || true
-          sleep 2
-          cap k19-settings-bottom2
+          cap l15-settings-bottom
           key 4
-          sleep 2
+          sleep 3
+          cap l16-home-back
           tap 729 185
           sleep 3
-          cap k20-search; focus
-          tap 540 300
-          sleep 2
-          "$ADB" shell input text "zhoujielun" || true
-          sleep 1
-          key 66
-          sleep 12
-          cap k21-search-results
-          "$ADB" shell input swipe 540 900 540 300 || true
+          cap l17-search; focus
+          tap 320 803
+          sleep 20
+          cap l18-search-results; playing
+          "$ADB" shell input swipe 540 900 540 400 || true
           sleep 3
-          cap k22-search-scrolled
+          cap l19-search-scrolled
+          tap 540 640
+          sleep 10
+          cap l20-after-result-tap; playing
           key 4
-          sleep 2
+          sleep 3
+          cap l21-home-from-search
           tap 1014 185
           sleep 3
-          cap k23-account-sheet
+          cap l22-account-sheet
           key 4
-          sleep 2
-          tap 540 2180
-          sleep 4
-          cap k24-player-again
+          sleep 3
           tap 540 2180
           sleep 6
-          cap k25-player-tap-bottom
+          cap l23-player-again
+          tap 540 2180
+          sleep 6
+          cap l24-player-tap-bottom
           "$ADB" shell dumpsys media_session > shots/media-session.txt 2>&1 || true
           "$ADB" shell dumpsys audio > shots/audio.txt 2>&1 || true
           "$ADB" shell dumpsys notification > shots/notif.txt 2>&1 || true
@@ -139,15 +129,17 @@ jobs:
           sleep 3
           "$ADB" shell settings put system accelerometer_rotation 0 || true
           "$ADB" shell settings put system user_rotation 1 || true
-          sleep 5; cap k26-landscape-home
+          sleep 5; cap l25-landscape-home
           "$ADB" shell settings put system user_rotation 0 || true
           sleep 4
-          cap k27-portrait-final; focus
+          cap l26-portrait-final; focus
           "$ADB" shell am force-stop "$PKG" || true
           sleep 2
           "$ADB" shell am start -W -n "$PKG/.MainActivity" 2>&1 | tee shots/restart.log || true
           sleep 18
-          cap k28-cold-restart; focus
+          cap l27-cold-restart; focus
+          sleep 20
+          cap l28-restart-settled; playing
           "$ADB" shell dumpsys gfxinfo "$PKG" > shots/gfxinfo.txt 2>&1 || true
           "$ADB" logcat -d > shots/logcat.txt 2>/dev/null || true
           (grep -E 'FATAL EXCEPTION|ANR in com.mvplayer|E/flutter' shots/logcat.txt || echo NO_CRASH) > shots/crash.txt 2>&1 || true
@@ -160,5 +152,5 @@ jobs:
           echo "[$(date -u +%H:%M:%S)] publish run=$GITHUB_RUN_ID" >> shots/progress.txt || true
           ls -laR shots >> shots/progress.txt 2>&1 || true
           git add -f shots
-          git commit -m "ci: walk k (run $GITHUB_RUN_ID)" || echo "nothing to commit"
+          git commit -m "ci: walk l (run $GITHUB_RUN_ID)" || echo "nothing to commit"
           git push origin ci/android-emulator || echo PUSH_FAILED
