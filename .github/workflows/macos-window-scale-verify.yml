@@ -1,0 +1,53 @@
+name: macOS Window Scale Verify
+
+on:
+  push:
+    branches: [feat/macos-full-player]
+    paths:
+      - '.github/workflows/macos-window-scale-verify.yml'
+      - 'apps/mvplayer_multi/integration_test/macos_window_scale_test.dart'
+      - 'apps/mvplayer_multi/lib/core/ui_scale.dart'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  window-scale:
+    name: macOS v1.0.7 whole-window proportional scale (real run)
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+      - name: Run window scale integration test
+        working-directory: apps/mvplayer_multi
+        run: |
+          set -o pipefail
+          flutter config --enable-macos-desktop
+          flutter pub get
+          flutter test integration_test/macos_window_scale_test.dart -d macos 2>&1 | tee /tmp/scale.log
+      - name: Publish window scale log to ci-debug-logs branch
+        if: always()
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -x
+          mkdir -p /tmp/dbg && cp /tmp/scale.log "/tmp/dbg/scale-${GITHUB_RUN_ID}.log" || true
+          cd /tmp/dbg
+          git init -q
+          git checkout -q -b ci-debug-logs
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -qm "ci: window scale log for run ${GITHUB_RUN_ID}" || true
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          for i in 1 2 3; do
+            if git push -f origin HEAD:refs/heads/ci-debug-logs; then echo "pushed"; break; fi
+            sleep 5
+          done
+          git ls-remote origin ci-debug-logs || true
