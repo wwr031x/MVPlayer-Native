@@ -1,0 +1,46 @@
+
+Running pod install...                                              8.0s
+Building macOS application...                                   
+/Users/runner/.pub-cache/hosted/pub.dev/audio_session-0.1.25/macos/audio_session/Sources/audio_session/AudioSessionPlugin.m:14:5: warning: expression result unused [-Wunused-value]
+   14 |     [[AudioSessionPlugin alloc] initWithRegistrar:registrar];
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1 warning generated.
+warning: Run script build phase 'Run Script' will be run during every build because it does not specify any outputs. To address this issue, either add output dependencies to the script phase, or configure it to run in every build by unchecking "Based on dependency analysis" in the script phase. (in target 'Flutter Assemble' from project 'Runner')
+✓ Built build/macos/Build/Products/Debug/MVPlayer.app
+::group::❌ macOS 播放页滑出栏：贴边悬停呼出歌单架 / 播放队列，双击锁定 (failed)
+MACOS_EVIDENCE test_start rails
+MACOS_EVIDENCE rails_window 1180x732
+MACOS_EVIDENCE rails_step page_pumped
+MACOS_EVIDENCE rails_host=1
+MACOS_EVIDENCE rails_host_rect=Rect.fromLTRB(0.0, 56.0, 1180.0, 593.0)
+MACOS_EVIDENCE rails_after_gesture_hover=0
+MACOS_EVIDENCE rails_after_raw_hover=1
+MACOS_EVIDENCE rails shelf_visible=true
+MACOS_EVIDENCE rails_step double_tap_done
+══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞════════════════════════════════════════════════════
+The following TestFailure was thrown running a test:
+Expected: true
+  Actual: <false>
+双击应锁定歌单架
+
+When the exception was thrown, this was the stack:
+#4      main.<anonymous closure> (file:///Users/runner/work/MVPlayer-Native/MVPlayer-Native/apps/mvplayer_multi/integration_test/macos_rails_test.dart:107:5)
+<asynchronous suspension>
+#5      testWidgets.<anonymous closure>.<anonymous closure> (package:flutter_test/src/widget_tester.dart:189:15)
+<asynchronous suspension>
+#6      TestWidgetsFlutterBinding._runTestBody (package:flutter_test/src/binding.dart:1032:5)
+<asynchronous suspension>
+<asynchronous suspension>
+(elided one frame from package:stack_trace)
+
+This was caught by the test expectation on the following line:
+  file:///Users/runner/work/MVPlayer-Native/MVPlayer-Native/apps/mvplayer_multi/integration_test/macos_rails_test.dart line 107
+The test description was:
+  macOS 播放页滑出栏：贴边悬停呼出歌单架 / 播放队列，双击锁定
+════════════════════════════════════════════════════════════════════════════════════════════════════
+Test failed. See exception logs above.
+The test description was: macOS 播放页滑出栏：贴边悬停呼出歌单架 / 播放队列，双击锁定
+
+::endgroup::
+
+::error::0 tests passed, 1 failed.
