@@ -1,8 +1,0 @@
-+ /usr/local/lib/android/sdk/platform-tools/adb shell dumpsys window
-+ grep -E 'mCurrentFocus|mFocusedApp'
-  mCurrentFocus=Window{13ebfb8 u0 com.mvplayer.mvplayer/com.mvplayer.mvplayer.MainActivity}
-  mFocusedApp=ActivityRecord{9d7185f u0 com.mvplayer.mvplayer/.MainActivity} t9}
-+ /usr/local/lib/android/sdk/platform-tools/adb shell dumpsys activity activities
-+ grep -E ResumedActivity
-    topResumedActivity=ActivityRecord{9d7185f u0 com.mvplayer.mvplayer/.MainActivity} t9}
-  ResumedActivity: ActivityRecord{9d7185f u0 com.mvplayer.mvplayer/.MainActivity} t9}
