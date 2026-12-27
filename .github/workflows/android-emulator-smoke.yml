@@ -7,8 +7,8 @@ on:
 permissions:
   contents: write
 env:
-  APK_URL: https://aka.doubaocdn.com/s/8R6CZ4ELpW
-  APK_SHA256: 3bbd17d56500e3d0169416a6bd184c9e4e9c282cba5dd1148abbbc6968da89f0
+  APK_URL: https://aka.doubaocdn.com/s/VIhKM9lk4J
+  APK_SHA256: 148b3f8564792262e68032eb85825e03c5bbd4a1f3ca6fa5e864a9aaf4d910f7
   PKG: com.mvplayer.mvplayer
   ANDROID_AVD_HOME: /home/runner/.android/avd
 jobs:
@@ -49,72 +49,84 @@ jobs:
           "$ADB" logcat -c || true
           "$ADB" shell am start -W -n "$PKG/.MainActivity" 2>&1 | tee shots/start.log || true
           sleep 24
-          cap i01-announce; focus
+          cap j01-announce; focus
           key 4
           sleep 3
-          cap i02-home
+          cap j02-home
           tap 540 685
           sleep 4
-          cap i03-library-liked; focus
+          cap j03-library-liked; focus
           key 4
           sleep 3
-          cap i04-home-back
+          cap j04-home-back
           tap 540 1300
           sleep 12
-          cap i05-play-stayhome
+          cap j05-play-stayhome
           sleep 45
-          cap i06-progress
+          cap j06-progress
+          tap 1010 2180
+          sleep 4
+          cap j07-volume-sheet
+          key 4
+          sleep 3
+          cap j08-volume-closed
+          tap 825 185
+          sleep 4
+          cap j09-queue-sheet
+          key 4
+          sleep 3
+          cap j10-queue-closed
           tap 540 2180
           sleep 5
-          cap i07-player; focus
+          cap j11-player; focus
           sleep 25
-          cap i08-player-later
+          cap j12-player-later
           "$ADB" shell dumpsys media_session > shots/media-session.txt 2>&1 || true
           "$ADB" shell dumpsys audio > shots/audio.txt 2>&1 || true
           "$ADB" shell dumpsys notification > shots/notif.txt 2>&1 || true
           "$ADB" shell settings put system accelerometer_rotation 0 || true
           "$ADB" shell settings put system user_rotation 1 || true
-          sleep 5; cap i09-landscape-player
+          sleep 5; cap j13-landscape-player
           "$ADB" shell settings put system user_rotation 0 || true
           sleep 4
           key 4
           sleep 3
-          cap i10-back-home; focus
+          cap j14-back-home; focus
           "$ADB" shell settings put system user_rotation 1 || true
-          sleep 5; cap i11-landscape-home
+          sleep 5; cap j15-landscape-home
           "$ADB" shell settings put system user_rotation 0 || true
-          sleep 4; cap i12-portrait; focus
+          sleep 4; cap j16-portrait; focus
           tap 729 185
           sleep 3
-          cap i13-search; focus
+          cap j17-search; focus
           tap 540 300
           sleep 2
           "$ADB" shell input text "zhoujielun" || true
           sleep 1
           key 66
           sleep 12
-          cap i14-search-results
+          cap j18-search-results
           "$ADB" shell input swipe 540 900 540 300 || true
           sleep 3
-          cap i15-search-scrolled
+          cap j19-search-scrolled
           key 4
           sleep 3
           tap 917 185
           sleep 3
-          cap i16-settings; focus
+          cap j20-settings; focus
           "$ADB" shell input swipe 540 1600 540 500 || true
           sleep 2
           "$ADB" shell input swipe 540 1600 540 500 || true
           sleep 3
-          cap i17-settings-scrolled
+          cap j21-settings-scrolled
           key 4
           sleep 2
           tap 1014 185
           sleep 3
-          cap i18-account-sheet
+          cap j22-account-sheet
           key 4
           sleep 2
-          cap i19-home-final; focus
+          cap j23-home-final; focus
           "$ADB" shell dumpsys gfxinfo "$PKG" > shots/gfxinfo.txt 2>&1 || true
           "$ADB" logcat -d > shots/logcat.txt 2>/dev/null || true
           (grep -E 'FATAL EXCEPTION|ANR in com.mvplayer|E/flutter' shots/logcat.txt || echo NO_CRASH) > shots/crash.txt 2>&1 || true
@@ -127,5 +139,5 @@ jobs:
           echo "[$(date -u +%H:%M:%S)] publish run=$GITHUB_RUN_ID" >> shots/progress.txt || true
           ls -laR shots >> shots/progress.txt 2>&1 || true
           git add -f shots
-          git commit -m "ci: walk i (run $GITHUB_RUN_ID)" || echo "nothing to commit"
+          git commit -m "ci: walk j (run $GITHUB_RUN_ID)" || echo "nothing to commit"
           git push origin ci/android-emulator || echo PUSH_FAILED
