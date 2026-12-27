@@ -1,12 +1,12 @@
 Audio event log: audio services lifecycle
-12-27 17:38:36:057 AudioService()
+12-27 18:36:29:625 AudioService()
 
 Message handler (watch for unhandled messages):
-  Handler (com.android.server.audio.AudioService$AudioHandler) {681f7d1} @ 190732
-    Looper (AudioService, tid 114) {b7e6236}
+  Handler (com.android.server.audio.AudioService$AudioHandler) {efc16b6} @ 173446
+    Looper (AudioService, tid 115) {7054fb7}
       (Total messages: 0, polling=true, quitting=false)
 
-MediaFocusControl dump time: 5:41:22 PM
+MediaFocusControl dump time: 6:39:00 PM
 
 Audio Focus stack entries (last is top of stack):
 
@@ -22,6 +22,8 @@ No external focus policy
 
 
 Audio event log: focus commands as seen by MediaFocusControl
+12-27 18:38:10:266 requestAudioFocus() from uid/pid 10157/740 AA=USAGE_NOTIFICATION/CONTENT_TYPE_SONIFICATION clientId=android.media.AudioManager@88a71d0 callingPack=com.android.systemui req=3 flags=0x0 sdk=33
+12-27 18:38:10:826 abandonAudioFocus() from uid/pid 10157/740 clientId=android.media.AudioManager@88a71d0
 Multi Audio Focus enabled :false
 
 Stream volumes (device: index)
@@ -276,7 +278,7 @@ Audio routes:
   mBluetoothName=null
 
 Other state:
-  mVolumeController=VolumeController(android.os.BinderProxy@2807537,mVisible=false)
+  mVolumeController=VolumeController(android.os.BinderProxy@a16e324,mVisible=false)
   mSafeMediaVolumeState=SAFE_MEDIA_VOLUME_DISABLED
   mSafeMediaVolumeIndex=100
   mSafeUsbMediaVolumeIndex=30
@@ -306,21 +308,21 @@ Other state:
   mic mute FromSwitch=false FromRestrictions=false FromApi=false from system=false  mCurrentImeUid=0
   No accessibility service Uids.
   Assistant service UIDs:
-  - 10119
+  - 10118
 
 Audio policies:
 Audio event log: dynamic policy events (logged when command received by AudioService)
 
-PlaybackActivityMonitor dump time: 5:41:22 PM
+PlaybackActivityMonitor dump time: 6:39:00 PM
 
   playback listeners:
- (S)com.android.server.audio.PlaybackActivityMonitor$PlayMonitorClient@3f2daa4 (S)com.android.server.audio.PlaybackActivityMonitor$PlayMonitorClient@bdd400d (S)com.android.server.audio.PlaybackActivityMonitor$PlayMonitorClient@dc66bc2
+ (S)com.android.server.audio.PlaybackActivityMonitor$PlayMonitorClient@6cbde8d (S)com.android.server.audio.PlaybackActivityMonitor$PlayMonitorClient@aae842 (S)com.android.server.audio.PlaybackActivityMonitor$PlayMonitorClient@953053
 
 
   players:
-(not logged)  AudioPlaybackConfiguration piid:79 deviceId:0 type:android.media.SoundPool u/pid:1000/485 state:idle attr:AudioAttributes: usage=USAGE_ASSISTANCE_SONIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800 tags= bundle=null sessionId:0
-  AudioPlaybackConfiguration piid:87 deviceId:0 type:android.media.SoundPool u/pid:10157/745 state:idle attr:AudioAttributes: usage=USAGE_ASSISTANCE_SONIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800 tags= bundle=null sessionId:0
-  AudioPlaybackConfiguration piid:95 deviceId:0 type:android.media.MediaPlayer u/pid:10112/1409 state:idle attr:AudioAttributes: usage=USAGE_UNKNOWN content=CONTENT_TYPE_UNKNOWN flags=0x800 tags= bundle=null sessionId:0
+(not logged)  AudioPlaybackConfiguration piid:79 deviceId:0 type:android.media.SoundPool u/pid:1000/483 state:idle attr:AudioAttributes: usage=USAGE_ASSISTANCE_SONIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800 tags= bundle=null sessionId:0
+  AudioPlaybackConfiguration piid:87 deviceId:0 type:android.media.SoundPool u/pid:10157/740 state:idle attr:AudioAttributes: usage=USAGE_ASSISTANCE_SONIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800 tags= bundle=null sessionId:0
+  AudioPlaybackConfiguration piid:95 deviceId:0 type:android.media.MediaPlayer u/pid:10112/1451 state:idle attr:AudioAttributes: usage=USAGE_UNKNOWN content=CONTENT_TYPE_UNKNOWN flags=0x800 tags= bundle=null sessionId:0
 
   ducked players piids:
 
@@ -334,21 +336,26 @@ PlaybackActivityMonitor dump time: 5:41:22 PM
   muted players (piids) awaiting device connection:
 
 Audio event log: playback activity as reported through PlayerBase
-12-27 17:38:36:520 new player piid:79 uid/pid:1000/485 type:android.media.SoundPool attr:AudioAttributes: usage=USAGE_ASSISTANCE_SONIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800 tags= bundle=null session:0
-12-27 17:38:37:615 new player piid:87 uid/pid:10157/745 type:android.media.SoundPool attr:AudioAttributes: usage=USAGE_ASSISTANCE_SONIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800 tags= bundle=null session:0
-12-27 17:38:43:264 new player piid:95 uid/pid:10112/1409 type:android.media.MediaPlayer attr:AudioAttributes: usage=USAGE_UNKNOWN content=CONTENT_TYPE_UNKNOWN flags=0x800 tags= bundle=null session:0
+12-27 18:36:29:986 new player piid:79 uid/pid:1000/483 type:android.media.SoundPool attr:AudioAttributes: usage=USAGE_ASSISTANCE_SONIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800 tags= bundle=null session:0
+12-27 18:36:31:027 new player piid:87 uid/pid:10157/740 type:android.media.SoundPool attr:AudioAttributes: usage=USAGE_ASSISTANCE_SONIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800 tags= bundle=null session:0
+12-27 18:36:35:491 new player piid:95 uid/pid:10112/1451 type:android.media.MediaPlayer attr:AudioAttributes: usage=USAGE_UNKNOWN content=CONTENT_TYPE_UNKNOWN flags=0x800 tags= bundle=null session:0
+12-27 18:38:10:014 new player piid:103 uid/pid:10157/740 type:android.media.MediaPlayer attr:AudioAttributes: usage=USAGE_UNKNOWN content=CONTENT_TYPE_UNKNOWN flags=0x800 tags= bundle=null session:0
+12-27 18:38:10:017 player piid:103 new AudioAttributes:AudioAttributes: usage=USAGE_NOTIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800 tags= bundle=null
+12-27 18:38:10:783 player piid:103 state:started DeviceId:0
+12-27 18:38:10:785 player piid:103 state:stopped DeviceId:0
+12-27 18:38:10:785 releasing player piid:103
 
   allowed capture policies:
 
-RecordActivityMonitor dump time: 5:41:22 PM
+RecordActivityMonitor dump time: 6:39:00 PM
 
 
 Audio event log: recording activity received by AudioService
 
 AudioDeviceBroker:
   Message handler (watch for unhandled messages):
-    Handler (com.android.server.audio.AudioDeviceBroker$BrokerHandler) {c5d2dd3} @ 190754
-      Looper (AudioDeviceBroker, tid 111) {bd4fd10}
+    Handler (com.android.server.audio.AudioDeviceBroker$BrokerHandler) {7710d90} @ 173454
+      Looper (AudioDeviceBroker, tid 112) {aa4d689}
         (Total messages: 0, polling=true, quitting=false)
 
   BECOMING_NOISY_INTENT_DEVICES_SET=
@@ -373,7 +380,7 @@ devices:
 
   mAudioModeOwner: AudioModeInfo: mMode=MODE_NORMAL, mPid=0, mUid=0
 
-  mBluetoothHeadset: android.bluetooth.BluetoothHeadset@92ad009
+  mBluetoothHeadset: android.bluetooth.BluetoothHeadset@883468e
   mBluetoothHeadsetDevice: null
   mScoAudioState: SCO_STATE_INACTIVE
   mScoAudioMode: SCO_MODE_VIRTUAL_CALL
@@ -381,24 +388,24 @@ devices:
   mHearingAid: null
 
   mLeAudio: null
-  mA2dp: android.bluetooth.BluetoothA2dp@293820e
+  mA2dp: android.bluetooth.BluetoothA2dp@f387eaf
   mAvrcpAbsVolSupported: false
 
 SoundEffects:
   Message handler (watch for unhandled messages):
-  Handler (com.android.server.audio.SoundEffectsHelper$SfxHandler) {f42d42f} @ 190755
-    Looper (AS.SfxWorker, tid 113) {774da3c}
+  Handler (com.android.server.audio.SoundEffectsHelper$SfxHandler) {c0172bc} @ 173456
+    Looper (AS.SfxWorker, tid 114) {6fb5245}
       (Total messages: 0, polling=true, quitting=false)
   Default attenuation (dB): -6
 Audio event log: Sound Effects Loading
-12-27 17:38:36:519 effects loading started
-12-27 17:38:36:791 effect Effect_Tick.ogg loaded
-12-27 17:38:36:869 effect KeypressStandard.ogg loaded
-12-27 17:38:36:949 effect KeypressSpacebar.ogg loaded
-12-27 17:38:37:016 effect KeypressDelete.ogg loaded
-12-27 17:38:37:089 effect KeypressReturn.ogg loaded
-12-27 17:38:37:138 effect KeypressInvalid.ogg loaded
-12-27 17:38:37:138 effects loading completed
+12-27 18:36:29:984 effects loading started
+12-27 18:36:30:253 effect Effect_Tick.ogg loaded
+12-27 18:36:30:268 effect KeypressStandard.ogg loaded
+12-27 18:36:30:282 effect KeypressSpacebar.ogg loaded
+12-27 18:36:30:296 effect KeypressDelete.ogg loaded
+12-27 18:36:30:356 effect KeypressReturn.ogg loaded
+12-27 18:36:30:398 effect KeypressInvalid.ogg loaded
+12-27 18:36:30:399 effects loading completed
 
 
 
@@ -407,29 +414,29 @@ Audio event log: phone state (logged after successful call to AudioSystem.setPho
 
 
 Audio event log: wired/A2DP/hearing aid device connection
-12-27 17:38:36:515 onUpdateCommunicationRoute, preferredCommunicationDevice: null eventSource: resetBluetoothSco
-12-27 17:38:36:515 removePreferredDevicesForStrategySync, strategy: 15
-12-27 17:38:36:515 removePreferredDevicesForStrategySync, strategy: 18
-12-27 17:38:38:687 BT profile service: connecting HEADSET profile
-12-27 17:38:38:689 BT profile service: connecting A2DP profile
+12-27 18:36:29:982 onUpdateCommunicationRoute, preferredCommunicationDevice: null eventSource: resetBluetoothSco
+12-27 18:36:29:983 removePreferredDevicesForStrategySync, strategy: 15
+12-27 18:36:29:983 removePreferredDevicesForStrategySync, strategy: 18
+12-27 18:36:31:754 BT profile service: connecting HEADSET profile
+12-27 18:36:31:754 BT profile service: connecting A2DP profile
 
 
 Audio event log: force use (logged before setForceUse() is executed)
-12-27 17:38:36:071 setForceUse(FOR_SYSTEM, FORCE_NONE) due to AudioService ctor
-12-27 17:38:36:072 setForceUse(FOR_ENCODED_SURROUND, FORCE_NONE) due to readPersistedSettings
-12-27 17:38:36:072 setForceUse(FOR_DOCK, FORCE_DIGITAL_DOCK) due to readDockAudioSettings
-12-27 17:38:36:100 setForceUse(FOR_VIBRATE_RINGING, FORCE_NONE) due to muteRingerModeStreams() from u/pid:1000/485
-12-27 17:38:36:519 setForceUse(FOR_VIBRATE_RINGING, FORCE_NONE) due to muteRingerModeStreams() from u/pid:1000/485
-12-27 17:38:37:372 setForceUse(FOR_DOCK, FORCE_DIGITAL_DOCK) due to readDockAudioSettings
-12-27 17:38:37:379 setForceUse(FOR_DOCK, FORCE_DIGITAL_DOCK) due to readDockAudioSettings
-12-27 17:38:37:394 setForceUse(FOR_DOCK, FORCE_DIGITAL_DOCK) due to readDockAudioSettings
-12-27 17:38:37:684 setForceUse(FOR_ENCODED_SURROUND, FORCE_NONE) due to readPersistedSettings
-12-27 17:38:37:685 setForceUse(FOR_DOCK, FORCE_DIGITAL_DOCK) due to readDockAudioSettings
-12-27 17:38:37:700 setForceUse(FOR_VIBRATE_RINGING, FORCE_NONE) due to muteRingerModeStreams() from u/pid:1000/485
-12-27 17:38:37:722 setForceUse(FOR_DOCK, FORCE_DIGITAL_DOCK) due to readDockAudioSettings
-12-27 17:38:37:968 setForceUse(FOR_DOCK, FORCE_DIGITAL_DOCK) due to readDockAudioSettings
-12-27 17:38:37:968 setForceUse(FOR_DOCK, FORCE_DIGITAL_DOCK) due to readDockAudioSettings
-12-27 17:38:41:878 setForceUse(FOR_DOCK, FORCE_DIGITAL_DOCK) due to readDockAudioSettings
+12-27 18:36:29:649 setForceUse(FOR_ENCODED_SURROUND, FORCE_NONE) due to readPersistedSettings
+12-27 18:36:29:649 setForceUse(FOR_SYSTEM, FORCE_NONE) due to AudioService ctor
+12-27 18:36:29:650 setForceUse(FOR_DOCK, FORCE_DIGITAL_DOCK) due to readDockAudioSettings
+12-27 18:36:29:692 setForceUse(FOR_VIBRATE_RINGING, FORCE_NONE) due to muteRingerModeStreams() from u/pid:1000/483
+12-27 18:36:29:984 setForceUse(FOR_VIBRATE_RINGING, FORCE_NONE) due to muteRingerModeStreams() from u/pid:1000/483
+12-27 18:36:30:734 setForceUse(FOR_DOCK, FORCE_DIGITAL_DOCK) due to readDockAudioSettings
+12-27 18:36:30:751 setForceUse(FOR_DOCK, FORCE_DIGITAL_DOCK) due to readDockAudioSettings
+12-27 18:36:30:782 setForceUse(FOR_DOCK, FORCE_DIGITAL_DOCK) due to readDockAudioSettings
+12-27 18:36:31:089 setForceUse(FOR_ENCODED_SURROUND, FORCE_NONE) due to readPersistedSettings
+12-27 18:36:31:089 setForceUse(FOR_DOCK, FORCE_DIGITAL_DOCK) due to readDockAudioSettings
+12-27 18:36:31:145 setForceUse(FOR_VIBRATE_RINGING, FORCE_NONE) due to muteRingerModeStreams() from u/pid:1000/483
+12-27 18:36:31:181 setForceUse(FOR_DOCK, FORCE_DIGITAL_DOCK) due to readDockAudioSettings
+12-27 18:36:31:430 setForceUse(FOR_DOCK, FORCE_DIGITAL_DOCK) due to readDockAudioSettings
+12-27 18:36:31:430 setForceUse(FOR_DOCK, FORCE_DIGITAL_DOCK) due to readDockAudioSettings
+12-27 18:36:34:775 setForceUse(FOR_DOCK, FORCE_DIGITAL_DOCK) due to readDockAudioSettings
 
 
 Audio event log: volume changes (logged when command received by AudioService)
@@ -455,12 +462,12 @@ SpatializerHelper:
 	supports binaural:false / transaural:false
 	mSpatOutput:0
 Audio event log: spatial audio
-12-27 17:38:36:091 init effectExpected=false
-12-27 17:38:36:091 init(): setting state to STATE_NOT_SUPPORTED due to effect not expected
-12-27 17:38:36:091 setFeatureEnabled(false) was featureEnabled:false
+12-27 18:36:29:673 init effectExpected=false
+12-27 18:36:29:673 init(): setting state to STATE_NOT_SUPPORTED due to effect not expected
+12-27 18:36:29:673 setFeatureEnabled(false) was featureEnabled:false
 
 AudioSystemAdapter:
- last cache clear time: 12-27 17:38:41:878
+ last cache clear time: 12-27 18:36:34:775
  mDevicesForAttrCache:
 	AudioAttributes: usage=USAGE_ASSISTANCE_ACCESSIBILITY content=CONTENT_TYPE_UNKNOWN flags=0x800 tags= bundle=null forVolume: true stream: STREAM_ACCESSIBILITY(10)
 		AudioDeviceAttributes: role:output type:speaker addr: name: profiles:[] descriptors:[]

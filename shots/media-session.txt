@@ -3,7 +3,7 @@ MEDIA SESSION SERVICE (dumpsys media_session)
 5 sessions listeners.
 Global priority session is com.android.server.telecom/HeadsetMediaButton (userId=0)
   HeadsetMediaButton com.android.server.telecom/HeadsetMediaButton (userId=0)
-    ownerPid=485, ownerUid=1000, userId=0
+    ownerPid=483, ownerUid=1000, userId=0
     package=com.android.server.telecom
     launchIntent=null
     mediaButtonReceiver=null
@@ -29,21 +29,21 @@ Record for full_user=0
   Media button session is null
   Sessions Stack - have 6 sessions:
     media-session com.mvplayer.mvplayer/media-session (userId=0)
-      ownerPid=3536, ownerUid=10174, userId=0
+      ownerPid=3549, ownerUid=10174, userId=0
       package=com.mvplayer.mvplayer
       launchIntent=null
-      mediaButtonReceiver=MBR {pi=PendingIntent{4ed055e: PendingIntentRecord{5421d3f com.mvplayer.mvplayer broadcastIntent}}, type=1}
+      mediaButtonReceiver=MBR {pi=PendingIntent{a6027bf: PendingIntentRecord{3c74e8c com.mvplayer.mvplayer broadcastIntent}}, type=1}
       active=false
       flags=7
       rating type=0
       controllers: 1
-      state=PlaybackState {state=7, position=0, buffered position=0, speed=1.0, updated=102825, actions=16252927, custom actions=[], active item id=0, error=null}
+      state=PlaybackState {state=7, position=0, buffered position=0, speed=1.0, updated=85243, actions=16252927, custom actions=[], active item id=0, error=null}
       audioAttrs=AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_UNKNOWN flags=0x800 tags= bundle=null
       volumeType=1, controlType=2, max=0, current=0
       metadata: size=10, description=天空之境, M3mo / 失落花园_, 天空之境
       queueTitle=null, size=0
     BluetoothMediaBrowserService com.google.android.bluetooth/BluetoothMediaBrowserService (userId=0)
-      ownerPid=934, ownerUid=1002, userId=0
+      ownerPid=933, ownerUid=1002, userId=0
       package=com.google.android.bluetooth
       launchIntent=null
       mediaButtonReceiver=null
@@ -51,13 +51,13 @@ Record for full_user=0
       flags=3
       rating type=0
       controllers: 0
-      state=PlaybackState {state=7, position=0, buffered position=0, speed=0.0, updated=30799, actions=0, custom actions=[], active item id=-1, error=Bluetooth audio disconnected}
+      state=PlaybackState {state=7, position=0, buffered position=0, speed=0.0, updated=27295, actions=0, custom actions=[], active item id=-1, error=Bluetooth audio disconnected}
       audioAttrs=AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_UNKNOWN flags=0x800 tags= bundle=null
       volumeType=1, controlType=2, max=0, current=0
       metadata: null
       queueTitle=Now Playing, size=0
     BluetoothMediaBrowserService com.google.android.bluetooth/BluetoothMediaBrowserService (userId=0)
-      ownerPid=934, ownerUid=1002, userId=0
+      ownerPid=933, ownerUid=1002, userId=0
       package=com.google.android.bluetooth
       launchIntent=null
       mediaButtonReceiver=null
@@ -65,41 +65,27 @@ Record for full_user=0
       flags=3
       rating type=0
       controllers: 0
-      state=PlaybackState {state=7, position=0, buffered position=0, speed=0.0, updated=31000, actions=0, custom actions=[], active item id=-1, error=Bluetooth audio disconnected}
+      state=PlaybackState {state=7, position=0, buffered position=0, speed=0.0, updated=27299, actions=0, custom actions=[], active item id=-1, error=Bluetooth audio disconnected}
       audioAttrs=AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_UNKNOWN flags=0x800 tags= bundle=null
       volumeType=1, controlType=2, max=0, current=0
       metadata: null
       queueTitle=Now Playing, size=0
     YouTube playerlib com.google.android.youtube/YouTube playerlib (userId=0)
-      ownerPid=1735, ownerUid=10139, userId=0
+      ownerPid=1638, ownerUid=10138, userId=0
       package=com.google.android.youtube
       launchIntent=null
-      mediaButtonReceiver=MBR {pi=PendingIntent{fc9d60c: PendingIntentRecord{16ffb55 com.google.android.youtube broadcastIntent}}, type=1}
+      mediaButtonReceiver=MBR {pi=PendingIntent{21349d5: PendingIntentRecord{27385ea com.google.android.youtube broadcastIntent}}, type=1}
       active=false
       flags=3
       rating type=2
       controllers: 0
-      state=PlaybackState {state=0, position=0, buffered position=0, speed=1.0, updated=32824, actions=8192, custom actions=[], active item id=-1, error=null}
+      state=PlaybackState {state=0, position=0, buffered position=0, speed=1.0, updated=30223, actions=8192, custom actions=[], active item id=-1, error=null}
       audioAttrs=AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_UNKNOWN flags=0x800 tags= bundle=null
       volumeType=1, controlType=2, max=0, current=0
       metadata: null
       queueTitle=null, size=0
-    YouTube playerlib com.google.android.apps.youtube.music/YouTube playerlib (userId=0)
-      ownerPid=1637, ownerUid=10135, userId=0
-      package=com.google.android.apps.youtube.music
-      launchIntent=null
-      mediaButtonReceiver=MBR {pi=PendingIntent{400196a: PendingIntentRecord{dc54e5b com.google.android.apps.youtube.music broadcastIntent}}, type=1}
-      active=false
-      flags=3
-      rating type=2
-      controllers: 0
-      state=PlaybackState {state=7, position=0, buffered position=0, speed=1.0, updated=37561, actions=11828, custom actions=[], active item id=-1, error=Please sign in to YouTube Music.}
-      audioAttrs=AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_UNKNOWN flags=0x800 tags= bundle=null
-      volumeType=1, controlType=2, max=0, current=0
-      metadata: null
-      queueTitle=Up next, size=0
     PodcastPlayer com.google.android.googlequicksearchbox/PodcastPlayer (userId=0)
-      ownerPid=1674, ownerUid=10119, userId=0
+      ownerPid=1628, ownerUid=10118, userId=0
       package=com.google.android.googlequicksearchbox
       launchIntent=null
       mediaButtonReceiver=null
@@ -107,12 +93,27 @@ Record for full_user=0
       flags=3
       rating type=0
       controllers: 3
-      state=PlaybackState {state=0, position=0, buffered position=0, speed=0.0, updated=37208, actions=2409991, custom actions=[Action:mName='Rewind 10 seconds, mIcon=2131234345, mExtras=null, Action:mName='Fast forward 30 second, mIcon=2131234125, mExtras=null, Action:mName='Skip to next episode, mIcon=2131234405, mExtras=null], active item id=-1, error=null}
+      state=PlaybackState {state=0, position=0, buffered position=0, speed=0.0, updated=30474, actions=2409991, custom actions=[Action:mName='Rewind 10 seconds, mIcon=2131234345, mExtras=null, Action:mName='Fast forward 30 second, mIcon=2131234125, mExtras=null, Action:mName='Skip to next episode, mIcon=2131234405, mExtras=null], active item id=-1, error=null}
       audioAttrs=AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_UNKNOWN flags=0x800 tags= bundle=null
       volumeType=1, controlType=2, max=0, current=0
       metadata: size=0, description=null, null, null
       queueTitle=null, size=0
+    YouTube playerlib com.google.android.apps.youtube.music/YouTube playerlib (userId=0)
+      ownerPid=1625, ownerUid=10135, userId=0
+      package=com.google.android.apps.youtube.music
+      launchIntent=null
+      mediaButtonReceiver=MBR {pi=PendingIntent{af980db: PendingIntentRecord{5e0c778 com.google.android.apps.youtube.music broadcastIntent}}, type=1}
+      active=false
+      flags=3
+      rating type=2
+      controllers: 0
+      state=PlaybackState {state=7, position=0, buffered position=0, speed=1.0, updated=34543, actions=11828, custom actions=[], active item id=-1, error=Please sign in to YouTube Music.}
+      audioAttrs=AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_UNKNOWN flags=0x800 tags= bundle=null
+      volumeType=1, controlType=2, max=0, current=0
+      metadata: null
+      queueTitle=Up next, size=0
 Audio playback (lastly played comes first)
+  uid=10157 packages=com.android.systemui 
 Media session config:
   media_button_receiver_fgs_allowlist_duration_ms: [cur: 10000, def: 10000]
   media_session_calback_fgs_allowlist_duration_ms: [cur: 10000, def: 10000]

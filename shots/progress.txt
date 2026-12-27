@@ -1,33 +1,37 @@
 mvplayer.apk: OK
--rw-r--r-- 1 runner runner 56299956 Dec 27 17:36 mvplayer.apk
-[17:41:35] publish run=52146137575
+-rw-r--r-- 1 runner runner 56316336 Dec 27 18:34 mvplayer.apk
+[18:39:39] publish run=52153192759
 shots:
-total 13448
-drwxr-xr-x  2 runner runner    4096 Dec 27 17:41 .
-drwxr-xr-x 13 runner runner    4096 Dec 27 17:36 ..
--rw-r--r--  1 runner runner   17502 Dec 27 17:41 audio.txt
--rw-r--r--  1 runner runner     195 Dec 27 17:38 avd.log
--rw-r--r--  1 runner runner     100 Dec 27 17:41 crash.txt
--rw-r--r--  1 runner runner   13425 Dec 27 17:38 emulator.log
--rw-r--r--  1 runner runner  493867 Dec 27 17:39 f01-announce.png
--rw-r--r--  1 runner runner  784197 Dec 27 17:39 f02-home.png
--rw-r--r--  1 runner runner  272672 Dec 27 17:39 f03-library-liked.png
--rw-r--r--  1 runner runner  272695 Dec 27 17:39 f04-library-scroll.png
--rw-r--r--  1 runner runner  784447 Dec 27 17:39 f05-home-back.png
--rw-r--r--  1 runner runner  933831 Dec 27 17:39 f06-play-stayhome.png
--rw-r--r--  1 runner runner  934562 Dec 27 17:40 f07-progress.png
--rw-r--r--  1 runner runner  811119 Dec 27 17:40 f08-player.png
--rw-r--r--  1 runner runner  810651 Dec 27 17:41 f09-player-later.png
--rw-r--r--  1 runner runner  778357 Dec 27 17:41 f10-back-from-player.png
--rw-r--r--  1 runner runner  606911 Dec 27 17:41 f11-landscape.png
--rw-r--r--  1 runner runner  787763 Dec 27 17:41 f12-portrait.png
--rw-r--r--  1 runner runner     552 Dec 27 17:41 focus.txt
--rw-r--r--  1 runner runner    2845 Dec 27 17:41 gfxinfo.txt
--rw-r--r--  1 runner runner      36 Dec 27 17:39 install.log
--rw-r--r--  1 runner runner 5236556 Dec 27 17:41 logcat.txt
--rw-r--r--  1 runner runner    6202 Dec 27 17:41 media-session.txt
--rw-r--r--  1 runner runner  113074 Dec 27 17:41 notif.txt
--rw-r--r--  1 runner runner     114 Dec 27 17:41 progress.txt
--rw-r--r--  1 runner runner   31997 Dec 27 17:38 sdk.log
--rw-r--r--  1 runner runner     176 Dec 27 17:39 start.log
--rw-r--r--  1 runner runner      25 Dec 27 17:39 wm.txt
+total 18700
+drwxr-xr-x  2 runner runner    4096 Dec 27 18:39 .
+drwxr-xr-x 13 runner runner    4096 Dec 27 18:34 ..
+-rw-r--r--  1 runner runner   18341 Dec 27 18:39 audio.txt
+-rw-r--r--  1 runner runner     195 Dec 27 18:36 avd.log
+-rw-r--r--  1 runner runner     100 Dec 27 18:39 crash.txt
+-rw-r--r--  1 runner runner   13468 Dec 27 18:36 emulator.log
+-rw-r--r--  1 runner runner     736 Dec 27 18:39 focus.txt
+-rw-r--r--  1 runner runner  469218 Dec 27 18:37 g01-announce.png
+-rw-r--r--  1 runner runner  713800 Dec 27 18:37 g02-home.png
+-rw-r--r--  1 runner runner  275116 Dec 27 18:37 g03-library-liked.png
+-rw-r--r--  1 runner runner  714184 Dec 27 18:37 g04-home-back.png
+-rw-r--r--  1 runner runner  975904 Dec 27 18:37 g05-play-stayhome.png
+-rw-r--r--  1 runner runner  976067 Dec 27 18:38 g06-progress.png
+-rw-r--r--  1 runner runner  853741 Dec 27 18:38 g07-player.png
+-rw-r--r--  1 runner runner  853553 Dec 27 18:39 g08-player-later.png
+-rw-r--r--  1 runner runner  732653 Dec 27 18:39 g09-landscape-player.png
+-rw-r--r--  1 runner runner  824188 Dec 27 18:39 g10-back-home.png
+-rw-r--r--  1 runner runner  648242 Dec 27 18:39 g11-landscape-home.png
+-rw-r--r--  1 runner runner  988892 Dec 27 18:39 g12-portrait.png
+-rw-r--r--  1 runner runner  800487 Dec 27 18:39 g13-search.png
+-rw-r--r--  1 runner runner  700291 Dec 27 18:39 g14-settings.png
+-rw-r--r--  1 runner runner  533285 Dec 27 18:39 g15-account-sheet.png
+-rw-r--r--  1 runner runner  824472 Dec 27 18:39 g16-home-final.png
+-rw-r--r--  1 runner runner    2846 Dec 27 18:39 gfxinfo.txt
+-rw-r--r--  1 runner runner      36 Dec 27 18:36 install.log
+-rw-r--r--  1 runner runner 6990629 Dec 27 18:39 logcat.txt
+-rw-r--r--  1 runner runner    6244 Dec 27 18:39 media-session.txt
+-rw-r--r--  1 runner runner  113073 Dec 27 18:39 notif.txt
+-rw-r--r--  1 runner runner     114 Dec 27 18:39 progress.txt
+-rw-r--r--  1 runner runner   31997 Dec 27 18:36 sdk.log
+-rw-r--r--  1 runner runner     176 Dec 27 18:36 start.log
+-rw-r--r--  1 runner runner      25 Dec 27 18:36 wm.txt
