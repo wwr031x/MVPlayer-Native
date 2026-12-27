@@ -11,3 +11,15 @@ mvplayer.apk: OK
 [15:58:49] publish run=52133502468
 shots:
 progress.txt
+crw-rw-rw- 1 root kvm 10, 232 Dec 27 15:59 /dev/kvm
+cpu virt flags: 4
+-rw-r--r-- 1 runner runner 56234295 Dec 27 15:59 mvplayer.apk
+mvplayer.apk: OK
+sdk root: /usr/local/lib/android/sdk
+[15:59:52] publish run=52134069613
+shots:
+total 20
+drwxr-xr-x  2 runner runner 4096 Dec 27 15:59 .
+drwxr-xr-x 13 runner runner 4096 Dec 27 15:59 ..
+-rw-r--r--  1 runner runner 8100 Dec 27 15:59 progress.txt
+-rw-r--r--  1 runner runner  103 Dec 27 15:59 sdkmanager.log
