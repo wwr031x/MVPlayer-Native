@@ -1,24 +1,3 @@
-+ grep -E 'FATAL EXCEPTION|AndroidRuntime' shots/logcat.txt
-12-27 16:10:39.380  5237  5237 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
-12-27 16:10:39.400  5237  5237 I AndroidRuntime: Using default boot image
-12-27 16:10:39.400  5237  5237 I AndroidRuntime: Leaving lock profiling enabled
-12-27 16:10:39.669  5237  5237 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
-12-27 16:10:41.147  5237  5237 D AndroidRuntime: Shutting down VM
-12-27 16:10:46.158  4521  4521 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
-12-27 16:10:46.308  5428  5428 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
-12-27 16:10:51.498  5496  5496 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
-12-27 16:10:51.712  5538  5538 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
-12-27 16:10:51.837  5561  5561 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
-12-27 16:10:52.044  5581  5581 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
-12-27 16:10:52.248  5601  5601 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
-12-27 16:10:52.318  5624  5624 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
-12-27 16:10:52.396  5646  5646 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
-12-27 16:10:52.470  5664  5664 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
-12-27 16:10:52.537  5692  5692 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
-12-27 16:10:52.636  5710  5710 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
-12-27 16:10:52.769  5731  5731 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
-12-27 16:10:52.912  5751  5751 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
-12-27 16:10:53.051  5768  5768 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
-12-27 16:10:53.175  5784  5784 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
-12-27 16:10:53.306  5805  5805 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
-12-27 16:10:53.417  5822  5822 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
++ grep -E 'FATAL EXCEPTION|ANR in com.mvplayer|E/flutter' shots/logcat.txt
++ echo NO_CRASH
+NO_CRASH

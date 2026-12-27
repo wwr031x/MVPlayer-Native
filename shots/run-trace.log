@@ -1,10 +1,10 @@
 + ADB=/usr/local/lib/android/sdk/platform-tools/adb
 ++ date -u +%H:%M:%S
-+ echo 'start 16:08:37'
-start 16:08:37
-+ EMU_PID=2626
-+ echo 'emulator pid=2626'
-emulator pid=2626
++ echo 'start 16:13:20'
+start 16:13:20
++ EMU_PID=2656
++ echo 'emulator pid=2656'
+emulator pid=2656
 + /usr/local/lib/android/sdk/platform-tools/adb start-server
 + /usr/local/lib/android/sdk/emulator/emulator -avd smoke -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 -no-metrics
 * daemon not running; starting now at tcp:5037
@@ -19,7 +19,7 @@ emulator pid=2626
 + echo 't=5s boot=none'
 t=5s boot=none
 + '[' '' = 1 ']'
-+ kill -0 2626
++ kill -0 2656
 + for i in $(seq 1 120)
 + sleep 5
 ++ /usr/local/lib/android/sdk/platform-tools/adb shell getprop sys.boot_completed
@@ -28,7 +28,7 @@ t=5s boot=none
 + echo 't=10s boot=none'
 t=10s boot=none
 + '[' '' = 1 ']'
-+ kill -0 2626
++ kill -0 2656
 + for i in $(seq 1 120)
 + sleep 5
 ++ /usr/local/lib/android/sdk/platform-tools/adb shell getprop sys.boot_completed
@@ -37,16 +37,16 @@ t=10s boot=none
 + echo 't=15s boot=none'
 t=15s boot=none
 + '[' '' = 1 ']'
-+ kill -0 2626
++ kill -0 2656
 + for i in $(seq 1 120)
 + sleep 5
-++ tr -d '\r'
 ++ /usr/local/lib/android/sdk/platform-tools/adb shell getprop sys.boot_completed
+++ tr -d '\r'
 + b=
 + echo 't=20s boot=none'
 t=20s boot=none
 + '[' '' = 1 ']'
-+ kill -0 2626
++ kill -0 2656
 + for i in $(seq 1 120)
 + sleep 5
 ++ /usr/local/lib/android/sdk/platform-tools/adb shell getprop sys.boot_completed
@@ -55,16 +55,16 @@ t=20s boot=none
 + echo 't=25s boot=none'
 t=25s boot=none
 + '[' '' = 1 ']'
-+ kill -0 2626
++ kill -0 2656
 + for i in $(seq 1 120)
 + sleep 5
-++ tr -d '\r'
 ++ /usr/local/lib/android/sdk/platform-tools/adb shell getprop sys.boot_completed
+++ tr -d '\r'
 + b=
 + echo 't=30s boot=none'
 t=30s boot=none
 + '[' '' = 1 ']'
-+ kill -0 2626
++ kill -0 2656
 + for i in $(seq 1 120)
 + sleep 5
 ++ /usr/local/lib/android/sdk/platform-tools/adb shell getprop sys.boot_completed
@@ -73,7 +73,7 @@ t=30s boot=none
 + echo 't=35s boot=none'
 t=35s boot=none
 + '[' '' = 1 ']'
-+ kill -0 2626
++ kill -0 2656
 + for i in $(seq 1 120)
 + sleep 5
 ++ /usr/local/lib/android/sdk/platform-tools/adb shell getprop sys.boot_completed
@@ -82,68 +82,14 @@ t=35s boot=none
 + echo 't=40s boot=none'
 t=40s boot=none
 + '[' '' = 1 ']'
-+ kill -0 2626
-+ for i in $(seq 1 120)
-+ sleep 5
-++ tr -d '\r'
-++ /usr/local/lib/android/sdk/platform-tools/adb shell getprop sys.boot_completed
-+ b=
-+ echo 't=45s boot=none'
-t=45s boot=none
-+ '[' '' = 1 ']'
-+ kill -0 2626
-+ for i in $(seq 1 120)
-+ sleep 5
-++ tr -d '\r'
-++ /usr/local/lib/android/sdk/platform-tools/adb shell getprop sys.boot_completed
-+ b=
-+ echo 't=50s boot=none'
-t=50s boot=none
-+ '[' '' = 1 ']'
-+ kill -0 2626
-+ for i in $(seq 1 120)
-+ sleep 5
-++ /usr/local/lib/android/sdk/platform-tools/adb shell getprop sys.boot_completed
-++ tr -d '\r'
-+ b=
-+ echo 't=55s boot=none'
-t=55s boot=none
-+ '[' '' = 1 ']'
-+ kill -0 2626
-+ for i in $(seq 1 120)
-+ sleep 5
-++ /usr/local/lib/android/sdk/platform-tools/adb shell getprop sys.boot_completed
-++ tr -d '\r'
-+ b=
-+ echo 't=60s boot=none'
-t=60s boot=none
-+ '[' '' = 1 ']'
-+ kill -0 2626
-+ for i in $(seq 1 120)
-+ sleep 5
-++ /usr/local/lib/android/sdk/platform-tools/adb shell getprop sys.boot_completed
-++ tr -d '\r'
-+ b=
-+ echo 't=65s boot=none'
-t=65s boot=none
-+ '[' '' = 1 ']'
-+ kill -0 2626
-+ for i in $(seq 1 120)
-+ sleep 5
-++ /usr/local/lib/android/sdk/platform-tools/adb shell getprop sys.boot_completed
-++ tr -d '\r'
-+ b=
-+ echo 't=70s boot=none'
-t=70s boot=none
-+ '[' '' = 1 ']'
-+ kill -0 2626
++ kill -0 2656
 + for i in $(seq 1 120)
 + sleep 5
 ++ /usr/local/lib/android/sdk/platform-tools/adb shell getprop sys.boot_completed
 ++ tr -d '\r'
 + b=1
-+ echo 't=75s boot=1'
-t=75s boot=1
++ echo 't=45s boot=1'
+t=45s boot=1
 + '[' 1 = 1 ']'
 + BOOTED=1
 + break
@@ -167,46 +113,52 @@ Starting: Intent { cmp=com.mvplayer.mvplayer/.MainActivity }
 Status: ok
 LaunchState: COLD
 Activity: com.mvplayer.mvplayer/.MainActivity
-TotalTime: 5077
-WaitTime: 5281
+TotalTime: 5561
+WaitTime: 8824
 Complete
-+ sleep 25
++ sleep 20
++ cap 01-home
 + /usr/local/lib/android/sdk/platform-tools/adb exec-out screencap -p
 + /usr/local/lib/android/sdk/platform-tools/adb shell uiautomator dump /sdcard/ui.xml
-UI hierchary dumped to: /sdcard/ui.xml
 + /usr/local/lib/android/sdk/platform-tools/adb pull /sdcard/ui.xml shots/ui-home.xml
-/sdcard/ui.xml: 1 file pulled, 0 skipped. 8.9 MB/s (6750 bytes in 0.001s)
-+ /usr/local/lib/android/sdk/platform-tools/adb shell wm size
-Physical size: 1080x2340
-++ /usr/local/lib/android/sdk/platform-tools/adb shell wm size
-++ sed -n 's/.*: \([0-9]*\)x.*/\1/p'
-++ tr -d '\r'
-++ head -1
-+ W=1080
-++ /usr/local/lib/android/sdk/platform-tools/adb shell wm size
-++ sed -n 's/.*x\([0-9]*\)/\1/p'
-++ tr -d '\r'
-++ head -1
-+ H=2340
-+ echo screen=1080x2340
-screen=1080x2340
-+ for i in 1 2 3 4
-+ /usr/local/lib/android/sdk/platform-tools/adb shell input tap 135 2246
++ /usr/local/lib/android/sdk/platform-tools/adb shell input tap 940 170
 + sleep 3
++ cap 10-settings
 + /usr/local/lib/android/sdk/platform-tools/adb exec-out screencap -p
-+ for i in 1 2 3 4
-+ /usr/local/lib/android/sdk/platform-tools/adb shell input tap 405 2246
-+ sleep 3
++ /usr/local/lib/android/sdk/platform-tools/adb shell input swipe 540 1900 540 800 300
++ sleep 2
++ cap 11-settings-scrolled
 + /usr/local/lib/android/sdk/platform-tools/adb exec-out screencap -p
-+ for i in 1 2 3 4
-+ /usr/local/lib/android/sdk/platform-tools/adb shell input tap 675 2246
-+ sleep 3
++ /usr/local/lib/android/sdk/platform-tools/adb shell input swipe 540 1900 540 800 300
++ sleep 2
++ cap 12-settings-bottom
 + /usr/local/lib/android/sdk/platform-tools/adb exec-out screencap -p
-+ for i in 1 2 3 4
-+ /usr/local/lib/android/sdk/platform-tools/adb shell input tap 945 2246
++ /usr/local/lib/android/sdk/platform-tools/adb shell input keyevent 4
++ sleep 2
++ /usr/local/lib/android/sdk/platform-tools/adb shell input tap 985 1822
++ sleep 14
++ cap 13-playing
++ /usr/local/lib/android/sdk/platform-tools/adb exec-out screencap -p
++ /usr/local/lib/android/sdk/platform-tools/adb shell dumpsys media_session
++ /usr/local/lib/android/sdk/platform-tools/adb shell dumpsys audio
++ /usr/local/lib/android/sdk/platform-tools/adb shell dumpsys notification --noredact
++ /usr/local/lib/android/sdk/platform-tools/adb shell input tap 540 2190
++ sleep 4
++ cap 14-player
++ /usr/local/lib/android/sdk/platform-tools/adb exec-out screencap -p
++ /usr/local/lib/android/sdk/platform-tools/adb shell input keyevent 4
++ sleep 2
++ cap 15-back-to-home
++ /usr/local/lib/android/sdk/platform-tools/adb exec-out screencap -p
++ /usr/local/lib/android/sdk/platform-tools/adb shell input tap 1015 170
 + sleep 3
++ cap 20-login
++ /usr/local/lib/android/sdk/platform-tools/adb exec-out screencap -p
++ /usr/local/lib/android/sdk/platform-tools/adb shell input keyevent 4
++ sleep 2
++ cap 21-after-login-back
 + /usr/local/lib/android/sdk/platform-tools/adb exec-out screencap -p
 + /usr/local/lib/android/sdk/platform-tools/adb logcat -d
 ++ date -u +%H:%M:%S
-+ echo 'done 16:10:57'
-done 16:10:57
++ echo 'done 16:15:38'
+done 16:15:38
