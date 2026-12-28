@@ -1,0 +1,46 @@
+name: Release Windows
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/release-win.yml
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Publish v1.0.10
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          curl -L --fail --retry 5 -o /tmp/sync.zip "https://aka.doubaocdn.com/s/OMCdAYrVHe"
+          unzip -q -o /tmp/sync.zip -d .
+          git rm -q .github/workflows/release-win.yml
+          git add -A
+          git status --short | head -60
+          git commit -m "release: v1.0.10"
+          git tag -f v1.0.10
+          git push origin HEAD:main
+          git push origin refs/tags/v1.0.10 --force
+
+          curl -L --fail --retry 5 -o /tmp/MVPlayer-1.0.10-win64.zip "https://aka.doubaocdn.com/s/ZXXp9VvLM9"
+          echo "448998735980e46d2b267d9958cc0ac1ae64440e294bc21b31e83eb6c7c06660  /tmp/MVPlayer-1.0.10-win64.zip" | sha256sum -c -
+
+          : > /tmp/empty-notes.md
+          if gh release view v1.0.10 >/dev/null 2>&1; then
+            gh release upload v1.0.10 /tmp/MVPlayer-1.0.10-win64.zip --clobber
+          else
+            gh release create v1.0.10 /tmp/MVPlayer-1.0.10-win64.zip --title "MVPlayer v1.0.10" --notes-file /tmp/empty-notes.md
+          fi
+          gh release view v1.0.10 --json tagName,url,body,assets
