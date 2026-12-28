@@ -80,6 +80,10 @@ namespace MVPlayerNative.Core
                 "提供静音、复制当前歌名、打开插件目录、音量加减五组快捷键命令。",
                 "1.0", "31d01beedf2e9f33608ecdcadc65a97a4a6810a8407824841d85feb3fb73bc5a"),
             new OfficialPluginInfo(
+                "official-liquid-glass", "OfficialLiquidGlass.dll", "官方主题 · 液态玻璃", "主题与叠加",
+                "基于 Kyant0/AndroidLiquidGlass 的实时折射液态玻璃：顶栏、播放胶囊、抽屉、搜索下拉与头像菜单均带边缘折射与按压回弹。",
+                "1.0", "bbced046e5d5256ef6453ad9d6955636790ccdf37a87847c4dbf245f2ad31d50"),
+            new OfficialPluginInfo(
                 "official-theme-amber", "OfficialTheme.dll", "官方主题 · 琥珀", "主题与叠加",
                 "把界面强调色切换为琥珀金，不改背景与排版，让按钮、进度条与高亮统一换色。",
                 "1.0", "eda8d4dbd2917fadd5b4fc4054e0d5abab1ba02128663916afb6896d17e09d56"),

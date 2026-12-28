@@ -56,6 +56,39 @@ namespace MVPlayerNative.Core
     }
 
     /// <summary>
+    /// 玻璃面板绘制上下文。宿主在绘制顶栏 / 播放胶囊 / 右侧抽屉 / 搜索下拉 / 头像菜单
+    /// 这些需要特殊背景的面板之前传给 IGlassSurfacePlugin。
+    /// </summary>
+    public sealed class GlassSurface
+    {
+        /// <summary>面板位置标识：top / player / drawer / popover / menu。</summary>
+        public string Slot;
+        /// <summary>面板逻辑坐标（宿主 Graphics 已带整窗缩放矩阵）。</summary>
+        public Rectangle Bounds;
+        /// <summary>圆角半径（逻辑像素）。</summary>
+        public int Radius;
+        /// <summary>整窗 UI 缩放比例。</summary>
+        public float UiScale;
+        /// <summary>主题染色基色。</summary>
+        public Color Tint;
+        /// <summary>按压弹性进度（0..1，可略过冲），播放胶囊用。</summary>
+        public float Press;
+        /// <summary>主题染色混合比例（0..1）。</summary>
+        public float TintMix;
+        /// <summary>面板整体透明度（0..1，头像菜单淡入用）。</summary>
+        public float Opacity;
+    }
+
+    /// <summary>
+    /// 自定义玻璃面板背景（如液态玻璃）。宿主把当前帧缓冲交给插件采样，
+    /// 插件返回 true 表示已经画好面板底，宿主不再画默认实底。
+    /// </summary>
+    public interface IGlassSurfacePlugin
+    {
+        bool PaintGlass(Graphics g, Bitmap frame, GlassSurface surface);
+    }
+
+    /// <summary>
     /// 插件能用的宿主能力。每个方法都做了异常隔离，插件里抛异常不会影响播放。
     /// </summary>
     public interface IPluginHost
@@ -588,6 +621,7 @@ namespace MVPlayerNative.Core
             if (inst as ICommandPlugin != null) caps.Add("命令");
             if (inst as IDspPlugin != null) caps.Add("音频处理");
             if (inst as IThemePlugin != null) caps.Add("主题");
+            if (inst as IGlassSurfacePlugin != null) caps.Add("玻璃面板");
             return caps.Count == 0 ? "（无扩展点）" : string.Join("/", caps.ToArray());
         }
 
@@ -681,6 +715,42 @@ namespace MVPlayerNative.Core
                 try { e.Instance.PaintOverlay(g, area, frame); }
                 catch (Exception ex) { Log.Warn("[plugin] " + e.Id + " PaintOverlay 异常：" + ex.Message); }
             }
+        }
+
+        /// <summary>有没有启用中的玻璃面板插件（顶栏采样背景铺展判断用）。</summary>
+        public static bool HasGlassSurface
+        {
+            get
+            {
+                for (int i = 0; i < _all.Count; i++)
+                {
+                    var e = _all[i];
+                    if (e.Ok && e.Instance != null && e.Enabled && e.Instance is IGlassSurfacePlugin) return true;
+                }
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 请玻璃面板插件绘制一个玻璃面（顶栏 / 播放胶囊 / 抽屉 / 搜索下拉 / 头像菜单）。
+        /// 没有启用中的插件处理时返回 false，宿主走原来的实底绘制。
+        /// </summary>
+        public static bool PaintGlass(Graphics g, Bitmap frame, GlassSurface surface)
+        {
+            if (g == null || frame == null || surface == null) return false;
+            for (int i = 0; i < _all.Count; i++)
+            {
+                var e = _all[i];
+                if (!e.Ok || e.Instance == null || !e.Enabled) continue;
+                var p = e.Instance as IGlassSurfacePlugin;
+                if (p == null) continue;
+                try
+                {
+                    if (p.PaintGlass(g, frame, surface)) return true;
+                }
+                catch (Exception ex) { Log.Warn("[plugin] " + e.Id + " PaintGlass 异常：" + ex.Message); }
+            }
+            return false;
         }
 
         // ---------------- 插件管理页要用的几个方法 ----------------

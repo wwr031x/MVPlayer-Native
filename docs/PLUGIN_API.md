@@ -43,6 +43,7 @@ public sealed class HelloPlugin : MVPluginBase
 | `ICommandPlugin` | **命令/快捷键** | `CommandIds` / `CommandNames` / `Execute(id)` |
 | `IDspPlugin` | **音频后处理** | `Process(float[] samples, int channels)` |
 | `IThemePlugin` | **主题/皮肤** | `Background` / `Card` / `Text` / `Accent` / `CornerRadius` |
+| `IGlassSurfacePlugin` | **玻璃面板渲染** | `PaintGlass(Graphics g, Bitmap frame, GlassSurface surface)`；宿主把当前帧缓冲与每个玻璃面的位置 / 圆角 / 缩放 / 染色 / 按压 / 透明度传入，返回 `true` 表示接管该面板绘制（v1.0.11+） |
 | `MVPluginBase.Tick` | **每帧回调** | `Tick(double dt)` |
 | `MVPluginBase.PaintOverlay` | **全局浮层** | `PaintOverlay(g, area, frame)` |
 
@@ -241,6 +242,7 @@ public sealed class SampleSourcePlugin : MVPluginBase, ISourcePlugin, IAuthPlugi
 | `IThemePlugin` | ⚠️ | 已接入 `Theme.ApplyFromPlugin`，但改色后部分预渲染缓存（封面模糊底图、渐变笔刷）没跟着重建，画面会重影。暂未启用官方主题插件 |
 | `IViewPlugin` | ✅ | 整屏页面，入口在插件管理页的「插件页面」区 |
 | `PaintOverlay` | ✅ | 每帧画在所有 UI 之上，适合时钟/悬浮提示 |
+| `IGlassSurfacePlugin` | ✅ | v1.0.11 新增；顶栏胶囊、头像菜单、底部播放胶囊、搜索下拉与右侧抽屉都先询问插件；插件未启用或返回 `false` 时自动回退磨砂实底 |
 | `IDspPlugin` | ❌ | 音频用 WPF `MediaPlayer` 播放，没有 PCM 输出回调，无法插入后处理 |
 
 ### 快捷命令怎么写
@@ -276,6 +278,27 @@ public sealed class MyPage : MVPluginBase, IViewPlugin
 重写 `MVPluginBase.PaintOverlay(Graphics g, Rectangle area, VizFrame frame)` 即可，宿主每帧都会调，
 画在所有 UI 之上。注意别挡住交互区域（宿主不会为叠加层注册点击）。
 
+### 玻璃面板怎么写（v1.0.11+）
+
+实现 `IGlassSurfacePlugin.PaintGlass` 即可接管宿主传入的玻璃面：
+
+```csharp
+[MVPlugin("my-glass", "我的玻璃面板")]
+public sealed class MyGlass : MVPluginBase, IGlassSurfacePlugin
+{
+    public bool PaintGlass(Graphics g, Bitmap frame, GlassSurface surface)
+    {
+        // surface.Slot（topbar / player / drawer / popover / menu）标识面板类型；
+        // surface.Bounds / Radius / Tint / TintMix / Press / Opacity / UiScale 由宿主传入；
+        // frame 是当前帧的完整画面，可用于采样模糊与折射。
+        // 返回 true 表示已绘制，宿主不再画默认实底；返回 false 则回退默认绘制。
+        return false;
+    }
+}
+```
+
+参考实现见 `plugins-src/OfficialLiquidGlass/`。
+
 ## 十五、官方插件
 
 `plugins-src\` 下是官方插件源码，`build-plugin.ps1` 编译后装到插件目录：
@@ -286,7 +309,8 @@ public sealed class MyPage : MVPluginBase, IViewPlugin
 | `OfficialTools` | `official-tools` | 5 条快捷键命令（静音、复制歌名、打开插件目录、音量±） |
 | `OfficialOverlay` | `official-overlay` | 右上角时钟 + 节拍脉冲点 |
 | `OfficialStats` | `official-stats` | 整屏统计页（播放数、时长、内存、实时频谱） |
-| `OfficialTheme` | `official-theme-amber` | 琥珀配色（**暂未启用**，见上节主题的缓存问题） |
+| `OfficialTheme` | `official-theme-amber` | 琥珀配色（仅替换强调色） |
+| `OfficialLiquidGlass` | `official-liquid-glass` | 实时折射液态玻璃面板（顶栏 / 播放胶囊 / 抽屉 / 搜索 / 头像菜单，需 v1.0.11+） |
 ### 官网一键直装协议（v1.0.5+）
 
 官网「官方插件」页（<https://mvplayer.localhost.cc>）的安装按钮会打开 `mvplayer://install-plugin?id=<插件 id>`。

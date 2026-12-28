@@ -125,6 +125,7 @@ namespace MVPlayerNative.UI
                                 || (Engine.State == PlayState.Playing && View == ViewMode.Now)
                                 || Engine.State == PlayState.Opening
                                 || Seeking || _dragSeek || _dragVol || _shelfDragging
+                                || _barPressed || Math.Abs(_barPressT) > 0.0006f || Math.Abs(_barPressVel) > 0.003f
                                 || _nyDynamic;
             var eG = e.Graphics;
             string sigNow = null;
@@ -439,16 +440,51 @@ namespace MVPlayerNative.UI
             catch { return null; }
         }
 
+        /// <summary>交给玻璃面板插件（如官方液态玻璃）绘制面板底；未启用/插件缺失/关闭设置返回 false。</summary>
+        private bool PaintGlassSurface(Graphics g, string slot, Rectangle rect, int radius,
+            Color tint, float press, float tintMix, float opacity = 1f)
+        {
+            if (St == null || !St.Glass || _backBuf == null) return false;
+            var surface = new MVPlayerNative.Core.GlassSurface();
+            surface.Slot = slot;
+            surface.Bounds = rect;
+            surface.Radius = radius;
+            surface.UiScale = _uiScale;
+            surface.Tint = tint;
+            surface.Press = press;
+            surface.TintMix = tintMix;
+            surface.Opacity = opacity;
+            return MVPlayerNative.Core.PluginManager.PaintGlass(g, _backBuf, surface);
+        }
+
         private void PaintTopBar(Graphics g)
         {
             var swT = System.Diagnostics.Stopwatch.StartNew();
             int W = VW;
             const int H = Theme.TopBarH;
 
-            // Mineradio 式弱化顶栏：只留一层很淡的下沉渐变 + 一根极细的分隔线
-            // 背景是纯静态的（只跟宽度和主题有关），每帧新建一条全宽 LinearGradientBrush 再填 1180×66
-            // 实测要 5~8ms，缓存成位图后只剩一次 DrawImageUnscaled。
-            if (_topBg == null || _topBgW != W || _topBgVer != Theme.Version)
+            // 液态玻璃模式下顶栏本身是一条悬浮玻璃胶囊（由官方液态玻璃插件绘制）：
+            // 采样顶栏背后的真实画面，边缘折射/色散/高光，控件全部压在玻璃上；
+            // 未启用插件或关掉“液态玻璃”开关时仍用原来的静态渐变缓存。
+            bool topGlass = false;
+            if (St != null && St.Glass && _backBuf != null)
+            {
+                var dock = new Rectangle(4, 4, W - 8, H - 8);
+                int dockRad = (H - 8) / 2;
+                bool lightTop = (Theme.Bg.R + Theme.Bg.G + Theme.Bg.B) > 384;
+                Color topTint = lightTop
+                    ? Theme.Blend(Theme.BgLift, Color.White, 0.38f)
+                    : Theme.Blend(Theme.SurfaceCapsule, Theme.BgLift, 0.32f);
+                topGlass = PaintGlassSurface(g, "top", dock, dockRad, topTint, 0f,
+                    lightTop ? 0.52f : 0.36f);
+                if (topGlass)
+                {
+                    Pen2.StrokeRound(g, dock, dockRad, Theme.White(lightTop ? 66 : 50), 1f);
+                    Pen2.StrokeRound(g, new Rectangle(dock.X + 2, dock.Y + 2, dock.Width - 4, dock.Height - 4),
+                        dockRad - 2, Theme.White(12), 1f);
+                }
+            }
+            if (!topGlass && (_topBg == null || _topBgW != W || _topBgVer != Theme.Version))
             {
                 if (_topBg != null) _topBg.Dispose();
                 _topBg = new Bitmap(W, H + 10, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
@@ -460,9 +496,14 @@ namespace MVPlayerNative.UI
                 }
                 _topBgW = W;
                 _topBgVer = Theme.Version;
+                g.DrawImageUnscaled(_topBg, 0, 0);
+                Pen2.Line(g, 0, H - 0.5f, W, H - 0.5f, Theme.White(20));
             }
-            g.DrawImageUnscaled(_topBg, 0, 0);
-            Pen2.Line(g, 0, H - 0.5f, W, H - 0.5f, Theme.White(20));
+            else if (!topGlass)
+            {
+                g.DrawImageUnscaled(_topBg, 0, 0);
+                Pen2.Line(g, 0, H - 0.5f, W, H - 0.5f, Theme.White(20));
+            }
             _profTopBg += swT.Elapsed.TotalMilliseconds;
             swT.Restart();
 
@@ -613,8 +654,22 @@ namespace MVPlayerNative.UI
                 int mTop = av.Bottom + 6 - (int)((1f - mt) * 14f);
                 var mr = new Rectangle(av.Right - mw, mTop, mw, 28 + 3 * 34);
                 Pen2.Shadow(g, mr, 12f, (int)(90 * mt), 5);
-                Pen2.FillRound(g, mr, 12f, Theme.Alpha(Theme.SurfaceElevated, op));
-                Pen2.StrokeRound(g, mr, 12f, Theme.Alpha(Theme.Line, op), 1f);
+                bool menuGlass = false;
+                if (St != null && St.Glass && _backBuf != null)
+                {
+                    bool lightMenu = (Theme.Bg.R + Theme.Bg.G + Theme.Bg.B) > 384;
+                    Color menuTint = lightMenu
+                        ? Theme.Blend(Theme.BgLift, Color.White, 0.38f)
+                        : Theme.Blend(Theme.SurfaceCapsule, Theme.BgLift, 0.32f);
+                    menuGlass = PaintGlassSurface(g, "menu", mr, 12, menuTint, 0f,
+                        lightMenu ? 0.54f : 0.40f, mt);
+                    if (menuGlass) Pen2.StrokeRound(g, mr, 12f, Theme.Alpha(Theme.Line, op), 1f);
+                }
+                if (!menuGlass)
+                {
+                    Pen2.FillRound(g, mr, 12f, Theme.Alpha(Theme.SurfaceElevated, op));
+                    Pen2.StrokeRound(g, mr, 12f, Theme.Alpha(Theme.Line, op), 1f);
+                }
 
                 // 抬头：账号名 + 平台来源徽标（徽标带平台文字，并且给姓名让出宽度，绝不重叠）
                 string srcLab = Theme.SourceLabel(acc.Source);
@@ -648,7 +703,8 @@ namespace MVPlayerNative.UI
             var minR = new Rectangle(W - Theme.WinBtnW * 2, 0, Theme.WinBtnW, H);
             var clsR = new Rectangle(W - Theme.WinBtnW, 0, Theme.WinBtnW, H);
 
-            if (Hover(fsR)) g.FillRectangle(Pen2.B(Theme.White(28)), fsR);
+            var fsHover = new Rectangle(fsR.X + (fsR.Width - 26) / 2, (H - 26) / 2, 26, 26);
+            if (Hover(fsR)) g.FillEllipse(Pen2.B(Theme.White(30)), fsHover);
             Color fsC = Hover(fsR) ? Theme.Text : Theme.TextDim;
             {
                 float fcx = fsR.X + fsR.Width / 2f, fcy = H / 2f;
@@ -670,11 +726,13 @@ namespace MVPlayerNative.UI
             }
             AddHit(fsR, ToggleFullScreen, "全屏（F11）");
 
-            if (Hover(minR)) g.FillRectangle(Pen2.B(Theme.White(28)), minR);
+            var minHover = new Rectangle(minR.X + (minR.Width - 26) / 2, (H - 26) / 2, 26, 26);
+            if (Hover(minR)) g.FillEllipse(Pen2.B(Theme.White(30)), minHover);
             Pen2.TextC(g, "–", Pen2.Ui(15f), Hover(minR) ? Theme.Text : Theme.TextDim, minR);
             AddHit(minR, MinimizeApp, "最小化");
 
-            if (Hover(clsR)) g.FillRectangle(Pen2.B(Color.FromArgb(220, 220, 60, 60)), clsR);
+            var clsHover = new Rectangle(clsR.X + (clsR.Width - 26) / 2, (H - 26) / 2, 26, 26);
+            if (Hover(clsR)) g.FillEllipse(Pen2.B(Color.FromArgb(220, 220, 60, 60)), clsHover);
             Pen2.TextC(g, "×", Pen2.Ui(16f), Hover(clsR) ? Color.White : Theme.TextDim, clsR);
             AddHit(clsR, CloseApp, "关闭");
             _profTopWin += swT.Elapsed.TotalMilliseconds;
@@ -927,6 +985,12 @@ namespace MVPlayerNative.UI
             int top = _fullScreen ? 0 : Theme.TopBarH;
             int bottom = _fullScreen ? VH : VH - Theme.PlayerH;
             var r = new Rectangle(0, top, W, Math.Max(10, bottom - top));
+            // 顶栏玻璃需要背后有真实画面可折射：非全屏且开启液态玻璃时把封面模糊底图向上铺满到窗口顶端，
+            // 舞台内容本身仍只画在 r 内（裁剪切在 PaintHome / 各视图自己的绘制范围）；
+            // 关闭液态玻璃时保持原来的舞台范围，旧顶栏渐变观感不变。
+            bool bleedTop = !_fullScreen && St != null && St.Glass && _backBuf != null
+                && MVPlayerNative.Core.PluginManager.HasGlassSurface;
+            var bgRect = bleedTop ? new Rectangle(0, 0, W, r.Bottom) : r;
             // 记下舞台的屏幕坐标，OnMouseDown 用它判断「点空白处更要紧的是关面板/回播放页」
             StageScreenRect = RectangleToScreen(r);
 
@@ -963,10 +1027,10 @@ namespace MVPlayerNative.UI
                     // 用 cover 铺满 + 一层暗色，歌词和封面卡在上面才不飘。
                     // 「模糊底图 + 212 遮罩」合成一张缓存位图：分开画时遮罩那次全屏 alpha
                     // 填充实测 7~10ms，合成后每帧只剩一次 blit。
-                    Bitmap bd = NowBackdrop(r.Width, r.Height);
+                    Bitmap bd = NowBackdrop(bgRect.Width, bgRect.Height);
                     if (bd != null)
                     {
-                        g.DrawImageUnscaled(bd, r.X, r.Y);
+                        g.DrawImageUnscaled(bd, bgRect.X, bgRect.Y);
                         _profBackdrop += swBd.Elapsed.TotalMilliseconds;
                         _profVeil += 0;
                         swBd.Restart();
@@ -975,12 +1039,12 @@ namespace MVPlayerNative.UI
                     {
                         if (Viz != null)
                         {
-                            Viz.PaintCoverBackdrop(g, r);
+                            Viz.PaintCoverBackdrop(g, bgRect);
                             _profBackdrop += swBd.Elapsed.TotalMilliseconds;
                             swBd.Restart();
                         }
                         // 播放页遮罩加深到 212：底部进度条/时间压在封面亮区时也要清晰
-                        using (var veilNow = new SolidBrush(Color.FromArgb(212, 0, 0, 0))) g.FillRectangle(veilNow, r);
+                        using (var veilNow = new SolidBrush(Color.FromArgb(212, 0, 0, 0))) g.FillRectangle(veilNow, bgRect);
                         _profVeil += swBd.Elapsed.TotalMilliseconds;
                         swBd.Restart();
                     }
@@ -992,11 +1056,11 @@ namespace MVPlayerNative.UI
                     // 主页：铺一层封面模糊底图当氛围（约 8ms，缓存命中时就是一次全屏 blit），
                     // 再压一层暗色，免得底图太亮把卡片和文字吃掉。
                     swBd.Restart();
-                    if (Viz != null) Viz.PaintCoverBackdrop(g, r);
+                    if (Viz != null) Viz.PaintCoverBackdrop(g, bgRect);
                     double homeBgMs = swBd.Elapsed.TotalMilliseconds;
                     swBd.Restart();
                     // 首页遮罩从 112 提到 158：模糊封面偏亮时，副标题/卡片文字才不会被吃掉
-                    using (var veil = new SolidBrush(Color.FromArgb(158, 0, 0, 0))) g.FillRectangle(veil, r);
+                    using (var veil = new SolidBrush(Color.FromArgb(158, 0, 0, 0))) g.FillRectangle(veil, bgRect);
                     double homeVeilMs = swBd.Elapsed.TotalMilliseconds;
                     swBd.Restart();
                     // 外再兜一层 stage 裁剪：防止内部任何临时 SetClip 把整页裁剪区冲掉后，卡片/封面漏到顶栏或播放条下方
@@ -2736,17 +2800,38 @@ namespace MVPlayerNative.UI
             // 胶囊投影
             Pen2.Shadow(g, new Rectangle(bar.X - 2, bar.Y + 2, bar.Width + 4, bar.Height), rad);
 
-            // 胶囊：上亮下暗的玻璃渐变。不透明度提到 232/244，避免后面的歌单卡片透出来显脏；
-            // 颜色走主题令牌，插件换肤时胶囊一起变。
-            // 渐变笔和圆角路径都走缓存：以前每帧新建一次 LinearGradientBrush + GraphicsPath。
-            g.FillPath(Pen2.Grad(bar,
-                       Color.FromArgb(246, Theme.SurfaceCapsule.R, Theme.SurfaceCapsule.G, Theme.SurfaceCapsule.B),
-                       Color.FromArgb(252, Theme.BgLift.R, Theme.BgLift.G, Theme.BgLift.B), 90f),
-                       Pen2.RoundRectCached(bar, rad));
-            // 外描边 + 顶部内高光，做出玻璃厚度
-            Pen2.StrokeRound(g, bar, rad, Theme.White(72), 1f);
-            Pen2.StrokeRound(g, new Rectangle(bar.X + 2, bar.Y + 2, bar.Width - 4, bar.Height - 4), rad - 2,
-                Theme.White(22), 1f);
+            // 胶囊底：默认交给官方液态玻璃插件绘制（移植 Kyant0/AndroidLiquidGlass）：
+            // 采样背后真实画面 → 模糊 → 胶囊边缘折射/色散 → 高光内阴影 → 主题染色。
+            // 未启用插件或关掉“液态玻璃”开关就退回原来的不透明渐变胶囊，保证任何主题下都能读干净。
+            bool barGlass = false;
+            if (St != null && St.Glass && _backBuf != null)
+            {
+                bool lightGlass = (Theme.Bg.R + Theme.Bg.G + Theme.Bg.B) > 384;
+                Color glassTint = lightGlass
+                    ? Theme.Blend(Theme.BgLift, Color.White, 0.38f)
+                    : Theme.Blend(Theme.SurfaceCapsule, Theme.BgLift, 0.32f);
+                float glassPress = Math.Abs(_barPressT) < 0.0006f ? 0f : _barPressT;
+                barGlass = PaintGlassSurface(g, "player", bar, rad, glassTint,
+                    glassPress, lightGlass ? 0.56f : 0.38f);
+                if (barGlass)
+                {
+                    // 极细的玻璃外沿高光（里层由插件 LiquidGlass 的边缘法线高光负责）
+                    Pen2.StrokeRound(g, bar, rad, Theme.White(54), 1f);
+                    Pen2.StrokeRound(g, new Rectangle(bar.X + 2, bar.Y + 2, bar.Width - 4, bar.Height - 4), rad - 2,
+                        Theme.White(14), 1f);
+                }
+            }
+            if (!barGlass)
+            {
+                g.FillPath(Pen2.Grad(bar,
+                           Color.FromArgb(246, Theme.SurfaceCapsule.R, Theme.SurfaceCapsule.G, Theme.SurfaceCapsule.B),
+                           Color.FromArgb(252, Theme.BgLift.R, Theme.BgLift.G, Theme.BgLift.B), 90f),
+                           Pen2.RoundRectCached(bar, rad));
+                // 外描边 + 顶部内高光，做出玻璃厚度
+                Pen2.StrokeRound(g, bar, rad, Theme.White(72), 1f);
+                Pen2.StrokeRound(g, new Rectangle(bar.X + 2, bar.Y + 2, bar.Width - 4, bar.Height - 4), rad - 2,
+                    Theme.White(22), 1f);
+            }
 
             int cy = bar.Y + bar.Height / 2;   // 与胶囊、左侧封面严格同一水平中心（之前 +6 整体偏下）
 

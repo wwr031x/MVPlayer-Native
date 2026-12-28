@@ -81,7 +81,17 @@ namespace MVPlayerNative.UI
                 delegate { Panel = PanelKind.None; }, null, CursorKind.Default);
 
             Pen2.Shadow(g, box, 14, 120, 5);
-            Pen2.FillRound(g, box, 14, Theme.SurfaceElevated);   // 搜索浮层统一用 SurfaceElevated
+            bool dropGlass = false;
+            if (St != null && St.Glass && _backBuf != null)
+            {
+                bool lightDrop = (Theme.Bg.R + Theme.Bg.G + Theme.Bg.B) > 384;
+                Color dropTint = lightDrop
+                    ? Theme.Blend(Theme.BgLift, Color.White, 0.38f)
+                    : Theme.Blend(Theme.SurfaceCapsule, Theme.BgLift, 0.32f);
+                dropGlass = PaintGlassSurface(g, "popover", box, 14, dropTint, 0f,
+                    lightDrop ? 0.56f : 0.40f);
+            }
+            if (!dropGlass) Pen2.FillRound(g, box, 14, Theme.SurfaceElevated);   // 搜索浮层统一用 SurfaceElevated
             Pen2.StrokeRound(g, box, 14, Theme.Line, 1f);
 
             if (Searching)
@@ -262,43 +272,59 @@ namespace MVPlayerNative.UI
             // 右边多画 18px 溢出屏幕外，只露左侧圆角，视觉上仍是贴右滑出的玻璃抽屉
             var r = new Rectangle((int)x, top, drawerW + 18, bottom - top);
 
-            // 遮罩：只覆盖舞台区域（不抢顶栏与播放条），点击空白关闭
+            // 遮罩：只覆盖抽屉左侧的舞台区域（不抢顶栏与播放条），点击空白关闭；
+            // 抽屉自身背后的画面保持原亮度，供玻璃面板采样折射。
+            int maskW = Math.Max(0, (int)x);
             if (Panel != PanelKind.None)
             {
-                int maskW = Math.Max(0, (int)x);
                 AddDismissHit(new Rectangle(0, top, maskW, bottom - top), delegate { Panel = PanelKind.None; });
             }
 
             if (t < 0.02) return;
 
             // 抽屉遮罩：和安卓手机端右侧队列面板一样，背景同步压暗（0→120 随抽屉滑出淡入），
-            // 让抽屉浮起来、滑入/滑出更明显；只压舞台区域，不盖顶栏和播放条。
+            // 让抽屉浮起来、滑入/滑出更明显；只压抽屉左侧舞台，不盖顶栏和播放条。
             int scA = (int)(t * 120f);
-            if (scA > 0)
+            if (scA > 0 && maskW > 0)
                 using (var scBr = new SolidBrush(Color.FromArgb(scA, 0, 0, 0)))
-                    g.FillRectangle(scBr, 0, top, VW, bottom - top);
+                    g.FillRectangle(scBr, 0, top, maskW, bottom - top);
 
             // 抽屉空白处拦住底层点击（否则会点到被遮住的舞台按钮）
             var hitR = new Rectangle((int)x, top, drawerW, bottom - top);
             AddHit(hitR, delegate { }, null, CursorKind.Default);
 
-            // 液态玻璃开着时抽屉更透（能看见后面的封面光晕），关掉就变成实心面板。
-            // 只画左侧带 18px 圆角的可见抽屉主体（r 额外多出的 18px 在屏幕外，避免右侧圆角露缝）。
-            int bgA = St.Glass ? 238 : 252;
+            // 液态玻璃插件启用时抽屉本身也是玻璃面：采样背后的封面/首页内容做模糊+边缘折射；
+            // 没有插件或关掉开关仍是原来的压暗渐变面板，保证任何主题下都能读干净。
             Pen2.Shadow(g, new Rectangle((int)x, top, drawerW, bottom - top), 18, 110, 6);
             var visRect = new Rectangle((int)x, top, drawerW, bottom - top);
-            // Pen2.RoundRect 是全局复用的缓存 GraphicsPath，不能 Dispose；用 Save/Restore 恢复裁剪区
-            var clipPath = Pen2.RoundRect(visRect, 18);
-            var gs = g.Save();
-            try
+            bool drawerGlass = false;
+            if (St != null && St.Glass && _backBuf != null)
             {
-                g.SetClip(clipPath, CombineMode.Intersect);
-                using (var lg = new LinearGradientBrush(visRect,
-                           Color.FromArgb(bgA, Theme.BgLift.R, Theme.BgLift.G, Theme.BgLift.B),
-                           Color.FromArgb(Math.Min(255, bgA + 4), Theme.Bg.R, Theme.Bg.G, Theme.Bg.B), 90f))
-                    g.FillRectangle(lg, visRect);
+                bool lightDrawer = (Theme.Bg.R + Theme.Bg.G + Theme.Bg.B) > 384;
+                Color drawerTint = lightDrawer
+                    ? Theme.Blend(Theme.BgLift, Color.White, 0.38f)
+                    : Theme.Blend(Theme.SurfaceCapsule, Theme.BgLift, 0.32f);
+                drawerGlass = PaintGlassSurface(g, "drawer", visRect, 18, drawerTint, 0f,
+                    lightDrawer ? 0.52f : 0.42f);
+                if (drawerGlass)
+                    Pen2.StrokeRound(g, visRect, 18, Theme.White(lightDrawer ? 60 : 34), 1f);
             }
-            finally { g.Restore(gs); }
+            if (!drawerGlass)
+            {
+                int bgA = St.Glass ? 238 : 252;
+                // Pen2.RoundRect 是全局复用的缓存 GraphicsPath，不能 Dispose；用 Save/Restore 恢复裁剪区
+                var clipPath = Pen2.RoundRect(visRect, 18);
+                var gs = g.Save();
+                try
+                {
+                    g.SetClip(clipPath, CombineMode.Intersect);
+                    using (var lg = new LinearGradientBrush(visRect,
+                               Color.FromArgb(bgA, Theme.BgLift.R, Theme.BgLift.G, Theme.BgLift.B),
+                               Color.FromArgb(Math.Min(255, bgA + 4), Theme.Bg.R, Theme.Bg.G, Theme.Bg.B), 90f))
+                        g.FillRectangle(lg, visRect);
+                }
+                finally { g.Restore(gs); }
+            }
             Pen2.Line(g, r.X + 0.5f, top + 16, r.X + 0.5f, bottom - 16, Theme.Line);
 
             string title = "";

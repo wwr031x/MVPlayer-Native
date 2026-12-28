@@ -1,0 +1,14 @@
+OfficialLiquidGlass (MVPlayer Native official plugin)
+=====================================================
+
+This plugin ports and adapts the liquid-glass backdrop rendering approach from:
+
+  AndroidLiquidGlass
+  Author: Kyant0
+  Repository: https://github.com/Kyant0/AndroidLiquidGlass
+  License: Apache License 2.0
+
+The original project's license text is included in this directory as
+LICENSE-APACHE-2.0.txt. Modifications for MVPlayer Native: adapted from
+Android/Skia rendering to GDI+ / .NET Framework, wired to MVPlayer's
+IGlassSurfacePlugin host extension point.

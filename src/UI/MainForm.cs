@@ -1,4 +1,4 @@
-﻿// 主窗体：状态、输入分发、业务逻辑。绘制在 MainForm.Paint.cs。
+// 主窗体：状态、输入分发、业务逻辑。绘制在 MainForm.Paint.cs。
 // 界面全自绘（immediate mode），每帧重建命中区，状态用缓动过渡。
 using System;
 using System.Collections.Generic;
@@ -178,6 +178,10 @@ namespace MVPlayerNative.UI
         private string _pendingQuery = "";
         private bool _dragSeek;
         private bool _dragVol;
+        // 液态玻璃播放条：按住时胶囊弹性放大（移植 AndroidLiquidGlass 的 pressProgress）
+        private bool _barPressed;
+        private float _barPressT;
+        private float _barPressVel;
         private bool _dragWindow;
         private bool _pluginVizDrag;
         private Point _dragOrigin;
@@ -647,6 +651,7 @@ namespace MVPlayerNative.UI
                         || _searchHistAnim > 0.002f || _searchHistAnim < 0.998f && _searchBox != null && _searchBox.Focused
                         || _railTL > 0.012f || _railTR > 0.012f
                         || _nyDynamic
+                        || _barPressed || Math.Abs(_barPressT) > 0.0006f || Math.Abs(_barPressVel) > 0.003f
                         || (Viz != null && Viz.PluginVizAnimating);
             // 播放/动画/拖动时按最近整帧平均耗时选档：<24ms 跑 30fps（3D 舞台/逐字歌词更润），
             // 24–38ms 给 20fps，>=38ms 退回 12fps 保证不卡死；非播放态鼠标在窗口 12fps、空闲 8fps。
@@ -793,6 +798,20 @@ namespace MVPlayerNative.UI
             {
                 _fade += (_fadeTarget - _fade) * Math.Min(1, Delta * 9);
                 Engine.SetRealtimeVolume(Volume * _fade);
+            }
+
+            // 液态玻璃播放条按压回弹：欠阻尼弹簧，松手有轻微过冲，和 AndroidLiquidGlass 的
+            // DampedDragAnimation 手感一致（按压 1.0 → 放大 1.2%，松手回弹到 1.0）。
+            float glassTarget = _barPressed ? 1f : 0f;
+            float gdt = (float)Math.Min(0.05, Math.Max(0.001, Delta));
+            _barPressVel += (glassTarget - _barPressT) * 620f * gdt;
+            _barPressVel *= (float)Math.Exp(-26f * gdt);
+            _barPressT += _barPressVel * gdt;
+            if (Math.Abs(_barPressT) > 1.6f) _barPressT = Math.Sign(_barPressT) * 1.6f;
+            if (glassTarget == 0f && Math.Abs(_barPressT) < 0.0006f && Math.Abs(_barPressVel) < 0.003f)
+            {
+                _barPressT = 0f;
+                _barPressVel = 0f;
             }
         }
 
@@ -1327,6 +1346,13 @@ namespace MVPlayerNative.UI
             var h = FindHit(lp);
             if (e.Button == MouseButtons.Left)
             {
+                // 液态玻璃播放条：落在胶囊里按下就触发玻璃弹性放大（命中按钮照常执行）。
+                if (!_fullScreen && Panel == PanelKind.None && !UserMenu && !ModeMenuOpen)
+                {
+                    var pBar = new Rectangle(Theme.PlayerSideGap, VH - Theme.PlayerH - Theme.PlayerBottomGap,
+                        VW - Theme.PlayerSideGap * 2, Theme.PlayerH);
+                    if (pBar.Contains(lp)) _barPressed = true;
+                }
                 // 侧栏上盖了一层抽屉/滑出栏时，这两块的命中区纯属"压住"：
                 // 落在主舞台空白处应该 关面板 / 回播放页，而不是被侧栏吃掉。
                 if (MasterStageClick(lp)) return;
@@ -1354,6 +1380,7 @@ namespace MVPlayerNative.UI
         {
             
             base.OnMouseUp(e);
+            _barPressed = false;
             Point lp = ToLogical(e.Location);
 
             if (_pluginVizDrag)
