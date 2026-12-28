@@ -1,0 +1,64 @@
+
+Running pod install...                                              7.9s
+Building macOS application...                                   
+/Users/runner/.pub-cache/hosted/pub.dev/audio_session-0.1.25/macos/audio_session/Sources/audio_session/AudioSessionPlugin.m:14:5: warning: expression result unused [-Wunused-value]
+   14 |     [[AudioSessionPlugin alloc] initWithRegistrar:registrar];
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1 warning generated.
+warning: Run script build phase 'Run Script' will be run during every build because it does not specify any outputs. To address this issue, either add output dependencies to the script phase, or configure it to run in every build by unchecking "Based on dependency analysis" in the script phase. (in target 'Flutter Assemble' from project 'Runner')
+✓ Built build/macos/Build/Products/Debug/MVPlayer.app
+::group::✅ macOS 平台通道：系统信息 / 窗口全屏 / 输出设备 / 桌面歌词 / 媒体键 / 内存
+MACOS_EVIDENCE test_start platform_channels
+MACOS_EVIDENCE system_info os="macOS 15.8.3" model="Macmini6,2" arch="x86_64" mem=112.8MB
+MACOS_EVIDENCE audio_devices count=1 Null Audio Device(default)
+MACOS_EVIDENCE event_channel fullscreen=true received
+::endgroup::
+::group::❌ 真实音频引擎：播放演示音轨输出声音并推进进度，10 段 EQ 真实接入 (failed)
+MACOS_EVIDENCE test_start real_audio
+MACOS_EVIDENCE real_audio duration=31950ms pos1=1006ms pos2=2604ms advanced=1.60s state=ProcessingState.ready playing=true
+MACOS_EVIDENCE eq supported=true status="MTAudioProcessingTap 10 段已生效"
+TimeoutException after 0:00:30.000000: Test timed out after 30 seconds. See https://pub.dev/packages/test#timeouts
+dart:isolate  _RawReceivePort._handleMessage
+::endgroup::
+MACOS_EVIDENCE seek_pause seekPos=12000ms pausedPos=12604ms
+::group::✅ 状态持久化：设置 / EQ / 播放断点在“重启”后恢复并继续真实播放
+MACOS_EVIDENCE test_start restore
+MACOS_EVIDENCE restore pos=7225ms playing=false quality=lossless eq=jazz
+MACOS_EVIDENCE restore_resume pos=7595ms->8798ms
+::endgroup::
+::group::✅ 连续播放稳定性（默认 45 秒；MVP_SOAK_SECONDS=1800 即 30 分钟长稳）
+MACOS_EVIDENCE test_start soak
+MACOS_EVIDENCE soak_start soakSeconds=1800
+MACOS_EVIDENCE soak_progress elapsed=60s pos=28450ms media=59.6s wraps=1 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=121s pos=23768ms media=118.8s wraps=3 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=181s pos=19239ms media=178.0s wraps=5 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=242s pos=14794ms media=237.2s wraps=7 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=302s pos=10497ms media=296.8s wraps=9 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=363s pos=6168ms media=356.3s wraps=11 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=423s pos=1721ms media=415.6s wraps=13 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=484s pos=29683ms media=475.4s wraps=14 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=544s pos=25082ms media=534.5s wraps=16 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=604s pos=20558ms media=593.8s wraps=18 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=665s pos=16072ms media=653.0s wraps=20 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=725s pos=11625ms media=712.4s wraps=22 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=785s pos=7023ms media=771.4s wraps=24 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=845s pos=2382ms media=830.5s wraps=26 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=906s pos=30228ms media=890.2s wraps=27 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=966s pos=25627ms media=949.4s wraps=29 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=1026s pos=21102ms media=1008.6s wraps=31 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=1087s pos=16539ms media=1067.8s wraps=33 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=1147s pos=12093ms media=1127.1s wraps=35 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=1207s pos=7570ms media=1186.3s wraps=37 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=1268s pos=2702ms media=1245.2s wraps=39 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=1328s pos=30463ms media=1304.8s wraps=40 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=1388s pos=26055ms media=1364.2s wraps=42 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=1449s pos=21572ms media=1423.5s wraps=44 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=1509s pos=17046ms media=1482.7s wraps=46 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=1569s pos=12523ms media=1541.9s wraps=48 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=1629s pos=8155ms media=1601.4s wraps=50 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=1690s pos=3476ms media=1660.4s wraps=52 maxStall=0ms playing=true
+MACOS_EVIDENCE soak_progress elapsed=1750s pos=31321ms media=1720.1s wraps=53 maxStall=0ms playing=true
+MACOS_EVIDENCE soak elapsed=1800.3s media=1769.1s ratio=0.983 maxStall=0ms wraps=55 ticks=3580 mem=139.9->163.1MB playing=true loadError=null
+::endgroup::
+
+::error::3 tests passed, 1 failed.
