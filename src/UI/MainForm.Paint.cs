@@ -96,6 +96,11 @@ namespace MVPlayerNative.UI
             for (int i = 0; i < _shelfRot.Length; i++) sb.Append((int)(_shelfRot[i] / 2f)).Append(',');
             // 封面模式的相机会被滚轮/拖拽改，必须进签名，否则改了角度却命中旧帧，
             // 画面上一点反应都没有（"滚轮没效果""拖动不了"就是这个）。
+            // 元旦彩蛋状态：倒计时/零点祝福为动态帧，徽章与关闭状态靠签名触发重绘
+            sb.Append('|').Append((int)_nyMoment.Phase)
+              .Append(NewYearOverlayVisible() ? "O" : "-")
+              .Append(_nyGreetingOpen ? "G" : "-")
+              .Append(_nyCelebrateDismissed ? "D" : "-");
             sb.Append('|').Append((int)(Time * 2));
             return sb.ToString();
         }
@@ -119,7 +124,8 @@ namespace MVPlayerNative.UI
                                 // 之前这里不看 View，导致主页一边播放一边每帧全量重画（实测 stage 62ms / 14fps）。
                                 || (Engine.State == PlayState.Playing && View == ViewMode.Now)
                                 || Engine.State == PlayState.Opening
-                                || Seeking || _dragSeek || _dragVol || _shelfDragging;
+                                || Seeking || _dragSeek || _dragVol || _shelfDragging
+                                || _nyDynamic;
             var eG = e.Graphics;
             string sigNow = null;
             if (!dynamicFrame)
@@ -215,6 +221,8 @@ namespace MVPlayerNative.UI
                     sw.Restart(); Guard(gg, "boot", delegate { PaintBoot(gg); PaintToast(gg); }); sw.Stop();
                     // 插件叠加层画在最上层（时钟、歌名跑马灯之类），插件自己决定画什么
                     Guard(gg, "plugoverlay", delegate { PaintPluginOverlays(gg, full); });
+                    // 元旦隐藏彩蛋：只在 12/31 23:59 ~ 1/1 全天有内容，平时这里只做一次空判断
+                    Guard(gg, "newyear", delegate { PaintNewYear(gg); });
                     _profTotal = swAll.Elapsed.TotalMilliseconds;
                     _profSum += _profTotal; _profN++; if (_profTotal > _profMax) _profMax = _profTotal;
                 }

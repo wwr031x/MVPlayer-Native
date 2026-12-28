@@ -312,6 +312,7 @@ namespace MVPlayerNative.UI
             Controls.Add(_searchBox);
 
             // ---- 恢复上次会话 ----
+            InitNewYearEgg();
             _timer.Interval = 15;
             _timer.Tick += OnTick;
             _timer.Start();
@@ -596,6 +597,7 @@ namespace MVPlayerNative.UI
             {
                 Spec.Tick(Delta);
                 UpdateAnims();
+                TickNewYear((float)Delta);
                 ApplyPendingSeek();
                 if (Viz != null) Viz.Tick(Delta);
                 // BootT 只降不升：从 1.7 单调衰减到 0，启动遮罩只播一次（见 UpdateAnims 的 BootT -= Delta*0.8）。
@@ -644,6 +646,7 @@ namespace MVPlayerNative.UI
                         || _modeMenuAnim > 0.002f || _modeMenuAnim < 0.998f && ModeMenuOpen
                         || _searchHistAnim > 0.002f || _searchHistAnim < 0.998f && _searchBox != null && _searchBox.Focused
                         || _railTL > 0.012f || _railTR > 0.012f
+                        || _nyDynamic
                         || (Viz != null && Viz.PluginVizAnimating);
             // 播放/动画/拖动时按最近整帧平均耗时选档：<24ms 跑 30fps（3D 舞台/逐字歌词更润），
             // 24–38ms 给 20fps，>=38ms 退回 12fps 保证不卡死；非播放态鼠标在窗口 12fps、空闲 8fps。

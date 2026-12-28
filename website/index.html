@@ -658,6 +658,124 @@ html.pre-plugins #pluginsView{display:block}
 }
 
 .brand{position:relative;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+
+/* ===== 2027 元旦隐藏彩蛋（只在 12/31 23:59 ~ 1/1 全天渲染，平时完全隐藏） ===== */
+.ny-count{position:fixed;top:78px;left:50%;z-index:90;width:min(436px,calc(100vw - 28px));
+  transform:translate(-50%,-10px) scale(.985);opacity:0;visibility:hidden;pointer-events:none;
+  transition:opacity .35s ease,transform .35s var(--ease),visibility .35s}
+.ny-count.show{opacity:1;visibility:visible;transform:translate(-50%,0) scale(1)}
+.ny-count-card{position:relative;display:flex;align-items:center;gap:16px;padding:12px 18px 12px 20px;border-radius:22px;
+  border:1px solid rgba(255,214,126,.34);
+  background:linear-gradient(135deg,rgba(15,19,38,.92),rgba(8,11,24,.9));
+  backdrop-filter:blur(18px) saturate(1.35);-webkit-backdrop-filter:blur(18px) saturate(1.35);
+  box-shadow:0 18px 50px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.08),0 0 36px rgba(255,198,96,.10);
+  overflow:hidden}
+.ny-count-card::before{content:"";position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(280px 100px at 86% 30%,rgba(255,200,100,.14),transparent 70%),
+             radial-gradient(240px 120px at 8% 0%,rgba(70,227,255,.09),transparent 70%)}
+.ny-count-card::after{content:"";position:absolute;inset:0;pointer-events:none;opacity:.75;
+  background:
+    radial-gradient(2px 2px at 12% 20%,rgba(255,255,255,.55),transparent 70%),
+    radial-gradient(1.6px 1.6px at 46% 10%,rgba(255,214,126,.6),transparent 70%),
+    radial-gradient(2px 2px at 88% 70%,rgba(108,228,255,.42),transparent 70%),
+    radial-gradient(1.6px 1.6px at 70% 24%,rgba(255,138,198,.42),transparent 70%);
+  animation:nyTwinkle 3.2s ease-in-out infinite alternate}
+.ny-count-copy{position:relative;z-index:1;flex:1;min-width:0}
+.ny-kicker{font-size:10px;font-weight:800;letter-spacing:.18em;color:#ffd98a;line-height:1.2;margin-bottom:4px}
+.ny-count-title{font-size:17.5px;font-weight:800;color:#f6f8ff;line-height:1.28;letter-spacing:.01em}
+.ny-count-sub{font-size:12.5px;color:#aeb9d6;line-height:1.4;margin-top:3px;font-variant-numeric:tabular-nums}
+.ny-count-sub b{color:#ffd98a;font-weight:800}
+.ny-bar{height:5px;border-radius:99px;background:rgba(255,255,255,.1);margin-top:9px;overflow:hidden}
+.ny-bar i{display:block;height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,#ffd477,#ff8a7a);transition:width .25s linear}
+.ny-ring{position:relative;z-index:1;flex:none;width:72px;height:72px;display:flex;align-items:center;justify-content:center}
+.ny-ring svg{position:absolute;inset:0;width:100%;height:100%}
+.ny-ring circle{fill:none;stroke-width:5}
+.ny-ring-bg{stroke:rgba(255,255,255,.1)}
+.ny-ring-fg{stroke:#ffd67a;stroke-linecap:round;stroke-dasharray:251.327;stroke-dashoffset:0;
+  transition:stroke-dashoffset .25s linear,stroke .3s;filter:drop-shadow(0 0 5px rgba(255,198,96,.55))}
+.ny-ring-num{display:flex;flex-direction:column;align-items:center;line-height:1;gap:1px}
+.ny-ring-num b{font-size:24px;font-weight:800;color:#fbf4e2;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.ny-ring-num span{font-size:9px;color:#9aa6c8}
+.ny-count-card.hot{border-color:rgba(255,132,112,.62);animation:nyPulse 1s ease-in-out infinite}
+.ny-count-card.hot .ny-ring-fg{stroke:#ff8a74;filter:drop-shadow(0 0 8px rgba(255,120,100,.7))}
+.ny-count-card.hot .ny-count-sub b{color:#ff9a86}
+
+.ny-celebrate{position:fixed;inset:0;z-index:320;display:flex;align-items:center;justify-content:center;padding:24px;
+  background:
+    radial-gradient(780px 520px at 50% 32%,rgba(255,190,90,.14),transparent 66%),
+    radial-gradient(560px 440px at 12% 22%,rgba(70,227,255,.10),transparent 64%),
+    radial-gradient(560px 440px at 88% 24%,rgba(255,93,177,.10),transparent 64%),
+    rgba(5,7,17,.92);
+  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  opacity:0;visibility:hidden;pointer-events:none;overflow:hidden;overscroll-behavior:contain;
+  transition:opacity .45s ease,visibility .45s}
+.ny-celebrate.show{opacity:1;visibility:visible;pointer-events:auto}
+#nyCanvas{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}
+.ny-celebrate:focus{outline:none}
+.ny-cinner{position:relative;z-index:2;max-width:min(92vw,760px);text-align:center;user-select:none;-webkit-user-select:none}
+.ny-year-row{display:flex;align-items:center;justify-content:center;gap:clamp(10px,2vw,20px);opacity:0;transform:translateY(20px) scale(.97)}
+.ny-celebrate.show .ny-year-row{animation:nyRise .65s cubic-bezier(.22,.75,.25,1) .05s both}
+.ny-year{font-size:clamp(86px,16vw,150px);font-weight:900;line-height:.95;letter-spacing:.02em;padding:0 .04em;
+  background:linear-gradient(180deg,#fff4cf 4%,#ffd477 52%,#ff9c76 100%);
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+  filter:drop-shadow(0 12px 38px rgba(255,178,86,.34))}
+.ny-line{height:1px;width:clamp(36px,9vw,104px);flex:none;background:linear-gradient(90deg,transparent,rgba(255,214,126,.8))}
+.ny-line.r{transform:scaleX(-1)}
+.ny-star{font-size:clamp(13px,2vw,18px);color:#ffd98a;text-shadow:0 0 14px rgba(255,200,100,.7);flex:none}
+.ny-title{font-size:clamp(30px,5.2vw,44px);font-weight:900;letter-spacing:.14em;margin-top:14px;color:#fff;
+  text-shadow:0 2px 26px rgba(255,190,96,.25);opacity:0;transform:translateY(16px)}
+.ny-celebrate.show .ny-title{animation:nyRise .62s var(--ease) .16s both}
+.ny-sub{font-size:clamp(13.5px,2vw,16px);color:#c3cde6;letter-spacing:.06em;margin-top:10px;opacity:0;transform:translateY(14px)}
+.ny-celebrate.show .ny-sub{animation:nyRise .62s var(--ease) .26s both}
+.ny-actions{display:flex;flex-direction:column;align-items:center;gap:16px;margin-top:26px;opacity:0;transform:translateY(14px)}
+.ny-celebrate.show .ny-actions{animation:nyRise .55s var(--ease) .36s both}
+.ny-btn{display:inline-flex;align-items:center;justify-content:center;min-width:136px;height:42px;padding:0 24px;
+  border:0;border-radius:999px;cursor:pointer;font-family:inherit;font-size:14px;font-weight:800;color:#231807;
+  background:linear-gradient(135deg,#ffe09a,#ffc45c);
+  box-shadow:0 10px 28px rgba(255,190,90,.28),inset 0 1px 0 rgba(255,255,255,.5);
+  transition:transform .2s var(--ease),box-shadow .2s,filter .2s}
+.ny-btn:hover{transform:translateY(-2px);filter:brightness(1.06);box-shadow:0 14px 34px rgba(255,190,90,.36),inset 0 1px 0 rgba(255,255,255,.55)}
+.ny-btn:active{transform:translateY(0) scale(.97)}
+.ny-btn:focus-visible{outline:2px solid #fff;outline-offset:3px}
+.ny-desc{font-size:11.5px;color:rgba(180,192,220,.52);letter-spacing:.08em}
+
+.ny-chip{position:fixed;left:20px;bottom:24px;z-index:96;display:inline-flex;align-items:center;gap:7px;padding:8px 14px;
+  border-radius:999px;border:1px solid rgba(255,208,104,.45);background:rgba(12,16,30,.82);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  color:#f4e9d2;font-family:inherit;font-size:12.5px;font-weight:700;line-height:1;cursor:pointer;
+  opacity:0;visibility:hidden;pointer-events:none;transform:translateY(10px);
+  box-shadow:0 8px 26px rgba(0,0,0,.35);
+  transition:opacity .35s var(--ease),transform .35s var(--ease),visibility .35s,border-color .2s,background .2s}
+.ny-chip.show{opacity:1;visibility:visible;pointer-events:auto;transform:none}
+.ny-chip:hover{border-color:rgba(255,222,140,.8);background:rgba(24,28,48,.92)}
+.ny-chip .ny-chip-star{color:#ffd67a;font-size:12px;text-shadow:0 0 10px rgba(255,200,100,.6)}
+.ny-chip:focus-visible{outline:2px solid #ffd98a;outline-offset:3px}
+html.ny-lock,html.ny-lock body{overflow:hidden}
+
+@keyframes nyRise{from{opacity:0;transform:translateY(20px) scale(.98)}to{opacity:1;transform:none}}
+@keyframes nyPulse{0%,100%{box-shadow:0 18px 50px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.08),0 0 34px rgba(255,120,100,.16)}
+  50%{box-shadow:0 18px 50px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.08),0 0 48px rgba(255,120,100,.34)}}
+@keyframes nyTwinkle{from{opacity:.35}to{opacity:.95}}
+@media (max-width:640px){
+  .ny-count{top:74px}
+  .ny-count-card{padding:11px 13px 11px 15px;gap:10px;border-radius:20px}
+  .ny-count-title{font-size:16.5px}
+  .ny-count-sub{font-size:11.5px}
+  .ny-ring{width:64px;height:64px}
+  .ny-ring-num b{font-size:20px}
+  .ny-chip{left:14px;bottom:92px;padding:8px 12px;font-size:12px}
+}
+@media (max-width:520px){
+  .ny-line{display:none}
+  .ny-year{font-size:clamp(74px,22vw,116px)}
+  .ny-title{letter-spacing:.1em}
+}
+@media (prefers-reduced-motion:reduce){
+  .ny-count-card,.ny-count-card::after{animation:none!important}
+  .ny-year-row,.ny-title,.ny-sub,.ny-actions{animation:none!important;opacity:1!important;transform:none!important}
+  .ny-count,.ny-chip,.ny-celebrate{transition:opacity .01s linear,visibility .01s linear}
+  .ny-ring-fg,.ny-bar i{transition:none}
+}
 </style>
 <script>if(location.hash==='#official-plugins'){document.documentElement.className+=' pre-plugins';}</script>
 </head>
@@ -1354,6 +1472,41 @@ public sealed class MyViz : MVPluginBase
 </button>
 
 
+<!-- 2027 元旦隐藏彩蛋（不写入正文/公告；仅本地日期命中时显示） -->
+<div class="ny-count" id="nyCount" aria-hidden="true">
+  <div class="ny-count-card" id="nyCountCard">
+    <div class="ny-count-copy">
+      <div class="ny-kicker">2027 · NEW YEAR</div>
+      <div class="ny-count-title">2027 即将到来</div>
+      <div class="ny-count-sub">最后 <b id="nySecTxt">60</b> 秒 · 好歌相伴</div>
+      <div class="ny-bar"><i id="nyBar"></i></div>
+    </div>
+    <div class="ny-ring" aria-hidden="true">
+      <svg viewBox="0 0 96 96"><circle class="ny-ring-bg" cx="48" cy="48" r="40"/><circle class="ny-ring-fg" id="nyRingFg" cx="48" cy="48" r="40" transform="rotate(-90 48 48)"/></svg>
+      <div class="ny-ring-num"><b id="nySec">60</b><span>秒</span></div>
+    </div>
+  </div>
+</div>
+
+<div class="ny-celebrate" id="nyCelebrate" role="dialog" aria-modal="true" aria-label="2027 元旦祝福" aria-hidden="true" tabindex="-1">
+  <canvas id="nyCanvas" aria-hidden="true"></canvas>
+  <div class="ny-cinner">
+    <div class="ny-year-row">
+      <i class="ny-line"></i><span class="ny-star">✦</span><span class="ny-year">2027</span><span class="ny-star">✦</span><i class="ny-line r"></i>
+    </div>
+    <div class="ny-title">元旦快乐</div>
+    <div class="ny-sub">愿新的一年，有好歌相伴</div>
+    <div class="ny-actions">
+      <button class="ny-btn" id="nyBtn" type="button">收下祝福</button>
+      <div class="ny-desc">点击任意处关闭</div>
+    </div>
+  </div>
+</div>
+
+<button class="ny-chip" id="nyChip" type="button" aria-label="查看 2027 新年祝福" aria-hidden="true">
+  <span class="ny-chip-star">✦</span><span>2027 · 元旦快乐</span>
+</button>
+
 <script>
 (function(){
   var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -1732,6 +1885,281 @@ public sealed class MyViz : MVPluginBase
       }
     });
   }
+})();
+</script>
+
+<script>
+/* 2027 元旦隐藏彩蛋（与 Windows 端同规则：本地 12/31 23:59 倒计时，00:00 烟花祝福，1/1 全天小徽章）
+   隐藏预览：?ny=countdown | countdown60 | countdown8 | celebrate | greeting，仅本地调试用 */
+(function(){
+  var countEl=document.getElementById('nyCount'), card=document.getElementById('nyCountCard'),
+      secEl=document.getElementById('nySec'), secTxtEl=document.getElementById('nySecTxt'),
+      barEl=document.getElementById('nyBar'), ringEl=document.getElementById('nyRingFg'),
+      celebrate=document.getElementById('nyCelebrate'), chip=document.getElementById('nyChip'),
+      btn=document.getElementById('nyBtn'), canvas=document.getElementById('nyCanvas');
+  if(!countEl || !card || !ringEl || !celebrate || !chip) return;
+
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  var CS = new Date(2026,11,31,23,59,0,0).getTime();
+  var MID = new Date(2027,0,1,0,0,0,0).getTime();
+  var CE = MID + 60000;
+  var GE = new Date(2027,0,2,0,0,0,0).getTime();
+  var C = 2 * Math.PI * 40;
+  ringEl.style.strokeDasharray = C.toFixed(3);
+
+  var preview = '';
+  try { preview = (new URLSearchParams(location.search).get('ny') || '').toLowerCase(); } catch(e) {}
+  var previewStart = Date.now();
+  function simNow(){
+    var ts = Date.now();
+    if(!preview) return ts;
+    var el = ts - previewStart;
+    if(preview === 'countdown') return CS + 44000 + el;
+    if(preview === 'countdown60') return CS + el;
+    if(preview === 'countdown8') return MID - 8000 + el;
+    if(preview === 'celebrate') return MID + 1500 + (el % 7000);
+    if(preview === 'greeting') return MID + 12 * 3600 * 1000;
+    return ts;
+  }
+  function phaseOf(ts){
+    if(ts >= CS && ts < MID) return 'countdown';
+    if(ts >= MID && ts < CE) return 'celebrate';
+    if(ts >= CE && ts < GE) return 'greeting';
+    return 'none';
+  }
+
+  var phase = 'none', inited = false, tickTimer = 0, lastSec = -1;
+  var overlayOpen = false, manualOverlay = false, overlayStartedAt = 0;
+
+  // ---- 倒计时卡片 ----
+  function setCountdown(sec, frac){
+    if(sec !== lastSec){
+      lastSec = sec;
+      secEl.textContent = sec < 10 ? ('0' + sec) : String(sec);
+      secTxtEl.textContent = String(sec);
+      card.classList.toggle('hot', sec <= 10);
+    }
+    var pct = Math.max(0, Math.min(100, frac * 100));
+    barEl.style.width = pct.toFixed(1) + '%';
+    ringEl.style.strokeDashoffset = (C * frac).toFixed(3);
+  }
+
+  // ---- 零点祝福弹层 ----
+  function updateChip(){
+    var show = (phase === 'greeting' || phase === 'celebrate') && !overlayOpen;
+    chip.classList.toggle('show', show);
+    chip.setAttribute('aria-hidden', show ? 'false' : 'true');
+  }
+  function openOverlay(manual){
+    if(overlayOpen) return;
+    overlayOpen = true;
+    manualOverlay = !!manual;
+    overlayStartedAt = performance.now();
+    celebrate.classList.add('show');
+    celebrate.setAttribute('aria-hidden', 'false');
+    document.documentElement.classList.add('ny-lock');
+    if(!manual) chip.classList.remove('show');
+    startCanvas();
+    setTimeout(function(){
+      if(!overlayOpen) return;
+      try { celebrate.focus({ preventScroll: true }); } catch(e) { try { celebrate.focus(); } catch(e2) {} }
+    }, reduce ? 0 : 160);
+  }
+  function closeOverlay(returnFocus){
+    if(!overlayOpen) return;
+    var wasManual = manualOverlay;
+    overlayOpen = false;
+    manualOverlay = false;
+    celebrate.classList.remove('show');
+    celebrate.setAttribute('aria-hidden', 'true');
+    document.documentElement.classList.remove('ny-lock');
+    stopCanvas();
+    updateChip();
+    if(!returnFocus && (document.activeElement === celebrate || celebrate.contains(document.activeElement))){
+      try { celebrate.blur(); } catch(e) {}
+    }
+    if(returnFocus && wasManual && chip.classList.contains('show')){
+      try { chip.focus({ preventScroll: true }); } catch(e) { try { chip.focus(); } catch(e2) {} }
+    }
+  }
+
+  // ---- 烟花画布（只在弹层显示时跑 rAF） ----
+  var ctx = canvas && canvas.getContext ? canvas.getContext('2d') : null;
+  var cw = 0, ch = 0, raf = 0, cStart = 0;
+  var pal = [[255,216,126],[255,120,132],[108,228,255],[186,146,255],[255,138,198],[255,246,222]];
+  var bursts = [
+    {x:.17,y:.25,d:.02,r:1.14,c:0},{x:.83,y:.22,d:.30,r:1.10,c:1},
+    {x:.29,y:.15,d:.58,r:1.02,c:2},{x:.71,y:.17,d:.88,r:1.06,c:3},
+    {x:.50,y:.12,d:1.20,r:1.18,c:4},{x:.11,y:.50,d:1.52,r:1.00,c:5},
+    {x:.89,y:.47,d:1.84,r:1.02,c:1}
+  ];
+  function seeded(a){
+    return function(){
+      a |= 0; a = a + 0x6D2B79F5 | 0;
+      var t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  var rand = seeded(20270101), sparks = [];
+  bursts.forEach(function(b, bi){
+    // 外圈 22 颗拉出爆开轮廓，内圈 10 颗密一点增加花芯层次
+    for(var i = 0; i < 26; i++){
+      var outer = i < 18;
+      var count = outer ? 18 : 8;
+      var idx = outer ? i : i - 18;
+      var ang = idx * Math.PI * 2 / count + (rand() - .5) * .26;
+      var col = rand() < .68 ? b.c : (rand() < .5 ? 5 : 0);
+      sparks.push({ b:bi, ca:Math.cos(ang), sn:Math.sin(ang),
+        sp:(outer ? 94 + rand()*110 : 48 + rand()*44),
+        dl:rand()*.05,
+        life:(outer ? 1.45 + rand()*.42 : 1.08 + rand()*.3),
+        sz:(outer ? 2.4 + rand()*1.7 : 1.9 + rand()*1.2),
+        c:col });
+    }
+  });
+
+  function sizeCanvas(){
+    if(!ctx) return;
+    var w = window.innerWidth || document.documentElement.clientWidth || 1024;
+    var h = window.innerHeight || document.documentElement.clientHeight || 640;
+    var d = Math.min(2, window.devicePixelRatio || 1);
+    if(w * d > 2200) d = Math.max(1, 2200 / w);
+    cw = w; ch = h;
+    canvas.width = Math.max(1, Math.round(w * d));
+    canvas.height = Math.max(1, Math.round(h * d));
+    ctx.setTransform(d, 0, 0, d, 0, 0);
+  }
+  function drawFrame(now){
+    raf = 0;
+    if(!overlayOpen || !ctx) return;
+    if(!cw || !ch) sizeCanvas();
+    var t = (now - cStart) / 1000;
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.globalCompositeOperation = 'lighter';
+    var period = 3.0;
+    var reach = Math.min(1.25, Math.max(.55, Math.min(cw, ch) / 760));
+    for(var bi = 0; bi < bursts.length; bi++){
+      var b = bursts[bi];
+      var age = (t - b.d) % period;
+      if(age < 0) age += period;
+      if(age > 2.0) continue;
+      var cx = cw * b.x, cy = ch * b.y;
+      var brr = b.r * reach;
+      var flash = age < .22 ? 1 - age / .22 : 0;
+      if(flash > .02){
+        var bc = pal[b.c];
+        var gr = 58 * reach;
+        var grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, gr);
+        grad.addColorStop(0, 'rgba(' + bc[0] + ',' + bc[1] + ',' + bc[2] + ',' + (flash * .26).toFixed(3) + ')');
+        grad.addColorStop(1, 'rgba(' + bc[0] + ',' + bc[1] + ',' + bc[2] + ',0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(cx - gr, cy - gr, gr * 2, gr * 2);
+      }
+      ctx.lineCap = 'round';
+      for(var i = 0; i < sparks.length; i++){
+        var s = sparks[i];
+        if(s.b !== bi) continue;
+        var sa = age - s.dl;
+        if(sa <= 0 || sa >= s.life) continue;
+        var p = sa / s.life, e = 1 - (1 - p) * (1 - p), rr = s.sp * e * brr;
+        var sx = cx + s.ca * rr, sy = cy + s.sn * rr + 44 * sa * sa * reach;
+        var fa = Math.pow(1 - p, 0.95) * (.74 + .26 * flash);
+        if(fa < .03) continue;
+        var tx = sx, ty = sy, sp2 = sa - .085;
+        if(sp2 > 0){
+          var pp = sp2 / s.life, ee = 1 - (1 - pp) * (1 - pp), tr = s.sp * ee * brr * .96;
+          tx = cx + s.ca * tr; ty = cy + s.sn * tr + 44 * sp2 * sp2 * reach;
+        }
+        var c = pal[s.c];
+        var rgba = 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + fa.toFixed(3) + ')';
+        // 柔光晕：让暗底上的烟花有亮度层次，而不是一条干细线
+        ctx.fillStyle = 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + (fa * .10).toFixed(3) + ')';
+        ctx.beginPath(); ctx.arc(sx, sy, Math.max(1.8, s.sz * 1.7), 0, 6.2832); ctx.fill();
+        ctx.strokeStyle = rgba;
+        ctx.lineWidth = s.sz * (.62 + .42 * (1 - p));
+        ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(sx, sy); ctx.stroke();
+        ctx.fillStyle = rgba;
+        ctx.beginPath(); ctx.arc(sx, sy, Math.max(.8, s.sz * .52), 0, 6.2832); ctx.fill();
+      }
+    }
+    ctx.globalCompositeOperation = 'source-over';
+    raf = requestAnimationFrame(drawFrame);
+  }
+  function startCanvas(){
+    if(!ctx) return;
+    sizeCanvas();
+    if(reduce){ ctx.clearRect(0, 0, cw, ch); return; }
+    cStart = performance.now();
+    if(!raf) raf = requestAnimationFrame(drawFrame);
+  }
+  function stopCanvas(){
+    if(raf){ cancelAnimationFrame(raf); raf = 0; }
+    if(ctx && cw && ch) ctx.clearRect(0, 0, cw, ch);
+  }
+  window.addEventListener('resize', function(){
+    if(overlayOpen) sizeCanvas();
+    else { cw = 0; ch = 0; }
+  }, { passive: true });
+
+  // ---- 交互 ----
+  chip.addEventListener('click', function(e){ e.preventDefault(); openOverlay(true); });
+  celebrate.addEventListener('click', function(e){ e.preventDefault(); closeOverlay(true); });
+  document.addEventListener('keydown', function(e){
+    if((e.key === 'Escape' || e.key === 'Esc') && overlayOpen) closeOverlay(true);
+  });
+
+  // ---- 主循环（只在临近边界或彩蛋活跃时运行） ----
+  function enterPhase(ph){
+    if(ph === 'countdown'){
+      lastSec = -1;
+      countEl.classList.add('show');
+      countEl.setAttribute('aria-hidden', 'false');
+    } else {
+      countEl.classList.remove('show');
+      countEl.setAttribute('aria-hidden', 'true');
+    }
+    if(ph === 'none'){
+      closeOverlay(false);
+    }
+    if(ph === 'celebrate'){
+      openOverlay(false);
+    }
+    updateChip();
+  }
+  function tick(){
+    clearTimeout(tickTimer);
+    var ts = simNow();
+    var ph = phaseOf(ts);
+    if(!inited || ph !== phase){
+      phase = ph;
+      inited = true;
+      enterPhase(ph);
+    }
+    if(phase === 'countdown'){
+      var remain = (MID - ts) / 1000;
+      var sec = Math.min(60, Math.max(1, Math.ceil(remain)));
+      var frac = Math.max(0, Math.min(1, (ts - CS) / 60000));
+      setCountdown(sec, frac);
+    }
+    if(overlayOpen && !manualOverlay && performance.now() - overlayStartedAt >= 9000){
+      closeOverlay(false);
+    }
+    updateChip();
+    if(!preview && phase === 'none' && ts >= GE) return;   // 彩蛋已结束，彻底停表
+    var delay;
+    if(phase === 'countdown' || (overlayOpen && !manualOverlay)) delay = 200;
+    else if(phase === 'celebrate' || phase === 'greeting') delay = 1000;
+    else {
+      var target;
+      if(ts < CS) target = CS;
+      else if(ts < GE) target = GE;
+      else target = ts + 30000;
+      delay = Math.max(250, Math.min(30000, target - ts + 40));
+    }
+    tickTimer = setTimeout(tick, delay);
+  }
+  tick();
 })();
 </script>
 </body>
