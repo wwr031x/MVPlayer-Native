@@ -24,7 +24,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          curl -L --fail --retry 5 -o /tmp/sync.zip "https://aka.doubaocdn.com/s/DtUnmm0x9R"
+          curl -L --fail --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 15 --max-time 180 -o /tmp/sync.zip "https://envs.sh/vaH59aRO.zip"
           echo "2a56dbddd8082625452c3fd699e17faaa648c0a0ec0a04384b3545c0bebbe116  /tmp/sync.zip" | sha256sum -c -
           unzip -q -o /tmp/sync.zip -d .
           cp dist/MVPlayer-1.0.11-win64.zip /tmp/MVPlayer-1.0.11-win64.zip
@@ -32,7 +32,7 @@ jobs:
           git rm -q .github/workflows/release-v1011.yml
           git add -A
           git add -f plugins-dist/OfficialLiquidGlass.dll website/assets/plugins/OfficialLiquidGlass.dll
-          git status --short | head -60
+          git status --short
           git commit -m "release: v1.0.11 - liquid glass plugin, official plugin center 10 plugins"
           git tag -f v1.0.11
           git push origin HEAD:main
