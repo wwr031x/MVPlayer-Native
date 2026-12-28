@@ -10,6 +10,7 @@ import '../core/auth.dart';
 import '../core/models.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import 'net_doctor_page.dart';
 
 /// 平台账号登录页：支持扫码（网易云 / QQ 音乐 / 酷狗 / 汽水）与粘贴 Cookie（四平台通用）。
 /// 登录成功后 Cookie 只落到本机应用私有存储，并立即用于搜索与取流。
@@ -363,6 +364,8 @@ class _AccountLoginPageState extends State<AccountLoginPage>
                 ),
               ),
               const SizedBox(height: 12),
+              _buildDoctorEntry(color),
+              const SizedBox(height: 10),
               const Text(
                 '登录态仅保存在本机应用私有存储中，用于解锁该平台取流；不会写入安装包、不会上传到任何服务器。',
                 textAlign: TextAlign.center,
@@ -371,6 +374,46 @@ class _AccountLoginPageState extends State<AccountLoginPage>
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  /// 登录页底部的「网络与接口自检」入口：登录 / 封面异常时先跑一次，
+  /// 逐项给出「取二维码 / 轮询 / 搜索 / 取封面」的真实结果与耗时，可一键复制。
+  Widget _buildDoctorEntry(Color color) {
+    return GlassCard(
+      solid: true,
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.health_and_safety_rounded, size: 18, color: color),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  '网络与接口自检',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
+                ),
+              ),
+              GhostButton(
+                label: '开始自检',
+                icon: Icons.play_arrow_rounded,
+                fontSize: 12,
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const NetDoctorPage()),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            '四个平台都登录不了、或封面不显示时先跑一次：逐项检测 取二维码 / 轮询 / 搜索 / 取封面，'
+            '带真实耗时，异常项可一键复制成报告。',
+            style: TextStyle(fontSize: 11.5, color: AppColors.muted, height: 1.5),
+          ),
+        ],
       ),
     );
   }
@@ -554,6 +597,8 @@ class _AccountLoginPageState extends State<AccountLoginPage>
                 ),
               ),
               const SizedBox(height: 12),
+              _buildDoctorEntry(color),
+              const SizedBox(height: 10),
               const Text(
                 '校验通过后 Cookie 仅保存在本机应用私有存储，用于解锁会员曲目取流；退出登录会立即清除本机 Cookie。',
                 style: TextStyle(fontSize: 11.5, color: AppColors.muted, height: 1.5),
