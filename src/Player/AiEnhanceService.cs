@@ -42,6 +42,11 @@ namespace MVPlayerNative.Player
         private string _pythonPath;
         private bool _scriptWritten;
         private string _status = "空闲";
+        private string _activeKey;
+        private int _activePercent = -1;
+        private bool _gpuChecked;
+        private bool _gpuOk;
+        private bool _cpuSkipLogged;
 
         public event Action<Song, string> Completed;
         public event Action<Song, string> Failed;
@@ -62,7 +67,131 @@ namespace MVPlayerNative.Player
 
         public string StatusText
         {
-            get { lock (_gate) { return _status; } }
+            get
+            {
+                if (!CanUseGpuEnhance())
+                    return "未运行：当前 AI 运行时无 CUDA GPU（CPU 重制约需 15 倍歌长，已自动跳过）";
+                lock (_gate) { return _status; }
+            }
+        }
+
+        /// <summary>当前配置的 AI 运行时是否具备可用的 CUDA GPU；CPU 版 PyTorch 返回 false。</summary>
+        public bool GpuAvailable
+        {
+            get { return CanUseGpuEnhance(); }
+        }
+
+        private bool CanUseGpuEnhance()
+        {
+            if (_gpuChecked) return _gpuOk;
+            _gpuChecked = true;
+            _gpuOk = false;
+            try
+            {
+                string configured = (_settings.AiEnhancePython ?? "").Trim();
+                string py = "";
+                if (configured.Length == 0)
+                {
+                    string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                    string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                    string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                    string[] bundled =
+                    {
+                        Path.Combine(local, "MVPlayerNative", "ai-runtime", "python", "python.exe"),
+                        Path.Combine(local, "MVPlayerNative", "ai-runtime", "python.exe"),
+                        Path.Combine(baseDir, "ai-runtime", "python", "python.exe"),
+                        Path.Combine(baseDir, "ai-runtime", "python.exe"),
+                        Path.Combine(profile, "MVPlayerAI", "python", "python.exe")
+                    };
+                    for (int i = 0; i < bundled.Length; i++)
+                        if (File.Exists(bundled[i])) { py = bundled[i]; break; }
+                }
+                else if (configured.IndexOf('\\') >= 0 || configured.IndexOf('/') >= 0)
+                {
+                    if (File.Exists(configured)) py = configured;
+                }
+
+                if (py.Length > 0)
+                {
+                    string root = Path.GetDirectoryName(py) ?? "";
+                    string[] libs =
+                    {
+                        Path.Combine(root, "Lib", "site-packages", "torch", "lib"),
+                        Path.Combine(root, "lib", "site-packages", "torch", "lib"),
+                        Path.Combine(root, "..", "Lib", "site-packages", "torch", "lib"),
+                        Path.Combine(root, "..", "lib", "python3", "site-packages", "torch", "lib")
+                    };
+                    for (int i = 0; i < libs.Length; i++)
+                    {
+                        try
+                        {
+                            if (!Directory.Exists(libs[i])) continue;
+                            if (Directory.GetFiles(libs[i], "*cuda*").Length == 0) return false;
+                            _gpuOk = ProbeCuda(py);
+                            return _gpuOk;
+                        }
+                        catch { }
+                    }
+                }
+
+                string probePy = py.Length > 0 ? py : FindPython();
+                if (string.IsNullOrEmpty(probePy)) return false;
+                _gpuOk = ProbeCuda(probePy);
+                return _gpuOk;
+            }
+            catch { _gpuOk = false; return false; }
+        }
+
+        private static bool ProbeCuda(string python)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = python,
+                    Arguments = "-c \"import torch; print('CUDA' if torch.cuda.is_available() else 'CPU')\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                using (Process p = Process.Start(psi))
+                {
+                    if (p == null) return false;
+                    if (!p.WaitForExit(6000))
+                    {
+                        try { p.Kill(); } catch { }
+                        return false;
+                    }
+                    string outText = p.StandardOutput.ReadToEnd();
+                    return p.ExitCode == 0 && outText.IndexOf("CUDA", StringComparison.Ordinal) >= 0;
+                }
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// 查某首歌是否正在 AI 队列中：queued 表示等待中，active 表示正在跑模型，
+        /// percent 为当前处理进度（-1 表示尚无进度）。底部控制栏据此显示「AI 正在修复音质」。
+        /// </summary>
+        public bool TryGetEnhanceState(Song s, out bool active, out int percent)
+        {
+            active = false;
+            percent = -1;
+            if (_disposed || s == null || !_settings.AiEnhance) return false;
+            if (!CanUseGpuEnhance()) return false;
+            string key;
+            try { key = KeyFor(s); } catch { return false; }
+            lock (_gate)
+            {
+                if (_activeKey == key)
+                {
+                    active = true;
+                    percent = _activePercent;
+                    return true;
+                }
+                return _queued.Contains(key);
+            }
         }
 
         private string CacheRoot
@@ -107,6 +236,15 @@ namespace MVPlayerNative.Player
         {
             if (_disposed || s == null || !_settings.AiEnhance) return;
             if (!AudioEnhancer.ShouldEnhanceSong(s)) return;
+            if (!CanUseGpuEnhance())
+            {
+                if (!_cpuSkipLogged)
+                {
+                    _cpuSkipLogged = true;
+                    Log.Info("AI 重制已跳过：当前内置运行时无 CUDA GPU（Overtone CPU 重制约需 15 倍歌长），继续使用实时低音质后优化");
+                }
+                return;
+            }
             string key, path;
             try
             {
@@ -167,6 +305,8 @@ namespace MVPlayerNative.Player
 
                 lock (_gate)
                 {
+                    _activeKey = job.Key;
+                    _activePercent = -1;
                     _status = "后台重制中：" + ShortName(job.Name) + (left > 0 ? "（待处理 " + left + " 首）" : "");
                 }
                 Log.Info("AI 重制开始：" + job.Name);
@@ -176,6 +316,8 @@ namespace MVPlayerNative.Player
                     lock (_gate)
                     {
                         _queued.Remove(job.Key);
+                        _activeKey = null;
+                        _activePercent = -1;
                         _status = produced
                             ? "已完成：" + ShortName(job.Name) + "（下次播放自动启用）"
                             : "已跳过无损源：" + ShortName(job.Name);
@@ -197,6 +339,8 @@ namespace MVPlayerNative.Player
                     lock (_gate)
                     {
                         _queued.Remove(job.Key);
+                        _activeKey = null;
+                        _activePercent = -1;
                         _failed.Add(job.Key);
                         _status = "失败：" + ShortName(ex.Message);
                     }
@@ -405,6 +549,7 @@ namespace MVPlayerNative.Player
                         if (pct > 99) pct = 99;
                         lock (_gate)
                         {
+                            _activePercent = pct;
                             _status = "后台重制中：" + ShortName(jobName) + "（" + pct + "%）";
                         }
                     }
@@ -726,10 +871,10 @@ def enhance_with_progress(model, wav, steps, chunk_seconds, overlap, seed):
     hop = max(HOP_LENGTH * 8, int(chunk_len * (1.0 - overlap)))
     use_amp = model.device.type in ('cuda', 'mps') and model.dtype != torch.float32
     if N <= chunk_len:
-        print('PROGRESS 1 1', flush=True)
         x = torch.from_numpy(wav).unsqueeze(0).to(model.device)
         with torch.amp.autocast(model.device.type, dtype=model.dtype, enabled=use_amp):
             y = model.model.enhance_wav(x, steps=steps, solver='euler', seed=seed)
+        print('PROGRESS 1 1', flush=True)
         return y[0].float().cpu().numpy()
 
     positions = []
@@ -749,7 +894,6 @@ def enhance_with_progress(model, wav, steps, chunk_seconds, overlap, seed):
         win[:fade] = ramp
         win[-fade:] = ramp[::-1]
     for chunk_idx, pos in enumerate(positions):
-        print('PROGRESS %d %d' % (chunk_idx + 1, total), flush=True)
         end = min(N, pos + chunk_len)
         seg = wav[:, pos:end]
         orig_l = seg.shape[1]
@@ -766,6 +910,7 @@ def enhance_with_progress(model, wav, steps, chunk_seconds, overlap, seed):
             w_seg[-min(fade, orig_l):] = 1.0
         out[:, pos:end] += y_np * w_seg[None, :]
         w_sum[:, pos:end] += w_seg[None, :]
+        print('PROGRESS %d %d' % (chunk_idx + 1, total), flush=True)
     return (out / np.maximum(w_sum, 1e-8)).astype(np.float32)
 
 
@@ -808,7 +953,6 @@ def main():
     if model is None:
         raise FileNotFoundError('Overtone model weights not found in ' + md)
     wav = load_audio(args.input)
-    print('PROGRESS 0 1', flush=True)
     out = enhance_with_progress(model, wav, steps=max(1, args.steps),
                                 chunk_seconds=2.72, overlap=0.25, seed=42)
     save_audio(args.output, out, subtype='PCM_24')

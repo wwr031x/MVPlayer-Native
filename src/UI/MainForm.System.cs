@@ -100,11 +100,13 @@ namespace MVPlayerNative.UI
         private const int HK_PLAY = 4;
         private const int HK_CUSTOM_PREV = 10;
         private const int HK_CUSTOM_NEXT = 11;
+        private const int HK_CUSTOM_PLAY = 12;
 
         private bool _hotkeysRegistered;
         private bool _customPrevRegistered;
         private bool _customNextRegistered;
-        private int _hotkeyCapture; // 0=未录制，1=上一首，2=下一首
+        private bool _customPlayRegistered;
+        private int _hotkeyCapture; // 0=未录制，1=上一首，2=下一首，3=播放/暂停
         private MediaCommand _lastMediaCmd;
         private int _lastMediaCmdTick;
 
@@ -200,9 +202,22 @@ namespace MVPlayerNative.UI
         {
             if (!IsHandleCreated || St == null) return;
             UnregisterCustomHotkeys();
-            bool okPrev = true, okNext = true;
+            bool okPrev = true, okNext = true, okPlay = true;
             uint mods, vk;
 
+            if (!string.IsNullOrEmpty(St.HotkeyPlay))
+            {
+                if (HotkeySpec.TryParse(St.HotkeyPlay, out mods, out vk))
+                {
+                    if (RegisterHotKey(Handle, HK_CUSTOM_PLAY, mods | HotkeySpec.MOD_NOREPEAT, vk))
+                        _customPlayRegistered = true;
+                    else
+                    {
+                        okPlay = false;
+                        Log.Warn("自定义播放/暂停快捷键注册失败：" + St.HotkeyPlay + "（可能被其他程序占用）");
+                    }
+                }
+            }
             if (!string.IsNullOrEmpty(St.HotkeyPrev))
             {
                 if (HotkeySpec.TryParse(St.HotkeyPrev, out mods, out vk))
@@ -232,7 +247,8 @@ namespace MVPlayerNative.UI
 
             if (notify)
             {
-                if (!okPrev) Toast("上一首快捷键被占用：" + HotkeySpec.Display(St.HotkeyPrev));
+                if (!okPlay) Toast("播放/暂停快捷键被占用：" + HotkeySpec.Display(St.HotkeyPlay));
+                else if (!okPrev) Toast("上一首快捷键被占用：" + HotkeySpec.Display(St.HotkeyPrev));
                 else if (!okNext) Toast("下一首快捷键被占用：" + HotkeySpec.Display(St.HotkeyNext));
             }
         }
@@ -241,9 +257,11 @@ namespace MVPlayerNative.UI
         {
             if (IsHandleCreated)
             {
+                if (_customPlayRegistered) { try { UnregisterHotKey(Handle, HK_CUSTOM_PLAY); } catch { } }
                 if (_customPrevRegistered) { try { UnregisterHotKey(Handle, HK_CUSTOM_PREV); } catch { } }
                 if (_customNextRegistered) { try { UnregisterHotKey(Handle, HK_CUSTOM_NEXT); } catch { } }
             }
+            _customPlayRegistered = false;
             _customPrevRegistered = false;
             _customNextRegistered = false;
         }
@@ -257,11 +275,32 @@ namespace MVPlayerNative.UI
         private void StartHotkeyCapture(int slot)
         {
             // 录制期间先注销已生效的自定义快捷键，否则按下旧快捷键会被系统全局热键直接吞掉，
-            // 既录不到冲突提示，还会误触发切歌。取消/设置完成后统一重新注册。
+            // 既录不到冲突提示，还会误触发切歌/播放。取消/设置完成后统一重新注册。
             if (_hotkeyCapture == 0) UnregisterCustomHotkeys();
             _hotkeyCapture = slot;
             try { Activate(); Focus(); } catch { }
             Invalidate();
+        }
+
+        private string HotkeySlotValue(int slot)
+        {
+            if (slot == 1) return St.HotkeyPrev ?? "";
+            if (slot == 2) return St.HotkeyNext ?? "";
+            return St.HotkeyPlay ?? "";
+        }
+
+        private void SetHotkeySlot(int slot, string spec)
+        {
+            if (slot == 1) St.HotkeyPrev = spec ?? "";
+            else if (slot == 2) St.HotkeyNext = spec ?? "";
+            else St.HotkeyPlay = spec ?? "";
+        }
+
+        private static string HotkeySlotName(int slot)
+        {
+            if (slot == 1) return "上一首";
+            if (slot == 2) return "下一首";
+            return "播放/暂停";
         }
 
         private void CancelHotkeyCapture(bool notify)
@@ -327,6 +366,7 @@ namespace MVPlayerNative.UI
                     case HK_STOP: DispatchMediaCommand(MediaCommand.Stop, "hotkey"); break;
                     case HK_CUSTOM_PREV: DispatchMediaCommand(MediaCommand.Prev, "custom-hotkey"); break;
                     case HK_CUSTOM_NEXT: DispatchMediaCommand(MediaCommand.Next, "custom-hotkey"); break;
+                    case HK_CUSTOM_PLAY: DispatchMediaCommand(MediaCommand.PlayPause, "custom-hotkey"); break;
                 }
             }
             catch (Exception ex) { Log.Warn("全局媒体键处理失败：" + ex.Message); }

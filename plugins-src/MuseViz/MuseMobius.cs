@@ -306,10 +306,9 @@ namespace MVPlayerNative.Plugins.MuseViz
 
         private void DrawMobiusBackground(Graphics g, int w, int h, VizFrame f, Color accent, Color accent2, float cx, float cy, float S)
         {
-            Glow(g, cx, cy, S * 2.15f, accent, 26 + (int)(f.Bass * 20f));
-            Glow(g, cx - S * 0.85f, cy - S * 0.72f, S * 1.10f, Mix(accent, Color.White, 0.22f), 14);
-            Glow(g, cx + S * 0.95f, cy + S * 0.52f, S * 1.15f, Mix(accent2, Color.White, 0.10f), 12);
-
+            // 三枚大范围柔光原来每帧要在 GDI+ 里做 3 次全屏级半透明缩放绘制（实测 8~10ms/帧，
+            // 是老双核上莫比乌斯环最贵的一项）。底色氛围已经由 GetAtmospherePixels 缓存提供，
+            // 环体周围的高光由 DrawMobiusBloom 负责，这里只保留轻盈的星点层。
             for (int layer = 0; layer < 2; layer++)
             {
                 Color dotCol = WithAlpha(Mix(accent, Color.White, layer == 0 ? 0.35f : 0.72f), layer == 0 ? 26 : 78);
@@ -575,6 +574,11 @@ namespace MVPlayerNative.Plugins.MuseViz
             if (minY > maxY) return;
             int invA = 255 - alpha;
             float invMix = 1f - mixAcc;
+            // 预先把颜色混合系数折叠进采样后的线性变换，省掉每像素 3 次乘法。
+            float kR = invMix * br;
+            float baseR = ar * mixAcc * br + white;
+            float baseG = ag * mixAcc * br + white;
+            float baseB = ab * mixAcc * br + white;
             int[] tex = _mobTexRgb;
             const int TW = MobiusTexW;
             const int TH = MobiusTexH;
@@ -604,27 +608,41 @@ namespace MVPlayerNative.Plugins.MuseViz
                 int off = y * w;
                 for (int x = sx0; x <= sx1; x++, u += du, v += dv)
                 {
-                    float fu = u - (float)Math.Floor(u);
+                    // u 恒在 [0,3] 内，v 已夹到 [0,1]：用截断代替 Math.Floor，并把双线性权重改成
+                    // 0..256 的整数权重，避免旧双核 CPU 上每像素大量浮点运算与 Math.Floor 调用。
+                    float fu = u - (int)u;
                     float fv = v < 0f ? 0f : (v > 1f ? 1f : v);
                     float txf = fu * TW - 0.5f;
                     float tyf = fv * TH - 0.5f;
-                    int ix = (int)Math.Floor(txf);
-                    int iy = (int)Math.Floor(tyf);
+                    int ix = (int)txf;
+                    int iy = (int)tyf;
+                    if (txf < 0f) ix--;
+                    if (tyf < 0f) iy--;
                     float fx = txf - ix;
                     float fy = tyf - iy;
-                    if (ix < 0) ix = 0; else if (ix >= TW - 1) ix = TW - 2;
-                    if (iy < 0) iy = 0; else if (iy >= TH - 1) iy = TH - 2;
-                    int p00 = tex[iy * TW + ix];
-                    int p10 = tex[iy * TW + ix + 1];
-                    int p01 = tex[(iy + 1) * TW + ix];
-                    int p11 = tex[(iy + 1) * TW + ix + 1];
-                    float w00 = (1f - fx) * (1f - fy), w10 = fx * (1f - fy), w01 = (1f - fx) * fy, w11 = fx * fy;
-                    float tr = ((p00 >> 16) & 255) * w00 + ((p10 >> 16) & 255) * w10 + ((p01 >> 16) & 255) * w01 + ((p11 >> 16) & 255) * w11;
-                    float tg = ((p00 >> 8) & 255) * w00 + ((p10 >> 8) & 255) * w10 + ((p01 >> 8) & 255) * w01 + ((p11 >> 8) & 255) * w11;
-                    float tb = (p00 & 255) * w00 + (p10 & 255) * w10 + (p01 & 255) * w01 + (p11 & 255) * w11;
-                    int rr = (int)((tr * invMix + ar * mixAcc) * br + white);
-                    int gg = (int)((tg * invMix + ag * mixAcc) * br + white);
-                    int bb = (int)((tb * invMix + ab * mixAcc) * br + white);
+                    if (ix < 0) ix = 0; else if (ix > TW - 2) ix = TW - 2;
+                    if (iy < 0) iy = 0; else if (iy > TH - 2) iy = TH - 2;
+                    int fxq = (int)(fx * 256f);
+                    int fyq = (int)(fy * 256f);
+                    int w00 = (256 - fxq) * (256 - fyq);
+                    int w10 = fxq * (256 - fyq);
+                    int w01 = (256 - fxq) * fyq;
+                    int w11 = fxq * fyq;
+                    int rowA = iy * TW + ix;
+                    int rowB = rowA + TW;
+                    int p00 = tex[rowA];
+                    int p10 = tex[rowA + 1];
+                    int p01 = tex[rowB];
+                    int p11 = tex[rowB + 1];
+                    int tr = (((p00 >> 16) & 255) * w00 + ((p10 >> 16) & 255) * w10
+                        + ((p01 >> 16) & 255) * w01 + ((p11 >> 16) & 255) * w11) >> 16;
+                    int tg = (((p00 >> 8) & 255) * w00 + ((p10 >> 8) & 255) * w10
+                        + ((p01 >> 8) & 255) * w01 + ((p11 >> 8) & 255) * w11) >> 16;
+                    int tb = ((p00 & 255) * w00 + (p10 & 255) * w10
+                        + (p01 & 255) * w01 + (p11 & 255) * w11) >> 16;
+                    int rr = (int)(tr * kR + baseR);
+                    int gg = (int)(tg * kR + baseG);
+                    int bb = (int)(tb * kR + baseB);
                     if (rr > 255) rr = 255;
                     if (gg > 255) gg = 255;
                     if (bb > 255) bb = 255;

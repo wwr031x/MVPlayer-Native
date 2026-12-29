@@ -81,6 +81,7 @@ namespace MVPlayerNative.Player
 
         private static string HistPath { get { return Path.Combine(DataDir, "playhistory.json"); } }
         private static string CfgPath { get { return Path.Combine(DataDir, "recommend.json"); } }
+        private static string PoolPath { get { return Path.Combine(DataDir, "recommend_pool.json"); } }
 
         // ------------------------------------------------------------ 配置
 
@@ -119,6 +120,43 @@ namespace MVPlayerNative.Player
                     if (_recent[i] == key) return true;
                 return false;
             }
+        }
+
+        // ------------------------------------------------------------ 候选池持久化
+
+        /// <summary>读取上次「按偏好歌手」检索到的候选池（7 天内有效），避免重启后先用无关候选垫场。</summary>
+        public static List<Song> LoadCandidatePool()
+        {
+            var list = new List<Song>();
+            try
+            {
+                if (!File.Exists(PoolPath)) return list;
+                var j = J.Parse(File.ReadAllText(PoolPath, Encoding.UTF8));
+                long at = j.Long("at");
+                if (at <= 0 || NowUnix() - at > 7L * 86400L) return list;
+                foreach (var it in j.At("items").Items)
+                {
+                    Song s = Settings.SongFromJson(it);
+                    if (s == null || string.IsNullOrEmpty(s.Id) || string.IsNullOrEmpty(s.Key)) continue;
+                    if (IsBlockedCandidate(s)) continue;
+                    list.Add(s);
+                }
+            }
+            catch (Exception ex) { Log.Warn("推荐候选池读取失败：" + ex.Message); }
+            return list;
+        }
+
+        public static void SaveCandidatePool(List<Song> pool)
+        {
+            try
+            {
+                Directory.CreateDirectory(DataDir);
+                var root = new Dictionary<string, object>();
+                root["at"] = NowUnix();
+                root["items"] = Settings.SongsToJson(pool);
+                File.WriteAllText(PoolPath, J.ToJson(root), new UTF8Encoding(false));
+            }
+            catch (Exception ex) { Log.Warn("推荐候选池保存失败：" + ex.Message); }
         }
 
         // ------------------------------------------------------------ 播放事件
@@ -170,16 +208,20 @@ namespace MVPlayerNative.Player
         public static void OnSkipped(Song s, double posSec, double durSec)
         {
             if (s == null || string.IsNullOrEmpty(s.Key)) return;
-            if (posSec < 2.0) return;                 // 前奏/切歌抖动不算
-            if (durSec > 0 && posSec >= durSec * 0.88) return; // 快听完了不算跳过
             EnsureLoaded();
             lock (_gate)
             {
+                bool auto = _autoSet.Contains(s.Key);
+                // 自动推荐曲被快速切走（甚至还没开播就按下一首）也必须记负反馈，
+                // 否则用户连续秒切推荐曲时画像毫无惩罚，下一轮还会推同一批歌。
+                if (!auto && posSec < 2.0) return;       // 自己点的歌：前奏/切歌抖动不算
+                if (durSec > 0 && posSec >= durSec * 0.88) return; // 快听完了不算跳过
+                if (!auto && durSec <= 0) return;
                 PlayStat st = FindOrCreateLocked(s);
                 st.Skips++;
-                bool auto = _autoSet.Contains(s.Key);
                 bool early = durSec <= 0 || posSec < durSec * 0.35;
-                if (auto || (early && posSec < 45.0))
+                // 自动推荐曲：开播前/前 35% 被切走直接加入不再推荐；自己点的歌只在 45 秒内切走才算明确拒绝
+                if (early && (auto || posSec < 45.0))
                     AddRejectedLocked(s);
                 ScheduleSaveLocked();
             }
@@ -290,6 +332,11 @@ namespace MVPlayerNative.Player
             return null;
         }
 
+        private static bool IsLocalStatKey(string key)
+        {
+            return !string.IsNullOrEmpty(key) && key.StartsWith("local:", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static bool IsLowValueTitle(string name)
         {
             string n = Norm(name);
@@ -307,8 +354,9 @@ namespace MVPlayerNative.Player
 
         /// <summary>
         /// 按口味画像对候选排序，返回前 count 首。
-        /// 画像只信两类明确正反馈：本地收藏、以及非自动推荐且反复播放/完播的强历史；
-        /// 队列不再参与画像（旧版把无限模式自己追加的歌当成用户口味，越推越偏）。
+        /// 画像来自本地收藏 + 反复播放/完播的历史（包括用户认可的自动推荐曲，不再一刀切排除）；
+        /// 队列本身不参与画像（排除已排歌，避免无限模式自己追加的歌造成口味回音室）。
+        /// 非收藏候选必须命中偏好歌手/专辑/强历史门槛且分数达标，不再拿无关的每日推荐凑数。
         /// 自动追加过的歌、明确不喜欢/快速切走的歌、低质量版本不会再次进入候选。
         /// exclude 里的歌（已在队列/当前/最近）直接跳过，不浪费推荐名额。
         /// </summary>
@@ -373,7 +421,7 @@ namespace MVPlayerNative.Player
                 foreach (var f in favorites)
                 {
                     if (f == null) continue;
-                    AddWeight(artistW, f.Artists, 6.0);
+                    AddFavoriteArtists(artistW, f, 7.0, 2.0);
                     AddAlbum(albumW, f.Album, 3.0);
                     AddTextSeed(textSeeds, f);
                 }
@@ -395,14 +443,13 @@ namespace MVPlayerNative.Player
                 foreach (var st in _stats)
                 {
                     if (string.IsNullOrEmpty(st.Key)) continue;
+                    if (IsLocalStatKey(st.Key)) continue;
                     bool isFav = favKeys.Contains(st.Key);
                     if (!isFav)
                     {
-                        // 自动追加的歌即使被播完/重复播放也不参与画像；
-                        // 旧版历史里的一次性自动播放（p=1,c=1）同样不算。
-                        if (autoSet.Contains(st.Key)) continue;
                         if (rejectedSet.Contains(st.Key)) continue;
-                        if (!IsStrongSignal(st)) continue;
+                        // 自动推荐曲不再一刀切排除：用户反复播放/完播的自动曲是真实口味信号。
+                        if (!IsPositiveStat(st, autoSet.Contains(st.Key))) continue;
                     }
                     double ageDays = (now - st.LastAt) / 86400.0;
                     if (ageDays < 0) ageDays = 0;
@@ -419,7 +466,7 @@ namespace MVPlayerNative.Player
                     if (raw <= 0) continue;
                     double w = raw * (longDecay * 0.7 + shortDecay * 0.45);
 
-                    AddWeightOne(artistW, st.Artist, w * 0.8);
+                    AddWeightOne(artistW, st.Artist, w * 1.0);
                     AddAlbum(albumW, st.Album, w * 0.45);
                     if (!statScore.ContainsKey(st.Key)) statScore[st.Key] = Math.Min(12.0, raw);
                     if (st.Completed > 0 || st.Plays >= 2)
@@ -450,6 +497,7 @@ namespace MVPlayerNative.Player
             {
                 Song s = kv.Value;
                 if (s == null || string.IsNullOrEmpty(s.Key)) continue;
+                if (string.Equals(s.Source, Src.Local, StringComparison.OrdinalIgnoreCase)) continue; // 本地文件（含自测音轨）不进在线推荐
                 bool isFav = favKeys.Contains(s.Key);
                 if (!isFav && (rejectedSet.Contains(s.Key) || IsLowValueTitle(s.Name))) continue;
 
@@ -469,9 +517,9 @@ namespace MVPlayerNative.Player
                         if (artistNeg.TryGetValue(ak, out nw) && nw > bestNeg) bestNeg = nw;
                     }
                 }
-                if (!isFav && bestNeg >= 3.0) continue;   // 同一歌手被多次明确拒绝，直接跳过
+                if (!isFav && bestNeg >= 2.0) continue;   // 同一歌手被多次明确拒绝，直接跳过
                 score += bestArtist;
-                score -= bestNeg * 4.0;                    // 单次拒绝也显著降权
+                score -= bestNeg * 4.5;                    // 单次拒绝也显著降权
 
                 double bestAlbum = 0;
                 if (!string.IsNullOrEmpty(s.Album))
@@ -482,10 +530,22 @@ namespace MVPlayerNative.Player
                 score += bestAlbum * 0.7;
 
                 // 文本相似只做锦上添花；旧版 1.8 权重大，容易把歌名带相同字眼的无关歌推上来
-                score += TextSimilarity(s, textSeeds) * 0.6;
+                double textSim = TextSimilarity(s, textSeeds);
+                score += textSim * 0.6;
 
                 double sb;
-                if (statScore.TryGetValue(s.Key, out sb)) score += Math.Min(4.0, sb * 0.6);
+                bool hasStat = statScore.TryGetValue(s.Key, out sb);
+                if (hasStat) score += Math.Min(4.0, sb * 0.6);
+
+                // 口味门槛：非收藏/非历史认可的候选，必须至少命中偏好歌手、偏好专辑相关文本或强历史，
+                // 不再把零相关的“每日推荐”或搜索结果拿来凑够数量（以前会混进完全无关的歌）。
+                if (!isFav)
+                {
+                    bool artistHit = bestArtist > 0.25;
+                    bool albumTextHit = bestAlbum > 1.0 && textSim > 0.15;
+                    if (!artistHit && !albumTextHit && !hasStat) continue;
+                    if (score <= 0.5) continue;
+                }
 
                 // 最近播过的降权，避免连着重复；候选太少时减轻，保证有歌可推
                 if (recentSet.Contains(s.Key))
@@ -569,12 +629,13 @@ namespace MVPlayerNative.Player
                     if (f == null) continue;
                     if (!string.IsNullOrEmpty(f.Key)) favKeys.Add(f.Key);
                     if (f.Artists == null) continue;
-                    foreach (var a in f.Artists)
+                    for (int i = 0; i < f.Artists.Count; i++)
                     {
+                        string a = f.Artists[i];
                         string k = Norm(a);
-                        if (k.Length == 0) continue;
+                        if (k.Length < 2) continue;
                         if (!display.ContainsKey(k)) display[k] = a.Trim();
-                        AddWeightOne(weights, k, 6.0);
+                        AddWeightOne(weights, k, i == 0 ? 7.0 : 2.0);
                     }
                 }
             }
@@ -584,15 +645,16 @@ namespace MVPlayerNative.Player
                 foreach (var st in _stats)
                 {
                     if (string.IsNullOrEmpty(st.Key)) continue;
+                    if (IsLocalStatKey(st.Key)) continue;
                     bool isFav = favKeys.Contains(st.Key);
                     if (!isFav)
                     {
-                        if (_autoSet.Contains(st.Key)) continue;
                         if (FindRejectedLocked(st.Key) != null) continue;
-                        if (!IsStrongSignal(st)) continue;
+                        // 自动推荐里被反复播放/完播的歌同样反映口味，不再把最强信号排除在画像外。
+                        if (!IsPositiveStat(st, _autoSet.Contains(st.Key))) continue;
                     }
                     string k = Norm(st.Artist);
-                    if (k.Length == 0) continue;
+                    if (k.Length < 2) continue;
                     double ageDays = (now - st.LastAt) / 86400.0;
                     if (ageDays < 0) ageDays = 0;
                     double longDecay = Math.Pow(0.5, ageDays / HalfLifeDays);
@@ -608,13 +670,13 @@ namespace MVPlayerNative.Player
                     double w = raw * (longDecay * 0.7 + shortDecay * 0.45);
                     if (w <= 0) continue;
                     if (!display.ContainsKey(k)) display[k] = st.Artist.Trim();
-                    AddWeightOne(weights, k, w * 0.8);
+                    AddWeightOne(weights, k, w * 1.0);
                 }
             }
 
             var list = new List<KeyValuePair<string, double>>();
             foreach (var kv in weights)
-                if (kv.Value > 0 && display.ContainsKey(kv.Key)) list.Add(kv);
+                if (kv.Value > 0 && kv.Key.Length >= 2 && display.ContainsKey(kv.Key)) list.Add(kv);
             list.Sort(delegate(KeyValuePair<string, double> x, KeyValuePair<string, double> y)
             {
                 return y.Value.CompareTo(x.Value);
@@ -633,6 +695,26 @@ namespace MVPlayerNative.Player
             double compRate = st.Plays > 0 ? (double)st.Completed / st.Plays : 0.0;
             if (st.Skips > 0 && compRate < 0.5) return false;
             return st.Plays >= 2 || st.Completed >= 2;
+        }
+
+        /// <summary>
+        /// 自动推荐曲的“被认可”判定：不能因为只播放了 1-2 次（可能是重试/误触）就计入画像，
+        /// 但反复播放或多次完播说明用户真的喜欢，必须进入口味画像。
+        /// </summary>
+        private static bool IsPositiveStat(PlayStat st, bool auto)
+        {
+            if (!IsStrongSignal(st)) return false;
+            if (!auto) return true;
+            if (st.Plays >= 3 || st.Completed >= 2) return true;
+            return st.Plays >= 2 && st.Completed >= 1 && st.Skips == 0;
+        }
+
+        private static void AddFavoriteArtists(Dictionary<string, double> dict, Song f,
+            double primaryWeight, double otherWeight)
+        {
+            if (dict == null || f == null || f.Artists == null) return;
+            for (int i = 0; i < f.Artists.Count; i++)
+                AddWeightOne(dict, f.Artists[i], i == 0 ? primaryWeight : otherWeight);
         }
 
         private static void NormalizeWeights(Dictionary<string, double> dict, double maxValue)
@@ -654,6 +736,7 @@ namespace MVPlayerNative.Player
             foreach (var s in list)
             {
                 if (s == null || string.IsNullOrEmpty(s.Key)) continue;
+                if (string.Equals(s.Source, Src.Local, StringComparison.OrdinalIgnoreCase)) continue;
                 // 收藏签名在排除前记录：即使收藏已在队列里，也仍然是画像的正反馈
                 if (favKeys != null) favKeys.Add(s.Key);
                 bool isFav = favKeys != null && favKeys.Contains(s.Key);

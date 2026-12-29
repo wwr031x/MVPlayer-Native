@@ -189,6 +189,37 @@ header.nav.scrolled{border-bottom-color:var(--line);background:rgba(7,10,22,.86)
 .release-band b{color:var(--ink)}
 .release-band a{color:var(--cyan);font-weight:800;white-space:nowrap}
 .release-band a:hover{text-decoration:underline}
+.eq-showcase{margin-top:42px;padding:30px;border-radius:var(--radius);position:relative;overflow:hidden;scroll-margin-top:96px;
+  background:linear-gradient(150deg,rgba(61,220,151,.10),rgba(70,227,255,.075) 46%,rgba(139,92,246,.065));
+  border:1px solid rgba(61,220,151,.28);box-shadow:0 24px 60px rgba(0,0,0,.28)}
+.eq-showcase::before{content:"";position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(620px 280px at 10% 0%,rgba(61,220,151,.14),transparent 70%)}
+.eq-showcase > *{position:relative;z-index:1}
+.eq-head{display:flex;align-items:flex-start;justify-content:space-between;gap:22px;flex-wrap:wrap}
+.eq-head > div:first-child{flex:1 1 620px;min-width:0;max-width:820px}
+.eq-head h3{font-size:clamp(23px,2.7vw,30px);font-weight:900;margin:12px 0 8px;letter-spacing:.3px}
+.eq-head .lead{font-size:15.5px;line-height:1.85}
+.eq-hero-badge{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  min-width:148px;padding:18px 20px;border-radius:20px;background:rgba(6,10,24,.48);border:1px solid rgba(61,220,151,.32);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
+.eq-hero-badge b{font-size:40px;line-height:1;font-weight:900;letter-spacing:-1px;
+  background:linear-gradient(135deg,#7dffcb,#63e6ff 55%,#b99cff);-webkit-background-clip:text;background-clip:text;color:transparent}
+.eq-hero-badge span{font-size:12.5px;color:var(--mut);font-weight:700;letter-spacing:.3px}
+.eq-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:20px}
+.eq-stat{padding:14px 16px;border-radius:15px;background:rgba(255,255,255,.045);border:1px solid var(--line)}
+.eq-stat b{display:block;font-size:20px;font-weight:900;color:var(--ink);margin-bottom:3px}
+.eq-stat span{display:block;font-size:12.6px;line-height:1.55;color:var(--mut)}
+.eq-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin-top:20px}
+.eq-group{padding:16px 18px;border-radius:16px;background:rgba(7,10,23,.46);border:1px solid var(--line);min-width:0}
+.eq-group h4{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:14.5px;font-weight:900;margin:0 0 10px;color:var(--ink)}
+.eq-group h4 span{flex:none;font-size:11.5px;font-weight:800;color:#9defff;background:rgba(70,227,255,.12);
+  border:1px solid rgba(70,227,255,.24);border-radius:999px;padding:3px 8px}
+.eq-chips{display:flex;flex-wrap:wrap;gap:6px}
+.eq-chip{display:inline-block;font-size:12px;line-height:1.45;padding:4px 8px;border-radius:8px;color:#d7e2f7;
+  background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.075)}
+.eq-note{margin-top:18px;padding:15px 18px;border-radius:14px;background:rgba(61,220,151,.055);
+  border:1px solid rgba(61,220,151,.22);font-size:13.4px;line-height:1.8;color:var(--mut)}
+.eq-note b{color:#9df5cf}
 .ai-audio{margin-top:42px;padding:30px;border-radius:var(--radius);position:relative;overflow:hidden;scroll-margin-top:96px;
   background:linear-gradient(155deg,rgba(70,227,255,.09),rgba(139,92,246,.075) 48%,rgba(255,93,177,.055));
   border:1px solid rgba(139,92,246,.28);box-shadow:0 24px 60px rgba(0,0,0,.28)}
@@ -827,6 +858,14 @@ html.ny-lock,html.ny-lock body{overflow:hidden}
   .ny-count,.ny-chip,.ny-celebrate{transition:opacity .01s linear,visibility .01s linear}
   .ny-ring-fg,.ny-bar i{transition:none}
 }
+
+@media (max-width:760px){
+  .eq-showcase{padding:22px 18px}
+  .eq-stats{grid-template-columns:1fr 1fr}
+  .eq-grid{grid-template-columns:1fr}
+  .eq-hero-badge{width:100%;flex-direction:row;gap:10px;padding:14px 16px}
+  .eq-hero-badge b{font-size:30px}
+}
 </style>
 <script>if(location.hash==='#official-plugins'){document.documentElement.className+=' pre-plugins';}</script>
 </head>
@@ -839,7 +878,7 @@ html.ny-lock,html.ny-lock body{overflow:hidden}
   <div class="nav-inner">
     <a class="brand" href="#top" aria-label="MVPlayer 首页">
       <img src="assets/app.png" alt="MVPlayer 图标">
-      <span>MVPlayer<small>NATIVE · 测试版 v1.0.11</small></span>
+      <span>MVPlayer<small>NATIVE · 测试版 v1.0.12</small></span>
     </a>
     <nav class="nav-links" id="navLinks" aria-label="主导航">
       <a href="#features">功能</a>
@@ -866,11 +905,11 @@ html.ny-lock,html.ny-lock body{overflow:hidden}
     <div>
       <span class="eyebrow reveal"><span style="width:8px;height:8px;border-radius:50%;background:currentColor;box-shadow:0 0 12px currentColor"></span>纯原生 · 开源免费 · Windows / macOS / iOS / Android</span>
       <h1 class="reveal" style="--d:.08s">四个音乐平台，<br><span class="grad">汇成一张歌单</span></h1>
-      <p class="lead reveal" style="--d:.16s">网易云、QQ音乐、酷狗、汽水，一次搜索交叉聚合，登录、歌单、播放与歌词全链路打通。纯 .NET Framework / WinForms 自绘界面，不依赖 Electron 与 WebView2；内置 10 个官方插件与 5 种可视化模式，数据源、登录、命令等能力可继续扩展；Windows v1.0.11 上线「官方主题 · 液态玻璃」：移植 Kyant0/AndroidLiquidGlass 的实时折射效果，顶栏、播放胶囊、抽屉、搜索下拉与头像菜单均透出背景并带按压回弹，支持在插件管理中即时启停；同步保留最高音质取流、低音质后优化 DSP 与内置 AI 音质重制（实验），并上线跨端测试版 v0.4.0（macOS / iOS / Android）。</p>
+      <p class="lead reveal" style="--d:.16s">网易云、QQ音乐、酷狗、汽水，一次搜索交叉聚合，登录、歌单、播放与歌词全链路打通。纯 .NET Framework / WinForms 自绘界面，不依赖 Electron 与 WebView2；内置 10 个官方插件与 5 种可视化模式，数据源、登录、命令等能力可继续扩展；Windows v1.0.12 带来「<b style="color:var(--ink)">EQ 均衡器全面更新</b>」：80 条热门蓝牙耳机 / 音箱设备适配曲线（10 大品牌分组，含 2025–2026 新旗舰）、自动前级补偿 + 软限幅防嗡嗡破音，液态玻璃设备选择器可按品牌挑选或自动识别当前输出设备；同步保留液态玻璃主题、最高音质取流、低音质后优化 DSP 与内置 AI 音质重制（实验），并上线跨端测试版 v0.4.0（macOS / iOS / Android）。</p>
       <div class="hero-cta reveal" style="--d:.24s">
         <a class="btn btn-primary" href="https://github.com/wwr031x/MVPlayer-Native/releases/latest" target="_blank" rel="noopener">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-          <span>下载 MVPlayer v1.0.11</span>
+          <span>下载 MVPlayer v1.0.12</span>
         </a>
         <a class="btn btn-ghost" href="https://github.com/wwr031x/MVPlayer-Native" target="_blank" rel="noopener">
           <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-2c-3.2.7-3.87-1.36-3.87-1.36-.53-1.33-1.29-1.69-1.29-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.8 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.25 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
@@ -902,7 +941,7 @@ html.ny-lock,html.ny-lock body{overflow:hidden}
     <div class="hero-video reveal" style="--d:.2s" id="heroVideo">
       <span class="vtag">宣传视频 · 43 秒 · 无背景音乐</span>
       <video controls preload="metadata" src="assets/promo.mp4" aria-label="MVPlayer 宣传视频"></video>
-      <div class="float-chip fc1"><span class="fdot"></span>v1.0.11 已发布</div>
+      <div class="float-chip fc1"><span class="fdot"></span>v1.0.12 已发布</div>
       <div class="float-chip fc2">MIT 开源 · 免费使用</div>
     </div>
   </div>
@@ -917,8 +956,69 @@ html.ny-lock,html.ny-lock body{overflow:hidden}
       <p class="lead reveal">从聚合搜索、播放兜底到歌词可视化与队列管理，日常听歌需要的能力都已内置；平台接口变化时，也能通过插件持续扩展。</p>
     </div>
     <div class="release-band reveal">
-      <span class="rb-ver">v1.0.11 更新</span>
-      <p><b>官方主题 · 液态玻璃上架官网官方插件中心</b>：移植自 Kyant0/AndroidLiquidGlass 的实时折射液态玻璃，顶栏胶囊、底部播放胶囊、右侧抽屉、搜索下拉与头像菜单全部换成可透出背景的玻璃面板，带边缘折射色散、高光描边与按压弹性回弹；玻璃面由新增 <code>IGlassSurfacePlugin</code> 扩展点提供，在「插件」页可即时开启 / 关闭，停用后自动回退磨砂实底。官网官方插件中心同步升级为 10 个官方插件（主题与叠加 3 个），支持一键直装或单独下载 DLL。v1.0.9 的音质升级（最高音质取流、低音质后优化 DSP、AI 音质重制实验版）继续保留。<a href="#official-plugins">前往官方插件中心安装液态玻璃 ↓</a> <a href="#ai-audio">查看 AI 音质频谱实测 ↓</a></p>
+      <span class="rb-ver">v1.0.12 更新</span>
+      <p><b>EQ 均衡器全面更新：80 条热门蓝牙设备适配，低音不再嗡嗡</b>：10 段均衡器围绕近三年热门蓝牙耳机 / 音箱的频响缺陷整理了 80 条温和修正曲线（10 个品牌分组，覆盖 Apple / Beats、Sony、Bose、JBL、Soundcore、小米 / Redmi、华为 / 荣耀、三星 / 手机品牌等，含 AirPods Pro 3、Sony WF-1000XM6、Galaxy Buds4 Pro、Sennheiser MTW5、小米蓝牙音箱 Pro 与 2025–2026 新旗舰）；新增自动前级补偿与平滑软限幅，解决低音增强时的嗡嗡声与破音，并精简不常用预设；应用内设备选择器升级为液态玻璃分组界面，支持一键识别当前输出设备，适配后仍可拖动推子微调。同步更新：莫比乌斯环渲染提速约 35%~40%、设置 → 关于新增缓存占用与一键清理、窗口与桌面歌词位置记忆、全局播放 / 暂停快捷键。<a href="#eq-devices">查看 80 款适配设备 ↓</a> <a href="#official-plugins">官方插件中心 ↓</a></p>
+    </div>
+    <div class="eq-showcase reveal" id="eq-devices">
+      <div class="eq-head">
+        <div>
+          <span class="eyebrow">EQ 均衡器 · 全面更新</span>
+          <h3>80 条蓝牙设备适配曲线，打开就对味</h3>
+          <p class="lead">10 段均衡器（±12 dB）全面重做：内置 <b style="color:var(--ink)">80 条设备适配档案、10 个品牌分组</b>，围绕近三年热门蓝牙耳机与音箱的常见频响缺陷做温和纠偏，并补齐 2025–2026 新旗舰。新增<b style="color:var(--ink)">自动前级补偿 + 平滑软限幅</b>，解决低音增强时的嗡嗡声与破音；精简不常用预设，设备选择器升级为应用内液态玻璃风格，可按品牌浏览或一键识别当前输出设备，适配后仍可手动拖动推子微调。</p>
+        </div>
+        <div class="eq-hero-badge"><b>80</b><span>设备适配档案</span></div>
+      </div>
+      <div class="eq-stats">
+        <div class="eq-stat"><b>80 款</b><span>耳机 / 音箱适配曲线，覆盖 10 个品牌分组</span></div>
+        <div class="eq-stat"><b>10 段 ±12 dB</b><span>自动前级补偿 + 平滑软限幅，低音不轰头不破音</span></div>
+        <div class="eq-stat"><b>10 个精选预设</b><span>删减不常用项，保留常用风格并支持手动微调</span></div>
+        <div class="eq-stat"><b>2025–2026 旗舰</b><span>AirPods Pro 3、WF-1000XM6、Buds4 Pro、MTW5、FreeBuds Pro 5 等</span></div>
+      </div>
+      <div class="eq-grid">
+      <div class="eq-group">
+        <h4>Apple / Beats<span>8 款</span></h4>
+        <div class="eq-chips"><span class="eq-chip">AirPods Pro 3（2025）</span><span class="eq-chip">AirPods Pro 2</span><span class="eq-chip">AirPods 4 / 4 ANC</span><span class="eq-chip">AirPods Max（USB-C / 2）</span><span class="eq-chip">Beats Powerbeats Pro 2（2025）</span><span class="eq-chip">Beats Studio Pro</span><span class="eq-chip">Beats Solo 4</span><span class="eq-chip">Beats Pill（2024）</span></div>
+      </div>
+      <div class="eq-group">
+        <h4>Sony<span>7 款</span></h4>
+        <div class="eq-chips"><span class="eq-chip">Sony WH-1000XM5 / XM4</span><span class="eq-chip">Sony WH-1000XM6</span><span class="eq-chip">Sony WF-1000XM6（2026）</span><span class="eq-chip">Sony WF-1000XM5</span><span class="eq-chip">Sony WF-C510 / C710N</span><span class="eq-chip">Sony ULT WEAR</span><span class="eq-chip">Sony ULT Field 1</span></div>
+      </div>
+      <div class="eq-group">
+        <h4>Bose<span>6 款</span></h4>
+        <div class="eq-chips"><span class="eq-chip">Bose QC Ultra Earbuds（二代）</span><span class="eq-chip">Bose QC Ultra Headphones（二代）</span><span class="eq-chip">Bose QC Ultra（初代）/ QuietComfort</span><span class="eq-chip">Bose SoundLink Flex / Flex 2</span><span class="eq-chip">Bose SoundLink Plus</span><span class="eq-chip">Bose SoundLink Max</span></div>
+      </div>
+      <div class="eq-group">
+        <h4>JBL<span>8 款</span></h4>
+        <div class="eq-chips"><span class="eq-chip">JBL Tune / Vibe 系</span><span class="eq-chip">JBL Live Beam 4（2026）</span><span class="eq-chip">JBL Tour One M3（2025）</span><span class="eq-chip">JBL Tour Pro 3 / Live Beam 3</span><span class="eq-chip">JBL Go 4</span><span class="eq-chip">JBL Flip 7 / Flip 6</span><span class="eq-chip">JBL Charge 6 / Charge 5</span><span class="eq-chip">JBL Xtreme 4 / Xtreme 3</span></div>
+      </div>
+      <div class="eq-group">
+        <h4>Soundcore<span>5 款</span></h4>
+        <div class="eq-chips"><span class="eq-chip">Soundcore Space One / Pro</span><span class="eq-chip">Soundcore Boom 2</span><span class="eq-chip">Soundcore Motion 300</span><span class="eq-chip">Soundcore Liberty 5 Pro / Pro Max（2026）</span><span class="eq-chip">Soundcore Liberty 4 NC / P 系</span></div>
+      </div>
+      <div class="eq-group">
+        <h4>小米 / Redmi<span>7 款</span></h4>
+        <div class="eq-chips"><span class="eq-chip">小米蓝牙音箱 Pro（Sound Party）</span><span class="eq-chip">小米蓝牙音箱 Sound Outdoor</span><span class="eq-chip">小米 Buds 5 Pro</span><span class="eq-chip">小米 Buds 6（2026 半入耳）</span><span class="eq-chip">小米 Buds 4 Pro / 5</span><span class="eq-chip">Redmi Buds 8 Pro（2026）</span><span class="eq-chip">Redmi Buds 6 Pro / 5 Pro</span></div>
+      </div>
+      <div class="eq-group">
+        <h4>华为 / 荣耀<span>5 款</span></h4>
+        <div class="eq-chips"><span class="eq-chip">华为 FreeBuds 6i</span><span class="eq-chip">华为 FreeClip 2（开放式）</span><span class="eq-chip">华为 FreeClip（初代开放式）</span><span class="eq-chip">华为 FreeBuds Pro 5（2026）</span><span class="eq-chip">华为 FreeBuds Pro 3 / 4</span></div>
+      </div>
+      <div class="eq-group">
+        <h4>三星 / 手机品牌<span>12 款</span></h4>
+        <div class="eq-chips"><span class="eq-chip">Samsung Galaxy Buds4 Pro（2026）</span><span class="eq-chip">Samsung Galaxy Buds3 Pro</span><span class="eq-chip">Samsung Galaxy Buds3 FE</span><span class="eq-chip">Samsung Galaxy Buds3</span><span class="eq-chip">OPPO Enco X4（2026）</span><span class="eq-chip">OPPO Enco Air4 Pro</span><span class="eq-chip">Nothing Ear (3)（2025）</span><span class="eq-chip">Nothing Ear（2024）</span><span class="eq-chip">Nothing Ear (a)</span><span class="eq-chip">Google Pixel Buds Pro 2</span><span class="eq-chip">OnePlus Buds 4（2025）</span><span class="eq-chip">OnePlus Buds Pro 3</span></div>
+      </div>
+      <div class="eq-group">
+        <h4>其他耳机<span>15 款</span></h4>
+        <div class="eq-chips"><span class="eq-chip">Sennheiser Momentum True Wireless 5（2026）</span><span class="eq-chip">Sennheiser Momentum True Wireless 4</span><span class="eq-chip">Sennheiser Momentum 4 Wireless</span><span class="eq-chip">Technics EAH-AZ100（2025）</span><span class="eq-chip">Technics EAH-AZ80</span><span class="eq-chip">Nothing Headphone (1)（2025）</span><span class="eq-chip">Marshall Monitor III A.N.C.（2024）</span><span class="eq-chip">Marshall Major V / IV</span><span class="eq-chip">Bowers & Wilkins Pi8（2024）</span><span class="eq-chip">Bowers & Wilkins Px8 S2（2025）</span><span class="eq-chip">Bang & Olufsen Beoplay H100（2024）</span><span class="eq-chip">漫步者 NeoBuds Planar（2025）</span><span class="eq-chip">漫步者 W820NB / Plus</span><span class="eq-chip">QCY MeloBuds Pro（HT08）</span><span class="eq-chip">漫步者 / QCY / 倍思 入门款</span></div>
+      </div>
+      <div class="eq-group">
+        <h4>音箱 / 通用<span>7 款</span></h4>
+        <div class="eq-chips"><span class="eq-chip">Marshall Emberton III / II</span><span class="eq-chip">Marshall Middleton II / I</span><span class="eq-chip">Marshall Willen II</span><span class="eq-chip">UE Wonderboom 4</span><span class="eq-chip">便携蓝牙音箱（通用）</span><span class="eq-chip">通用蓝牙耳机（偏暖）</span><span class="eq-chip">通用蓝牙音箱 / 车载</span></div>
+      </div>
+      </div>
+      <div class="eq-note reveal">
+        <b>调校说明：</b>设备曲线来自 2023–2026 年公开评测与实测频响的常见缺陷归纳，只做温和纠偏；佩戴、耳套贴合、ANC / 低音增强开关与个人偏好都会改变听感，应用后仍可拖动推子微调。未识别设备不会误套曲线，也可手动选择「通用蓝牙耳机（偏暖）」「便携蓝牙音箱（通用）」「通用蓝牙音箱 / 车载」等兜底档案。
+      </div>
     </div>
     <div class="ai-audio reveal" id="ai-audio">
       <div class="ai-audio-head">
@@ -1008,7 +1108,7 @@ html.ny-lock,html.ny-lock body{overflow:hidden}
       <div class="card reveal">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg></div>
         <h3>音频设备与细节</h3>
-        <p>自渲染 waveOut 与 10 段均衡实时生效、输出设备枚举切换、蓝牙接入提示；全局媒体键、系统托盘、定时关闭、桌面歌词、随封面取色、首次引导。</p>
+        <p>自渲染 waveOut 与 10 段均衡实时生效，80 条热门蓝牙设备适配曲线（10 大品牌分组）+ 自动前级与软限幅；输出设备枚举切换、蓝牙接入提示、全局媒体键、系统托盘、定时关闭、桌面歌词、随封面取色。</p>
       </div>
     </div>
 
@@ -1094,7 +1194,7 @@ html.ny-lock,html.ny-lock body{overflow:hidden}
     <div class="sec-head">
       <span class="eyebrow g reveal">多端下载</span>
       <h2 class="reveal">Windows 与移动端全部上线，<span class="grad">四端同步下载</span></h2>
-      <p class="lead reveal">Windows v1.0.11 与跨端测试版 v0.4.0（macOS / iOS / Android）现已发布；跨端版界面与图标对齐 Windows 版：黑灰配色顶栏与平台标签、首页问候与每日推荐、三封面播放页、悬浮播放胶囊与右侧播放队列，并保留汽水音乐、多平台登录、插件中心、10 段均衡器与后台播放。</p>
+      <p class="lead reveal">Windows v1.0.12 与跨端测试版 v0.4.0（macOS / iOS / Android）现已发布；跨端版界面与图标对齐 Windows 版：黑灰配色顶栏与平台标签、首页问候与每日推荐、三封面播放页、悬浮播放胶囊与右侧播放队列，并保留汽水音乐、多平台登录、插件中心、10 段均衡器与后台播放。</p>
     </div>
     <div class="coming-grid">
       <article class="coming-card reveal" style="--cc:#3ddc97;--cc-soft:rgba(61,220,151,.13)">
@@ -1230,7 +1330,7 @@ public sealed class MyViz : MVPluginBase
       <p class="lead reveal">无需安装器、无需额外运行时。Windows 10 及以上已自带 .NET Framework 4.8 与 WPF 程序集。</p>
     </div>
     <div class="steps">
-      <div class="step reveal"><div class="num">1</div><h3>下载对应端安装包</h3><p>Windows 下载 <b>MVPlayer-1.0.9-win64.zip</b>；macOS 下载 <code>MVPlayer-0.4.0-macos.zip</code>，iOS 下载 <code>MVPlayer-0.4.0-ios-unsigned.ipa</code>（需自签），Android 下载 <code>MVPlayer-0.4.0-android.apk</code>。</p></div>
+      <div class="step reveal"><div class="num">1</div><h3>下载对应端安装包</h3><p>Windows 下载 <b>MVPlayer-1.0.12-win64.zip</b>；macOS 下载 <code>MVPlayer-0.4.0-macos.zip</code>，iOS 下载 <code>MVPlayer-0.4.0-ios-unsigned.ipa</code>（需自签），Android 下载 <code>MVPlayer-0.4.0-android.apk</code>。</p></div>
       <div class="step reveal"><div class="num">2</div><h3>解压整个文件夹</h3><p>不要只拖出 MVPlayer.exe，<b>plugins 目录必须一起保留</b>，否则内置插件无法加载。</p></div>
       <div class="step reveal"><div class="num">3</div><h3>运行 MVPlayer.exe</h3><p>首次启动会把内置插件复制到用户目录；已有同名文件不会覆盖，用户自己的插件优先。</p></div>
       <div class="step reveal"><div class="num">4</div><h3>登录与使用</h3><p>四个平台均支持应用内扫码和粘贴 Cookie：网易云用网易云 App、QQ 用手机 QQ、酷狗用酷狗音乐 App、汽水用抖音 App 扫码；网易云 / QQ / 酷狗另有浏览器登录，汽水另有浏览器扫码。未登录也能浏览推荐与部分歌单。</p></div>
@@ -1329,7 +1429,7 @@ public sealed class MyViz : MVPluginBase
           <span>GitHub 仓库</span>
         </a>
       </div>
-      <div class="cta-meta">Windows v1.0.11 / 跨端 v0.4.0 · MIT License · 非官方个人项目</div>
+      <div class="cta-meta">Windows v1.0.12 / 跨端 v0.4.0 · MIT License · 非官方个人项目</div>
     </div>
   </div>
 </section>
@@ -1538,7 +1638,7 @@ public sealed class MyViz : MVPluginBase
 
   <div class="op-foot reveal">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.2"/></svg>
-      <div><b>完整包已内置全部 10 个插件，正常使用无需逐个安装。</b> 液态玻璃插件使用 v1.0.11 新增的玻璃面板扩展点，旧版客户端请先更新至 v1.0.11。本页用于版本修复、单独补装与 DLL 下载：浏览器未弹出打开应用提示时，请确认已运行过 MVPlayer v1.0.11（启动时自动注册协议）；也可以下载 DLL 后在客户端「插件 → 导入插件」中手动安装，或直接放入 <code>%LOCALAPPDATA%\MVPlayerNative\plugins</code> 后重启。</div>
+      <div><b>完整包已内置全部 10 个插件，正常使用无需逐个安装。</b> 液态玻璃插件使用 v1.0.11 新增的玻璃面板扩展点，旧版客户端请先更新至 v1.0.11。本页用于版本修复、单独补装与 DLL 下载：浏览器未弹出打开应用提示时，请确认已运行过 MVPlayer v1.0.12（启动时自动注册协议）；也可以下载 DLL 后在客户端「插件 → 导入插件」中手动安装，或直接放入 <code>%LOCALAPPDATA%\MVPlayerNative\plugins</code> 后重启。</div>
     </div>
 </div>
 </section>
@@ -1587,7 +1687,7 @@ public sealed class MyViz : MVPluginBase
 
 <!-- 移动端底部下载条 -->
 <div class="mbar" id="mbar">
-  <div class="mt"><b>MVPlayer v1.0.11 / 跨端 v0.4.0</b>Windows · macOS · iOS · Android 四端下载</div>
+  <div class="mt"><b>MVPlayer v1.0.12 / 跨端 v0.4.0</b>Windows · macOS · iOS · Android 四端下载</div>
   <a class="btn btn-primary" href="#platforms"><span>四端下载</span></a>
 </div>
 

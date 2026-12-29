@@ -680,7 +680,7 @@ namespace MVPlayerNative.UI
             float tw = card.Right - tx - 10;
             if (tw < 12f) return;      // 卡片被压太窄时别画文字，负宽度会让 DrawString 抛参数无效
             float railMul = Math.Max(0f, Math.Min(1f, alpha * a));
-            float rFeeW = FeeBadgeWidth(g, s.Fee, 12f);
+            float rFeeW = SongBadgeWidth(g, s, 12f);
             float nameTw = tw - (rFeeW > 0f ? rFeeW + 5f : 0f);
             if (nameTw < 24f) nameTw = tw;   // 卡片太窄就不挤角标，歌名占满整行
             var fn = Pen2.Ui(11.5f, cur ? FontStyle.Bold : FontStyle.Regular);
@@ -690,7 +690,7 @@ namespace MVPlayerNative.UI
                     Theme.Text.R, Theme.Text.G, Theme.Text.B), tx, card.Y + 14);
             if (rFeeW > 0f && nameTw >= 24f)
             {
-                DrawFeeBadge(g, card.Right - 10f - rFeeW, card.Y + 16f, s.Fee, 12f, railMul);
+                DrawSongBadge(g, card.Right - 10f - rFeeW, card.Y + 16f, s, 12f, railMul);
             }
             Pen2.Text(g, Pen2.Ellipsis(g, s.ArtistText, Pen2.Ui(9.5f), tw), Pen2.Ui(9.5f),
                 Color.FromArgb((int)(alpha * 0.6f * a),

@@ -1,4 +1,4 @@
-// 主窗体绘制：顶栏 / 主舞台（首页·播放页·歌单页）/ 播放条 / 面板 / 提示。
+﻿// 主窗体绘制：顶栏 / 主舞台（首页·播放页·歌单页）/ 播放条 / 面板 / 提示。
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -113,6 +113,7 @@ namespace MVPlayerNative.UI
                                 || _viewAnim < 0.999
                                 || _userMenuAnim > 0.002f || _userMenuAnim < 0.998f
                                 || _modeMenuAnim > 0.002f || _modeMenuAnim < 0.998f
+                                || _eqDeviceAnim > 0.002f || _eqDeviceAnim < 0.998f
                                 || _searchHistAnim > 0.002f || _searchHistAnim < 0.998f
                                 || _railTL > 0.012f || _railTR > 0.012f
                                 // 面板打开时一律整帧重画：面板里有开关/滑块/颜色球等大量可变状态，
@@ -217,6 +218,7 @@ namespace MVPlayerNative.UI
                     double panelsMs = sw.Elapsed.TotalMilliseconds;
                     _profPanels += panelsMs;
                     if (panelsMs > 300) Log.Warn("慢绘制 panels " + panelsMs.ToString("0") + "ms");
+                    sw.Restart(); Guard(gg, "eqdevice", delegate { PaintEqDevicePicker(gg); });
                     sw.Restart(); Guard(gg, "searchhist", delegate { PaintSearchHistory(gg); });
                     sw.Restart(); Guard(gg, "modemenu", delegate { PaintModeMenu(gg); });
                     sw.Restart(); Guard(gg, "boot", delegate { PaintBoot(gg); PaintToast(gg); }); sw.Stop();
@@ -2580,16 +2582,16 @@ namespace MVPlayerNative.UI
 
                 float tx2 = row.X + 90;
                 float nameW = row.Width - 90 - 232;
-                float feeW = FeeBadgeWidth(g, song.Fee, 14f);
-                float nameW2 = Math.Max(24f, nameW - (feeW > 0f ? feeW + 6f : 0f));
+                float songBadgeW = SongBadgeWidth(g, song, 14f);
+                float nameW2 = Math.Max(24f, nameW - (songBadgeW > 0f ? songBadgeW + 6f : 0f));
                 string nameDisp = Pen2.Ellipsis(g, song.Name, Pen2.Ui(13.5f, FontStyle.Bold), nameW2);
                 Pen2.Text(g, nameDisp,
                     Pen2.Ui(13.5f, FontStyle.Bold),
                     play ? Theme.AccentNow : (hov ? Theme.Text : Theme.TextSoft), tx2, row.Y + 8);
-                if (feeW > 0f)
+                if (songBadgeW > 0f)
                 {
                     float nameActual = g.MeasureString(nameDisp, Pen2.Ui(13.5f, FontStyle.Bold)).Width;
-                    DrawFeeBadge(g, tx2 + nameActual + 6f, row.Y + 10f, song.Fee, 14f, 1f);
+                    DrawSongBadge(g, tx2 + nameActual + 6f, row.Y + 10f, song, 14f, 1f);
                 }
                 Pen2.Text(g, Pen2.Ellipsis(g, song.ArtistText, Pen2.Ui(11.5f), nameW),
                     Pen2.Ui(11.5f), Theme.TextSub, tx2, row.Y + 29);
@@ -2621,19 +2623,78 @@ namespace MVPlayerNative.UI
             g.ResetClip();
         }
 
-        /// <summary>受限曲角标文案：1=VIP、4=付费专辑、8=低音质免费；其余不显示。纯视觉，不改 Song/播放逻辑。</summary>
-        private static string FeeBadgeLabel(int fee)
+        /// <summary>
+        /// 曲目角标：VIP/付费保留权限标识；fee=8 不再写死「低音质」，改为显示已解析到的实际流音质，
+        /// 未知音质时不显示，避免把实际无损源误标成低音质。纯视觉，不改 Song/播放逻辑。
+        /// </summary>
+        private static string SongBadgeLabel(Song song)
         {
-            if (fee == 1) return "VIP";
-            if (fee == 4) return "付费";
-            if (fee == 8) return "低音质";
+            if (song == null) return null;
+            if (song.Fee == 1) return "VIP";
+            if (song.Fee == 4) return "付费";
+            if (song.Fee == 8) return QualityBadgeLabel(song.Quality);
             return null;
         }
 
-        /// <summary>角标宽度（含左右内边距）；非受限曲返回 0。</summary>
-        private static float FeeBadgeWidth(Graphics g, int fee, float h)
+        /// <summary>把四平台各自的 Song.Quality 原文压成短角标：无损 891k / Hi-Res 1800k / 320k MP3 / 试听。</summary>
+        private static string QualityBadgeLabel(string quality)
         {
-            string label = FeeBadgeLabel(fee);
+            if (string.IsNullOrEmpty(quality)) return null;
+            string q = quality.Trim();
+            if (q.Length == 0 || q == "未知音质") return null;
+            string upper = q.ToUpperInvariant();
+            if (q.Contains("试听")) return "试听";
+
+            string bitrate = ExtractBitrateToken(q);
+            string codec = "";
+            if (upper.Contains("FLAC")) codec = "FLAC";
+            else if (upper.Contains("MP3")) codec = "MP3";
+            else if (upper.Contains("AAC")) codec = "AAC";
+            else if (upper.Contains("M4A")) codec = "M4A";
+            else if (upper.Contains("OGG")) codec = "OGG";
+            else if (upper.Contains("OPUS")) codec = "OPUS";
+
+            bool master = q.Contains("母带") || upper.Contains("JYMASTER") || upper.Contains("MASTER");
+            bool spatial = q.Contains("全景声");
+            bool hires = upper.Contains("HI-RES") || upper.Contains("HIRES") || upper.Contains("HI RES");
+            bool lossless = AudioEnhancer.IsLosslessLabel(q);
+            string head = "";
+            if (master) head = "母带";
+            else if (spatial) head = "全景声";
+            else if (hires) head = "Hi-Res";
+            else if (lossless) head = "无损";
+            if (head.Length > 0)
+                return bitrate.Length > 0 ? head + " " + bitrate : head;
+
+            if (bitrate.Length > 0)
+                return codec.Length > 0 ? bitrate + " " + codec : bitrate;
+            if (codec.Length > 0) return codec;
+            if (upper.Contains("STANDARD")) return "标准";
+            if (upper.Contains("HIGHEST")) return "极高";
+            if (upper.Contains("EXHIGH") || upper.Contains("HIGHER") || upper == "HIGH") return "高品质";
+            return q.Length > 10 ? q.Substring(0, 10) + "…" : q;
+        }
+
+        private static string ExtractBitrateToken(string q)
+        {
+            for (int i = 0; i < q.Length; i++)
+            {
+                if (q[i] < '0' || q[i] > '9') continue;
+                int j = i;
+                while (j < q.Length && q[j] >= '0' && q[j] <= '9') j++;
+                int k = j;
+                while (k < q.Length && q[k] == ' ') k++;
+                if (k < q.Length && (q[k] == 'k' || q[k] == 'K') && j - i >= 2 && j - i <= 4)
+                    return q.Substring(i, j - i) + "k";
+                i = j - 1;
+            }
+            return "";
+        }
+
+        /// <summary>角标宽度（含左右内边距）；无角标返回 0。</summary>
+        private static float SongBadgeWidth(Graphics g, Song song, float h)
+        {
+            string label = SongBadgeLabel(song);
             if (string.IsNullOrEmpty(label)) return 0f;
             Font f = Pen2.Ui(8.5f, FontStyle.Bold);
             SizeF sz = g.MeasureString(label, f);
@@ -2641,31 +2702,42 @@ namespace MVPlayerNative.UI
         }
 
         /// <summary>
-        /// 画受限曲小胶囊角标。mul 为侧栏整体透明度倍率（0..1），其余位置传 1。
-        /// 返回标签宽度；fee=0/未知返回 0。
+        /// 画曲目小胶囊角标。mul 为侧栏整体透明度倍率（0..1），其余位置传 1。
+        /// 返回标签宽度；无角标返回 0。
         /// </summary>
-        private static float DrawFeeBadge(Graphics g, float x, float y, int fee, float h, float mul)
+        private static float DrawSongBadge(Graphics g, float x, float y, Song song, float h, float mul)
         {
-            string label = FeeBadgeLabel(fee);
+            string label = SongBadgeLabel(song);
             if (string.IsNullOrEmpty(label)) return 0f;
             if (mul < 0f) mul = 0f;
             if (mul > 1f) mul = 1f;
             Color fg;
             Color bg;
-            if (fee == 1)
+            if (song.Fee == 1)
             {
                 fg = Color.FromArgb((int)(235 * mul), 255, 255, 255);
                 bg = Theme.Alpha(Theme.AccentNow, (int)(58 * mul));
             }
-            else if (fee == 4)
+            else if (song.Fee == 4)
             {
                 fg = Color.FromArgb((int)(235 * mul), Theme.DangerText.R, Theme.DangerText.G, Theme.DangerText.B);
                 bg = Theme.Alpha(Theme.Danger, (int)(46 * mul));
             }
-            else
+            else if (!string.IsNullOrEmpty(song.Quality) && song.Quality.Contains("试听"))
+            {
+                fg = Color.FromArgb((int)(235 * mul), Theme.DangerText.R, Theme.DangerText.G, Theme.DangerText.B);
+                bg = Theme.Alpha(Theme.Danger, (int)(46 * mul));
+            }
+            else if (AudioEnhancer.IsLosslessLabel(song.Quality))
             {
                 fg = Color.FromArgb((int)(235 * mul), Theme.Gold.R, Theme.Gold.G, Theme.Gold.B);
                 bg = Theme.Alpha(Theme.Gold, (int)(34 * mul));
+            }
+            else
+            {
+                // 有损/普通实际流音质用强调色胶囊，和金色无损/蓝色 VIP 区分开
+                fg = Color.FromArgb((int)(235 * mul), Theme.AccentNow.R, Theme.AccentNow.G, Theme.AccentNow.B);
+                bg = Theme.Alpha(Theme.AccentNow, (int)(38 * mul));
             }
             Font f = Pen2.Ui(8.5f, FontStyle.Bold);
             SizeF sz = g.MeasureString(label, f);
@@ -2845,6 +2917,13 @@ namespace MVPlayerNative.UI
             var infB = new Rectangle(likeB.X - 8 - 32, cy - 15, 32, 30);
 
             // ---- 左侧：封面 + 曲名 ----
+            // AI 音质重制状态提前查询：当前歌曲排队/修复中时占用左侧副标题行（作者位置），
+            // 不再塞在中间控制区右侧被截成「AI 正在修...」。
+            bool aiShow = false, aiActive = false;
+            int aiPct = -1;
+            if (Now != null && St != null && St.AiEnhance && AiService != null)
+                aiShow = AiService.TryGetEnhanceState(Now, out aiActive, out aiPct);
+
             var cov = new Rectangle(bar.X + 16, bar.Y + 16, bar.Height - 32, bar.Height - 32);
             if (Now != null && Now.CoverImage != null)
             {
@@ -2862,7 +2941,7 @@ namespace MVPlayerNative.UI
 
             float tx = cov.Right + 16;
             string barName = Now != null ? Now.Name : "未在播放";
-            float barFeeW = Now != null ? FeeBadgeWidth(g, Now.Fee, 14f) : 0f;
+            float barFeeW = Now != null ? SongBadgeWidth(g, Now, 14f) : 0f;
             // 左侧文字不能越过中间播放控制区（窄窗时右侧控件虽已自适应，仍要与上一首按钮留 18px 间隔）
             float centerLimit = W / 2 - 104 - 18;
             float leftAvail = Math.Max(60f, Math.Min(infB.X - 14f, centerLimit) - tx);
@@ -2872,10 +2951,42 @@ namespace MVPlayerNative.UI
             if (barFeeW > 0f && Now != null)
             {
                 float barNameActual = g.MeasureString(barNameDisp, Pen2.Ui(14f, FontStyle.Bold)).Width;
-                DrawFeeBadge(g, tx + barNameActual + 6f, bar.Y + 28f, Now.Fee, 14f, 1f);
+                DrawSongBadge(g, tx + barNameActual + 6f, bar.Y + 28f, Now, 14f, 1f);
             }
-            Pen2.Text(g, Pen2.Ellipsis(g, Now != null ? Now.ArtistText : "选一首歌开始", Pen2.Ui(12f), leftAvail),
-                Pen2.Ui(12f), Theme.TextSub, tx, bar.Y + 50);
+            // 副标题行：AI 修复中显示完整状态；平时显示作者，超长时横向无缝滚动，不再直接省略号截断
+            if (aiShow)
+            {
+                float pulse = 0.55f + 0.45f * (float)Math.Sin(Time * 6.0);
+                Pen2.DrawGlow(g, Theme.AccentNow, tx + 4, bar.Y + 58, 9, 0.45f * pulse);
+                g.FillEllipse(Pen2.B(Theme.AccentNow), tx, bar.Y + 54, 8, 8);
+                string aiText = "AI 正在修复音质";
+                if (aiActive && aiPct >= 0) aiText += " · " + aiPct + "%";
+                var aiFont = Pen2.Ui(12f, FontStyle.Bold);
+                float aiAvail = Math.Max(40f, leftAvail - 14f);
+                Pen2.Text(g, Pen2.Ellipsis(g, aiText, aiFont, aiAvail), aiFont, Theme.AccentNow, tx + 14, bar.Y + 49);
+            }
+            else
+            {
+                var artistFont = Pen2.Ui(12f);
+                string artistDisp = Now != null ? Now.ArtistText : "选一首歌开始";
+                float artistW = Pen2.Measure(g, artistDisp, artistFont).Width;
+                if (artistW > leftAvail)
+                {
+                    // 无缝跑马灯：第一份向左滑出，第二份紧跟在 gap 后从右侧进入，循环衔接
+                    const float marqueeGap = 40f;
+                    float span = artistW + marqueeGap;
+                    float offset = (float)((Time * 26.0) % span);
+                    var oldClip = g.Save();
+                    g.SetClip(new RectangleF(tx, bar.Y + 46, leftAvail + 1f, 26f), CombineMode.Intersect);
+                    Pen2.Text(g, artistDisp, artistFont, Theme.TextSub, tx - offset, bar.Y + 50);
+                    Pen2.Text(g, artistDisp, artistFont, Theme.TextSub, tx - offset + span, bar.Y + 50);
+                    g.Restore(oldClip);
+                }
+                else
+                {
+                    Pen2.Text(g, artistDisp, artistFont, Theme.TextSub, tx, bar.Y + 50);
+                }
+            }
 
             // ---- 中间：控制按钮（正圆 58） ----
             var prevB = new Rectangle(W / 2 - 104, cy - 20, 40, 40);

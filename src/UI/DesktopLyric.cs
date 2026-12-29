@@ -12,6 +12,7 @@ namespace MVPlayerNative.UI
         private string _main = "";
         private string _next = "";
         private int _size = 30;
+        private bool _placing;
         private const int WM_NCHITTEST = 0x0084;
         private const int HTCLIENT = 1;
         private const int HTCAPTION = 2;
@@ -30,6 +31,30 @@ namespace MVPlayerNative.UI
 
             var wa = Screen.PrimaryScreen.WorkingArea;
             Location = new Point(wa.X + (wa.Width - Width) / 2, wa.Bottom - Height - 60);
+        }
+
+        /// <summary>恢复上次拖动后的位置，并按当前显示器工作区夹紧，避免换屏后跑到屏幕外。</summary>
+        public void RestorePlacement(int x, int y)
+        {
+            int nx = x, ny = y;
+            try
+            {
+                Screen sc = Screen.FromRectangle(new Rectangle(x, y, Math.Max(1, Width), Math.Max(1, Height)));
+                Rectangle wa = sc.WorkingArea;
+                nx = Math.Max(wa.Left, Math.Min(x, wa.Right - Width));
+                ny = Math.Max(wa.Top, Math.Min(y, wa.Bottom - Height));
+            }
+            catch { }
+            _placing = true;
+            try { Location = new Point(nx, ny); }
+            finally { _placing = false; }
+        }
+
+        protected override void OnMove(EventArgs e)
+        {
+            base.OnMove(e);
+            if (_placing || !Visible) return;
+            if (MovedCallback != null) MovedCallback(Left, Top);
         }
 
         public void SetLyric(string main, string next, int size)
@@ -58,6 +83,8 @@ namespace MVPlayerNative.UI
         }
 
         public Action ClosedCallback;
+        /// <summary>用户拖动桌面歌词后回调新的左上角坐标（主窗体负责写入设置）。</summary>
+        public Action<int, int> MovedCallback;
 
         protected override bool ShowWithoutActivation { get { return true; } }
 

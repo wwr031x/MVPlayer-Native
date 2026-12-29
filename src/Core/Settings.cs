@@ -11,42 +11,68 @@ using System.Web.Script.Serialization;
 
 namespace MVPlayerNative.Core
 {
-    public sealed class EqState
+    /// <summary>EQ 设备适配档案：按热门蓝牙耳机/音箱的已知频响缺陷给出一条温和的修正曲线。</summary>
+    public sealed class EqDeviceProfile
     {
+        public string Id;
+        public string Name;
+        public string Defect;       // 一句话缺陷，显示在调音台状态行
+        public string Detail;       // 完整修正说明，作为菜单提示
+        public float[] Bands;       // 10 段，对应 EqState.Freqs
+        public string[] Keywords;   // 已归一化（小写、去分隔符）的输出设备名关键词
+    }
+
+    public sealed partial class EqState
+    {
+        public const int CurrentVersion = 2;  // v2：精简预设 + 重新校准低音预设曲线（防叠加过猛嗡嗡）
+        public int Version = CurrentVersion;
         public bool Enabled;
         public float Preamp;                 // dB，-12..+12
         public float[] Bands = new float[10];// 各段增益 dB，-12..+12
-        public string Preset = "flat";
+        public string Preset = "平直";
+        public string DeviceProfile = "";    // 设备适配 id；空 = 未使用
 
         public static readonly int[] Freqs = { 31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000 };
 
+        // 只保留最常用的 10 个预设（5 列 × 2 行）；去掉与场景重复、低频过猛或很少用到的预设。
+        // 低频预设经过重叠响应校准（31/62/125Hz 同时提升会叠加），峰值控制在约 +4.5dB，避免发闷嗡嗡。
         public static readonly Dictionary<string, float[]> Presets = new Dictionary<string, float[]>
         {
             { "平直",   new float[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } },
-            { "流行",   new float[] { -1, -1, 0, 2, 4, 4, 2, 0, -1, -1 } },
-            { "摇滚",   new float[] { 4, 3, 2, 0, -1, -1, 0, 2, 3, 4 } },
+            { "流行",   new float[] { -1, 0, 1, 2, 3, 3, 2, 0, -1, -1 } },
+            { "摇滚",   new float[] { 2, 2, 1.5f, 0, -1, -1, 0, 1.5f, 2.5f, 3 } },
             { "人声",   new float[] { -2, -2, -1, 1, 3, 4, 4, 2, 0, -2 } },
-            { "低音增强", new float[] { 6, 5, 4, 2, 0, 0, 0, 0, 0, 0 } },
-            { "高音增强", new float[] { 0, 0, 0, 0, 0, 1, 2, 4, 5, 6 } },
-            { "柔和",   new float[] { 2, 1, 0, -1, -2, -2, -1, 0, 1, 2 } },
-            { "电子",   new float[] { 5, 4, 1, 0, -1, 1, 0, 2, 4, 5 } },
-            { "古典",   new float[] { 3, 2, 1, 0, 0, 0, -1, 1, 2, 3 } },
-            { "爵士",   new float[] { 3, 2, 1, 2, -1, -1, 0, 1, 2, 3 } },
-            { "原声",   new float[] { -1, 0, 1, 2, 2, 2, 1, 0, -1, -1 } },
-            { "深夜",   new float[] { -3, -2, -1, 0, 1, 2, 1, 0, -2, -3 } },
-            { "重低音", new float[] { 8, 7, 5, 2, 0, -1, 0, 0, 0, 0 } },
-            { "派对",   new float[] { 5, 4, 2, 0, 1, 2, 3, 4, 4, 3 } },
-            // 下面这批是照 Mineradio 调音台的风格补的：偏"场景"而不是"曲风"，
-            // 车载和耳机两条专门压掉低频的共振点，手机外放那条把 500Hz~2kHz 抬起来
-            { "嘻哈",   new float[] { 7, 6, 3, 0, -1, 1, 2, 3, 4, 3 } },
-            { "民谣",   new float[] { -1, -1, 0, 1, 3, 3, 2, 1, 0, -1 } },
-            { "金属",   new float[] { 5, 4, 1, -2, -3, -1, 2, 4, 5, 5 } },
-            { "轻音乐", new float[] { 2, 1, 0, 0, 1, 2, 2, 1, 0, 1 } },
-            { "车载",   new float[] { 4, 3, 2, -1, -2, 0, 1, 2, 3, 4 } },
-            { "耳机",   new float[] { 2, 3, 1, 0, 1, 2, 1, 2, 3, 2 } },
-            { "外放",   new float[] { -3, -2, 0, 2, 5, 5, 3, 1, 0, -1 } },
-            { "深夜人声", new float[] { -4, -3, -1, 1, 3, 4, 3, 1, -1, -3 } },
+            { "低音增强", new float[] { 3, 3.5f, 2.5f, 1, 0, 0, 0, 0, 0, 0 } },
+            { "高音增强", new float[] { 0, 0, 0, 0, 0, 1, 2, 3, 4, 5 } },
+            { "电子",   new float[] { 2.5f, 2, 0.5f, 0, -0.5f, 1, 0, 1.5f, 2.5f, 3 } },
+            { "古典",   new float[] { 2, 1.5f, 1, 0, 0, 0, -0.5f, 1, 1.5f, 2 } },
+            { "爵士",   new float[] { 2, 1.5f, 1, 1.5f, -0.5f, -0.5f, 0, 0.5f, 1.5f, 2 } },
+            { "民谣",   new float[] { -1, -0.5f, 0, 1, 2, 2, 1.5f, 1, 0, -1 } },
         };
+
+        /// <summary>旧版预设（已删或改名）迁移到保留预设，避免升级后继续使用旧的过猛低频曲线。</summary>
+        public static string MigratePresetName(string oldName)
+        {
+            if (string.IsNullOrEmpty(oldName)) return "";
+            if (Presets.ContainsKey(oldName)) return oldName;
+            switch (oldName)
+            {
+                case "flat": return "平直";
+                case "重低音": return "低音增强";
+                case "原声": return "民谣";
+                case "深夜":
+                case "深夜人声": return "人声";
+                case "派对":
+                case "嘻哈": return "电子";
+                case "金属": return "摇滚";
+                case "柔和":
+                case "轻音乐": return "古典";
+                case "车载":
+                case "耳机":
+                case "外放": return "平直";
+                default: return "";
+            }
+        }
 
         public EqState Clone() { return (EqState)MemberwiseClone(); }
     }
@@ -161,6 +187,7 @@ namespace MVPlayerNative.Core
 
         // ---- 后台播放 / 系统集成 ----
         public bool GlobalMediaKeys = true;   // 全局媒体键：窗口在后台时键盘/耳机媒体键也能控制
+        public string HotkeyPlay = HotkeySpec.DefaultPlay; // 自定义全局播放/暂停键
         public string HotkeyPrev = HotkeySpec.DefaultPrev; // 自定义全局切歌键：上一首
         public string HotkeyNext = HotkeySpec.DefaultNext; // 自定义全局切歌键：下一首
         public bool TrayOnClose = false;      // 点关闭最小化到托盘（默认直接退出，避免后台偷跑）
@@ -244,6 +271,7 @@ namespace MVPlayerNative.Core
             { "DesktopLyricY", -1 },
             { "DesktopLyricFont", 30 },
             { "GlobalMediaKeys", true },
+            { "HotkeyPlay", HotkeySpec.DefaultPlay },
             { "HotkeyPrev", HotkeySpec.DefaultPrev },
             { "HotkeyNext", HotkeySpec.DefaultNext },
             { "TrayOnClose", false },
@@ -351,6 +379,9 @@ namespace MVPlayerNative.Core
                 s.DesktopLyricFont = (int)j.Long("desktopLyricFont");
                 if (s.DesktopLyricFont < 16 || s.DesktopLyricFont > 72) s.DesktopLyricFont = 30;
                 s.GlobalMediaKeys = j.At("globalMediaKeys").IsNull ? true : j.Bool("globalMediaKeys");
+                s.HotkeyPlay = j.At("hotkeyPlay").IsNull
+                    ? HotkeySpec.DefaultPlay
+                    : HotkeySpec.Normalize(j.Str("hotkeyPlay"), HotkeySpec.DefaultPlay);
                 s.HotkeyPrev = j.At("hotkeyPrev").IsNull
                     ? HotkeySpec.DefaultPrev
                     : HotkeySpec.Normalize(j.Str("hotkeyPrev"), HotkeySpec.DefaultPrev);
@@ -475,9 +506,12 @@ namespace MVPlayerNative.Core
                 var eq = j.At("eq");
                 if (!eq.IsNull)
                 {
+                    int oldEqVersion = eq.At("version").IsNull ? 0 : (int)eq.Dbl("version");
                     s.Eq.Enabled = eq.Bool("enabled");
                     s.Eq.Preamp = (float)eq.Dbl("preamp");
-                    s.Eq.Preset = eq.At("preset").IsNull ? "flat" : eq.Str("preset");
+                    s.Eq.Preset = eq.At("preset").IsNull ? "平直" : eq.Str("preset");
+                    s.Eq.DeviceProfile = eq.At("deviceProfile").IsNull ? "" : eq.Str("deviceProfile");
+                    if (EqState.FindDeviceProfile(s.Eq.DeviceProfile) == null) s.Eq.DeviceProfile = "";
                     var bands = eq.At("bands");
                     int i = 0;
                     foreach (var b in bands.Items)
@@ -485,6 +519,18 @@ namespace MVPlayerNative.Core
                         if (i >= s.Eq.Bands.Length) break;
                         s.Eq.Bands[i++] = (float)b.Dbl();
                     }
+                    bool known = string.IsNullOrEmpty(s.Eq.Preset) || EqState.Presets.ContainsKey(s.Eq.Preset);
+                    bool needPresetRefresh = oldEqVersion < EqState.CurrentVersion &&
+                        (!string.IsNullOrEmpty(s.Eq.Preset) || !known);
+                    if (needPresetRefresh)
+                    {
+                        string migrated = string.IsNullOrEmpty(s.Eq.Preset) ? "" : EqState.MigratePresetName(s.Eq.Preset);
+                        s.Eq.Preset = migrated;
+                        float[] mg;
+                        if (!string.IsNullOrEmpty(migrated) && EqState.Presets.TryGetValue(migrated, out mg) && mg != null)
+                            for (int k = 0; k < s.Eq.Bands.Length && k < mg.Length; k++) s.Eq.Bands[k] = mg[k];
+                    }
+                    s.Eq.Version = EqState.CurrentVersion;
                 }
                 _lastSavedFavCount = s.Favorites.Count;
                 RotateBackup(p, BackupLoadIntervalMin, false, s.Favorites.Count);
@@ -508,7 +554,7 @@ namespace MVPlayerNative.Core
             }
         }
 
-        private static Song SongFromJson(J it)
+        internal static Song SongFromJson(J it)
         {
             try
             {
@@ -535,7 +581,7 @@ namespace MVPlayerNative.Core
             catch { return null; }
         }
 
-        private static List<Dictionary<string, object>> SongsToJson(IEnumerable<Song> songs)
+        internal static List<Dictionary<string, object>> SongsToJson(IEnumerable<Song> songs)
         {
             var list = new List<Dictionary<string, object>>();
             if (songs == null) return list;
@@ -609,6 +655,7 @@ namespace MVPlayerNative.Core
                         { "desktopLyricY", DesktopLyricY },
                         { "desktopLyricFont", DesktopLyricFont },
                         { "globalMediaKeys", GlobalMediaKeys },
+                        { "hotkeyPlay", HotkeyPlay ?? "" },
                         { "hotkeyPrev", HotkeyPrev ?? "" },
                         { "hotkeyNext", HotkeyNext ?? "" },
                         { "trayOnClose", TrayOnClose },
@@ -633,9 +680,11 @@ namespace MVPlayerNative.Core
                         { "localSongs", SongsToJson(LocalSongs) },
                         { "eq", new Dictionary<string, object>
                             {
+                                { "version", Eq.Version },
                                 { "enabled", Eq.Enabled },
                                 { "preamp", Eq.Preamp },
                                 { "preset", Eq.Preset },
+                                { "deviceProfile", Eq.DeviceProfile == null ? "" : Eq.DeviceProfile },
                                 { "bands", Eq.Bands },
                             }
                         },

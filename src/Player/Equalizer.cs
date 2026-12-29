@@ -22,6 +22,7 @@ namespace MVPlayerNative.Player
         private int _channels = 2;
         private bool _on;
         private float _preamp = 1f;
+        private const float LimiterThreshold = 0.95f;   // 约 31129，真正接近满刻度才介入
         private readonly float[] _gains = new float[Bands];
         private readonly object _gate = new object();
 
@@ -48,7 +49,9 @@ namespace MVPlayerNative.Player
                         _gains[i] = v;
                     }
                 }
+                bool wasOn = _on;
                 _on = enabled;
+                if (enabled && !wasOn) ResetStatesLocked();
                 if (!coeffChanged) return;
 
                 _rate = rate;
@@ -59,7 +62,7 @@ namespace MVPlayerNative.Player
                     for (int c = 0; c < channels; c++) _ch[c] = new Biquad[Bands];
                 }
                 // 重算系数时保留每段滤波器的历史状态（X/Y），避免拖动均衡滑块时
-                // 状态被清零造成“咔哒”瞬态；只有切歌/seek 才调用 Reset() 清状态。
+                // 状态被清零造成“咔哒”瞬态；切歌/seek 才调用 Reset() 清状态。
                 for (int c = 0; c < channels; c++)
                     for (int b = 0; b < Bands; b++)
                     {
@@ -68,12 +71,57 @@ namespace MVPlayerNative.Player
                         _ch[c][b] = q;
                     }
 
-                // 为防止多段正增益叠加后削波，按最大提升量给整体留一点余量（只补 30%，
-                // 保持单个频段推子有明显提升感）；大动态峰值交给末尾软限幅处理。
-                float maxBoost = 0f;
-                for (int i = 0; i < Bands; i++) if (_gains[i] > maxBoost) maxBoost = _gains[i];
-                _preamp = (float)Math.Pow(10.0, -(maxBoost * 0.30f) / 20.0);
+                // 完整前级补偿：相邻低频段（31/62/125Hz）提升会叠加，不能只按单段最大增益补。
+                // 这里直接按 10 段级联后的实际峰值响应算前级，保证均衡后的峰值不超过 0dBFS；
+                // 后级软限幅只兜底，不再靠压限硬吃掉低频峰值，从而避免嗡嗡的失真声。
+                float peakDb = PeakResponseDb(rate);
+                _preamp = (float)Math.Pow(10.0, -peakDb / 20.0);
             }
+        }
+
+        private void ResetStatesLocked()
+        {
+            if (_ch == null) return;
+            for (int c = 0; c < _ch.Length; c++)
+                for (int b = 0; b < _ch[c].Length; b++)
+                {
+                    _ch[c][b].X1 = 0f;
+                    _ch[c][b].X2 = 0f;
+                    _ch[c][b].Y1 = 0f;
+                    _ch[c][b].Y2 = 0f;
+                }
+        }
+
+        /// <summary>在 20Hz~20kHz（不超过输出奈奎斯特的 90%）对数频率点上求 10 段级联后的最大增益响应 dB。</summary>
+        private float PeakResponseDb(int rate)
+        {
+            if (_ch == null || _ch.Length == 0) return 0f;
+            Biquad[] band = _ch[0];
+            double fMax = Math.Min(20000.0, rate * 0.45);
+            if (fMax < 100.0) fMax = 100.0;
+            double logLo = Math.Log(20.0), logHi = Math.Log(fMax);
+            const int Points = 180;
+            double peak = 0.0;   // 至少 0dB：只有全频被抬升时才需要衰减前级
+            for (int i = 0; i <= Points; i++)
+            {
+                double f = Math.Exp(logLo + (logHi - logLo) * i / Points);
+                double w = 2.0 * Math.PI * f / rate;
+                double z1r = Math.Cos(w), z1i = -Math.Sin(w);
+                double z2r = Math.Cos(2.0 * w), z2i = -Math.Sin(2.0 * w);
+                double totalDb = 0.0;
+                for (int b = 0; b < Bands; b++)
+                {
+                    Biquad q = band[b];
+                    double nr = q.B0 + q.B1 * z1r + q.B2 * z2r;
+                    double ni = q.B1 * z1i + q.B2 * z2i;
+                    double dr = 1.0 + q.A1 * z1r + q.A2 * z2r;
+                    double di = q.A1 * z1i + q.A2 * z2i;
+                    double mag2 = (nr * nr + ni * ni) / Math.Max(1e-20, dr * dr + di * di);
+                    totalDb += 10.0 * Math.Log10(Math.Max(mag2, 1e-20));
+                }
+                if (totalDb > peak) peak = totalDb;
+            }
+            return (float)peak;
         }
 
         /// <summary>
@@ -83,18 +131,7 @@ namespace MVPlayerNative.Player
         /// </summary>
         public void Reset()
         {
-            lock (_gate)
-            {
-                if (_ch == null) return;
-                for (int c = 0; c < _ch.Length; c++)
-                    for (int b = 0; b < _ch[c].Length; b++)
-                    {
-                        _ch[c][b].X1 = 0f;
-                        _ch[c][b].X2 = 0f;
-                        _ch[c][b].Y1 = 0f;
-                        _ch[c][b].Y2 = 0f;
-                    }
-            }
+            lock (_gate) { ResetStatesLocked(); }
         }
 
         /// <summary>原地处理一段 16bit 交错 PCM。</summary>
@@ -126,9 +163,9 @@ namespace MVPlayerNative.Player
                         band[b] = q;
                         x = y;
                     }
-                    // 软限幅：接近满刻度时平滑压缩，既保留冲击力又避免硬削顶的破音。
-                    if (x > 30000f || x < -30000f)
-                        x = 32767f * (float)Math.Tanh(x / 32767f);
+                    // 真正的软限幅：从 0.95 起平滑压缩到 1.0 以内，连续单调，
+                    // 不会像旧版 tanh(x/32767) 那样在阈值处把峰值从 30000 直接压到 23700 造成破音。
+                    x = SoftLimit(x);
                     int v = (int)Math.Round(x);
                     if (v > 32767) v = 32767;
                     else if (v < -32768) v = -32768;
@@ -136,6 +173,15 @@ namespace MVPlayerNative.Player
                     pcm[si + 1] = (byte)((v >> 8) & 0xff);
                 }
             }
+        }
+
+        private static float SoftLimit(float x)
+        {
+            const float lim = LimiterThreshold * 32767f;
+            const float range = 32767f - lim;
+            if (x > lim) return lim + range * (float)Math.Tanh((x - lim) / range);
+            if (x < -lim) return -lim - range * (float)Math.Tanh((-x - lim) / range);
+            return x;
         }
 
         /// <summary>

@@ -11,6 +11,7 @@ namespace MVPlayerNative.Core
     {
         public const string DefaultPrev = "Ctrl+Alt+Left";
         public const string DefaultNext = "Ctrl+Alt+Right";
+        public const string DefaultPlay = "Ctrl+Alt+P";
 
         public const uint MOD_ALT = 0x1;
         public const uint MOD_CONTROL = 0x2;
@@ -208,6 +209,7 @@ namespace MVPlayerNative.Core
                 case Keys.PageDown: return "PgDn";
                 case Keys.Back: return "Backspace";
                 case Keys.Return: return "Enter";
+                case Keys.Space: return "Space";
                 case Keys.Capital: return "CapsLock";
                 case Keys.OemMinus: return "-";
                 case Keys.Oemplus: return "=";

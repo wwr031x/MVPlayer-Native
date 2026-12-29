@@ -6,8 +6,8 @@
 //   2) 85Hz 低架 + 55~110Hz 二次谐波低频修复，让小音箱/耳机也能感到低频下潜；
 //   3) 2.2~6.5kHz 激励带软饱和生成谐波，再经 7.2kHz 高通，补空气感和细节；
 //   4) 11kHz 高架轻微提亮（有损编码最常丢掉这一段）；
-//   5) 220Hz 以上 Side 微展宽（+6%），改善分离度；
-//   6) 0.94 以上软限幅，避免新增谐波造成削顶。
+//   5) 220Hz 以上 Side 微展宽（+14%），改善分离度；
+//   6) 0.90 以上软限幅，避免新增谐波造成削顶。
 //
 // 处理 16bit 交错 PCM；挂载在 Equalizer 之后、软件音量之前，waveOut / WASAPI 共用。
 using System;
@@ -107,15 +107,15 @@ namespace MVPlayerNative.Player
             public Biquad LowHp, LowLp, LowPost;
         }
 
-        // 激励器参数（与离线验证脚本 /tmp/dsp_proto3.py 同值）：中性偏暖、不刺耳。
-        private const float ExcDrive = 2.8f;
+        // 激励器参数：增强档，谐波补偿/低频修复/空气感比初版更明显，但仍以耐听不过火为准。
+        private const float ExcDrive = 3.3f;
         private const float ExcBias = 0.35f;
-        private const float ExcMix = 0.30f;
-        private const float LowDrive = 2.2f;
+        private const float ExcMix = 0.45f;
+        private const float LowDrive = 2.7f;
         private const float LowBias = 0.20f;
-        private const float LowMix = 0.12f;
-        private const float WidthAdd = 0.06f;
-        private const float LimitThreshold = 0.94f;
+        private const float LowMix = 0.24f;
+        private const float WidthAdd = 0.14f;
+        private const float LimitThreshold = 0.90f;
         private static readonly float ExcBiasTanh = (float)Math.Tanh(ExcBias);
         private static readonly float ExcLinear = 1f - ExcBiasTanh * ExcBiasTanh;
         private static readonly float LowBiasTanh = (float)Math.Tanh(LowBias);
@@ -148,8 +148,8 @@ namespace MVPlayerNative.Player
                     {
                         var cs = new ChannelState();
                         cs.HpSub.SetHighPass(rate, 24f, 0.707f);
-                        cs.LowShelf.SetLowShelf(rate, 85f, 0.7f);
-                        cs.HighShelf.SetHighShelf(rate, 11000f, 1.0f);
+                        cs.LowShelf.SetLowShelf(rate, 85f, 2.5f);
+                        cs.HighShelf.SetHighShelf(rate, 11000f, 3.5f);
                         cs.ExcHp.SetHighPass(rate, 2200f, 0.8f);
                         cs.ExcLp.SetLowPass(rate, 6500f, 0.7f);
                         cs.ExcPost.SetHighPass(rate, 7200f, 0.707f);

@@ -1,4 +1,4 @@
-// 主窗体：状态、输入分发、业务逻辑。绘制在 MainForm.Paint.cs。
+﻿// 主窗体：状态、输入分发、业务逻辑。绘制在 MainForm.Paint.cs。
 // 界面全自绘（immediate mode），每帧重建命中区，状态用缓动过渡。
 using System;
 using System.Collections.Generic;
@@ -71,6 +71,13 @@ namespace MVPlayerNative.UI
         public bool UserMenu;
         public bool ModeMenuOpen;          // 底部播放模式弹出菜单
         private Rectangle _modeBtnRect;     // 播放模式按钮客户区矩形（绘制层回写，菜单锚点）
+        public bool EqDevicePickerOpen;    // 调音台「设备适配」应用内液态玻璃选择器
+        private float _eqDeviceAnim;        // 设备选择器弹出/收起 0..1
+        private int _eqDeviceGroup;         // 当前选中的品牌分组索引
+        private float _eqDeviceScroll;      // 右侧设备列表滚动位置（逻辑像素）
+        private float _eqDeviceMaxScroll;   // 右侧设备列表最大可滚动距离
+        private Rectangle _eqDeviceBox = Rectangle.Empty;       // 选择器整体矩形（逻辑坐标）
+        private Rectangle _eqDeviceListRect = Rectangle.Empty;  // 右侧设备列表可视区域
         public double PanelT;             // 0..1 面板滑入
         private double _panelGoal;         // 面板动画的目标值（0 或 1）
         private double _panelFrom;         // 本次动画的起点
@@ -208,8 +215,10 @@ namespace MVPlayerNative.UI
         private readonly HashSet<string> _lowerQualitySongs = new HashSet<string>();
         private int _skipStreak;
         private string _failKey;
-        // 无限听歌：按喜欢歌手后台检索补充的候选池（仅本次运行缓存）
+        // 无限听歌：按喜欢歌手后台检索补充的候选池（落盘 recommend_pool.json，7 天内重启直接复用）
         private readonly List<Song> _infiniteExtra = new List<Song>();
+        private bool _infiniteExtraLoaded;
+        private DateTime _infinitePoolSavedAt = DateTime.MinValue;
         private bool _infiniteFetching;
         private DateTime _infiniteFetchAt = DateTime.MinValue;
         private int _failCount;
@@ -222,10 +231,22 @@ namespace MVPlayerNative.UI
             if (St.ResumeLast && St.LastSong != null) _coverGateTimeoutMs = 30000;
             Text = "MVPlayer";
             FormBorderStyle = FormBorderStyle.None;
-            StartPosition = FormStartPosition.CenterScreen;
+            // 恢复上次关闭时的窗口位置（双 -1 表示从未记录过，继续居中显示）；
+            // 多屏/改分辨率后按保存位置所在屏幕重新夹回工作区，避免窗口跑到屏幕外。
+            bool hasSavedPos = St.WinX != -1 || St.WinY != -1;
+            Screen startScreen = Screen.PrimaryScreen;
+            if (hasSavedPos)
+            {
+                try
+                {
+                    startScreen = Screen.FromRectangle(new Rectangle(St.WinX, St.WinY,
+                        Math.Max(1, St.WinW), Math.Max(1, St.WinH)));
+                }
+                catch { hasSavedPos = false; }
+            }
+            StartPosition = hasSavedPos ? FormStartPosition.Manual : FormStartPosition.CenterScreen;
             // 启动尺寸按当前屏幕工作区收敛：在 1366×768 / 高 DPI 小屏 / 竖屏上不要把窗口
             // 撑出屏幕外，同时把最小尺寸也限制在当前屏内，否则系统会挡住 Bounds 赋值。
-            Screen startScreen = Screen.PrimaryScreen;
             Rectangle startWa = startScreen != null ? startScreen.WorkingArea : new Rectangle(0, 0, 1920, 1080);
             ApplyMinSizeForWorkArea(startWa);
             int w = St.WinW > 0 ? St.WinW : 1180;
@@ -233,6 +254,11 @@ namespace MVPlayerNative.UI
             w = Math.Max(MinimumSize.Width, Math.Min(w, startWa.Width));
             h = Math.Max(MinimumSize.Height, Math.Min(h, startWa.Height));
             ClientSize = new Size(w, h);
+            if (hasSavedPos && startScreen != null)
+            {
+                Rectangle clamped = ClampToWorkArea(new Rectangle(St.WinX, St.WinY, w, h), startScreen);
+                Location = new Point(clamped.X, clamped.Y);
+            }
             UpdateUiScale();
             DoubleBuffered = true;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
@@ -648,6 +674,7 @@ namespace MVPlayerNative.UI
                         || _viewAnim < 0.999
                         || _userMenuAnim > 0.002f || _userMenuAnim < 0.998f && UserMenu
                         || _modeMenuAnim > 0.002f || _modeMenuAnim < 0.998f && ModeMenuOpen
+                        || _eqDeviceAnim > 0.002f || _eqDeviceAnim < 0.998f && EqDevicePickerOpen
                         || _searchHistAnim > 0.002f || _searchHistAnim < 0.998f && _searchBox != null && _searchBox.Focused
                         || _railTL > 0.012f || _railTR > 0.012f
                         || _nyDynamic
@@ -745,6 +772,9 @@ namespace MVPlayerNative.UI
             float mGoal = ModeMenuOpen ? 1f : 0f;
             if (_modeMenuAnim < mGoal) _modeMenuAnim = Math.Min(mGoal, _modeMenuAnim + dt / 0.18f);
             else if (_modeMenuAnim > mGoal) _modeMenuAnim = Math.Max(mGoal, _modeMenuAnim - dt / 0.14f);
+            float eqGoal = EqDevicePickerOpen ? 1f : 0f;
+            if (_eqDeviceAnim < eqGoal) _eqDeviceAnim = Math.Min(eqGoal, _eqDeviceAnim + dt / 0.18f);
+            else if (_eqDeviceAnim > eqGoal) _eqDeviceAnim = Math.Max(eqGoal, _eqDeviceAnim - dt / 0.14f);
             bool histWant = _searchBox != null && _searchBox.Focused && string.IsNullOrEmpty(Query)
                 && St != null && St.History != null && St.History.Count > 0 && Panel == PanelKind.None;
             float hGoal = histWant ? 1f : 0f;
@@ -965,6 +995,7 @@ namespace MVPlayerNative.UI
             if (_fullScreen) return;
             if (!_maximized)
             {
+                RememberNormalBounds();
                 Screen sc = TargetScreen();
                 _restoreRect = ClampToWorkArea(Bounds, sc);
                 ApplyMinSizeForWorkArea(sc.WorkingArea);
@@ -997,6 +1028,7 @@ namespace MVPlayerNative.UI
         {
             if (!_fullScreen)
             {
+                RememberNormalBounds();
                 _fullscreenRestoreRect = _maximized ? _restoreRect : ClampToWorkArea(Bounds, TargetScreen());
                 _fullscreenWasMaximized = _maximized;
                 Screen sc = TargetScreen();
@@ -1031,13 +1063,25 @@ namespace MVPlayerNative.UI
             Invalidate();
         }
 
+        /// <summary>正处于普通窗口态时，把当前尺寸与左上角位置记进设置（最大化/全屏/最小化时不覆盖）。</summary>
+        private void RememberNormalBounds()
+        {
+            if (St == null || _maximized || _fullScreen) return;
+            if (WindowState != FormWindowState.Normal) return;
+            if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+            St.WinW = ClientSize.Width;
+            St.WinH = ClientSize.Height;
+            St.WinX = Left;
+            St.WinY = Top;
+        }
+
         /// <summary>把当前会话写进设置（关窗、定时存盘共用）。</summary>
         public void SaveSession()
         {
             try
             {
                 St.Volume = Volume;
-                if (!_maximized && !_fullScreen) { St.WinW = ClientSize.Width; St.WinH = ClientSize.Height; }
+                RememberNormalBounds();
                 St.Queue.Clear();
                 foreach (var s in Queue) St.Queue.Add(s);
                 // 只有真正播出声音的歌才记成「上次播放」，否则会一直恢复一首取不到流的歌
@@ -1123,16 +1167,33 @@ namespace MVPlayerNative.UI
                 if (i + 1 < LyricLines.Count) next = LyricLines[i + 1].Text;
             }
             else if (Now != null) main = Now.Name + " - " + Now.ArtistText;
-            if (main == _dlMain && next == _dlNext && _dl != null && !_dl.IsDisposed) return;
 
+            bool created = false;
             if (_dl == null || _dl.IsDisposed)
             {
                 _dl = new DesktopLyric();
                 _dl.ClosedCallback = delegate { St.DesktopLyric = false; St.SaveThrottled(); };
+                _dl.MovedCallback = delegate(int x, int y)
+                {
+                    St.DesktopLyricX = x;
+                    St.DesktopLyricY = y;
+                    St.SaveThrottled();
+                };
+                // 强制新窗口走一次 SetLyric（即使当前没有歌词、文案为空也要把初始尺寸/占位画出来）。
+                _dlMain = null;
+                _dlNext = null;
+                created = true;
             }
-            _dlMain = main;
-            _dlNext = next;
-            _dl.SetLyric(main, next, St.DesktopLyricFont);
+            if (main != _dlMain || next != _dlNext)
+            {
+                _dlMain = main;
+                _dlNext = next;
+                _dl.SetLyric(main, next, St.DesktopLyricFont);
+            }
+            if (created && (St.DesktopLyricX != -1 || St.DesktopLyricY != -1))
+                _dl.RestorePlacement(St.DesktopLyricX, St.DesktopLyricY);
+            // 先处理显示，再判断歌词是否变化：以前先 return 会让「双击关闭/设置里关掉后再开」
+            // 在歌词没换句时一直不重新出现，必须等到下一句歌词才冒出来。
             if (!_dl.Visible) _dl.Show();
         }
 
@@ -1275,6 +1336,13 @@ namespace MVPlayerNative.UI
                 return;
             }
 
+            // 设备选择器是模态浮层：框外不显示底层抽屉/主界面的手型光标。
+            if (EqDevicePickerOpen && !_eqDeviceBox.Contains(lp))
+            {
+                if (_cursorNow != CursorKind.Default) { _cursorNow = CursorKind.Default; ApplyCursor(); }
+                return;
+            }
+
             var h = FindHit(lp);
             CursorKind k = h.Tip != null || h.Click != null ? h.Cursor : CursorKind.Default;
             if (k == CursorKind.Default && _cursorNow != CursorKind.Default) { _cursorNow = k; ApplyCursor(); }
@@ -1328,6 +1396,14 @@ namespace MVPlayerNative.UI
         {
             base.OnMouseDown(e);
             Point lp = ToLogical(e.Location);
+
+            // 设备适配选择器是模态浮层：点在选择器外只关选择器，保留抽屉与当前曲线。
+            if (EqDevicePickerOpen && e.Button == MouseButtons.Left && !_eqDeviceBox.Contains(lp))
+            {
+                EqDevicePickerOpen = false;
+                Invalidate();
+                return;
+            }
 
             // 录制自定义快捷键时，点到别处即取消录制；若点到录制按钮，下面的命中会重新开始录制。
             if (_hotkeyCapture != 0)
@@ -1439,6 +1515,18 @@ namespace MVPlayerNative.UI
 
             base.OnMouseWheel(e);
             Point lp = ToLogical(e.Location);
+
+            // 设备选择器打开时滚轮只滚动右侧设备列表，不穿透到底层抽屉/页面。
+            if (EqDevicePickerOpen)
+            {
+                int ewd = -Math.Sign(e.Delta);
+                float nextScroll = _eqDeviceScroll + ewd * 58f;
+                if (nextScroll < 0) nextScroll = 0;
+                if (nextScroll > _eqDeviceMaxScroll) nextScroll = _eqDeviceMaxScroll;
+                _eqDeviceScroll = nextScroll;
+                Invalidate();
+                return;
+            }
 
             // 抽屉/搜索下拉优先滚动各自列表（设置面板走 MouseWheel 事件订阅，不在此处理）。
             // wd：向下滚为正（与 Scroll* 行偏移方向一致）。
@@ -1559,28 +1647,22 @@ namespace MVPlayerNative.UI
                 }
                 int slot = _hotkeyCapture;
                 spec = HotkeySpec.Normalize(spec, "");
-                if (slot == 1)
+                // 播放/暂停、上一首、下一首三个槽位互斥，避免注册时后一个被前一个占用。
+                for (int s = 1; s <= 3; s++)
                 {
-                    if (!string.IsNullOrEmpty(St.HotkeyNext) && string.Equals(spec, St.HotkeyNext, StringComparison.OrdinalIgnoreCase))
+                    if (s == slot) continue;
+                    string other = HotkeySlotValue(s);
+                    if (!string.IsNullOrEmpty(other) && string.Equals(spec, other, StringComparison.OrdinalIgnoreCase))
                     {
-                        Toast("上一首和下一首不能使用同一个快捷键");
+                        Toast("这个快捷键已用于「" + HotkeySlotName(s) + "」，请换一个");
                         return true;
                     }
-                    St.HotkeyPrev = spec;
                 }
-                else
-                {
-                    if (!string.IsNullOrEmpty(St.HotkeyPrev) && string.Equals(spec, St.HotkeyPrev, StringComparison.OrdinalIgnoreCase))
-                    {
-                        Toast("下一首和上一首不能使用同一个快捷键");
-                        return true;
-                    }
-                    St.HotkeyNext = spec;
-                }
+                SetHotkeySlot(slot, spec);
                 _hotkeyCapture = 0;
                 St.Save();
                 RebindCustomHotkeys();
-                Toast("已设置" + (slot == 1 ? "上一首" : "下一首") + "快捷键：" + HotkeySpec.Display(spec));
+                Toast("已设置" + HotkeySlotName(slot) + "快捷键：" + HotkeySpec.Display(spec));
                 Invalidate();
                 return true;
             }
@@ -1592,6 +1674,12 @@ namespace MVPlayerNative.UI
             base.OnKeyDown(e);
             // F11 全屏不受搜索框焦点影响，放在最前面
             if (e.KeyCode == Keys.F11) { ToggleFullScreen(); e.Handled = true; return; }
+            if (EqDevicePickerOpen && e.KeyCode == Keys.Escape)
+            {
+                EqDevicePickerOpen = false;
+                e.Handled = true;
+                return;
+            }
             if (ModeMenuOpen && e.KeyCode == Keys.Escape)
             {
                 ModeMenuOpen = false;
@@ -1606,7 +1694,13 @@ namespace MVPlayerNative.UI
             }
             if (_searchBox.Focused && e.KeyCode != Keys.Escape) return;
 
-            // 自定义切歌键：窗口前台时即使全局热键被占用没注册上，也能直接生效（WM_HOTKEY 重复到达由去重拦截）。
+            // 自定义快捷键：窗口前台时即使全局热键被占用没注册上，也能直接生效（WM_HOTKEY 重复到达由去重拦截）。
+            if (HotkeySpec.Matches(St.HotkeyPlay, e.KeyData))
+            {
+                DispatchMediaCommand(MediaCommand.PlayPause, "custom-key");
+                e.Handled = true;
+                return;
+            }
             if (HotkeySpec.Matches(St.HotkeyPrev, e.KeyData))
             {
                 DispatchMediaCommand(MediaCommand.Prev, "custom-key");
@@ -3097,14 +3191,15 @@ namespace MVPlayerNative.UI
             if (!lyricReady) LoadLyricSmart(s, ct, lyricHit);
             // 下一首预取：不延迟，开播立刻在后台起跑（连切下一首也已经在缓存里）
             PrefetchNextTrack();
-            // AI 重制实验：不阻塞当前播放；下一首优先排队，再补当前这首（命中缓存则跳过）
+            // AI 重制实验：不阻塞当前播放；先排队正在播放的这首（底部控制栏据此显示「AI 正在修复音质」），
+            // 再预热下一首；命中缓存/无损源会直接跳过。
             if (St.AiEnhance && AiService != null)
             {
                 try
                 {
+                    if (!aiPlayed) AiService.QueueSong(s);
                     int aiNext = FindPlayable(QueueIndex + 1, 1);
                     if (aiNext >= 0 && aiNext < Queue.Count) AiService.QueueSong(Queue[aiNext]);
-                    if (!aiPlayed) AiService.QueueSong(s);
                 }
                 catch (Exception exAi) { Log.Warn("AI 重制排队失败：" + exAi.Message); }
             }
@@ -3408,6 +3503,69 @@ namespace MVPlayerNative.UI
             StartPlay(Queue[next]);
         }
 
+        private void EnsureInfiniteExtraLoaded()
+        {
+            if (_infiniteExtraLoaded) return;
+            _infiniteExtraLoaded = true;
+            try
+            {
+                var saved = LocalRecommender.LoadCandidatePool();
+                if (saved.Count == 0) return;
+                var have = new HashSet<string>();
+                foreach (var e in _infiniteExtra)
+                    if (e != null && !string.IsNullOrEmpty(e.Key)) have.Add(e.Key);
+                int loaded = 0;
+                foreach (var s in saved)
+                {
+                    if (_infiniteExtra.Count >= 180) break;
+                    if (s == null || string.IsNullOrEmpty(s.Key) || !have.Add(s.Key)) continue;
+                    _infiniteExtra.Add(s);
+                    loaded++;
+                }
+                if (loaded > 0) Log.Info("无限候选：从本地候选池恢复 " + loaded + " 首");
+            }
+            catch (Exception ex) { Log.Warn("无限候选池恢复失败：" + ex.Message); }
+        }
+
+        private void SaveInfinitePoolIfDue()
+        {
+            DateTime now = DateTime.UtcNow;
+            if (_infinitePoolSavedAt != DateTime.MinValue && (now - _infinitePoolSavedAt).TotalMinutes < 10.0) return;
+            _infinitePoolSavedAt = now;
+            try { LocalRecommender.SaveCandidatePool(_infiniteExtra); } catch { }
+        }
+
+        /// <summary>把队列里已经被用户拒绝/屏蔽的自动推荐曲清出去（不动当前播放项），
+        /// 避免重启后旧算法塞进来的不合口味歌曲还排在前面。</summary>
+        private bool PurgeRejectedAutoQueue()
+        {
+            if (Queue.Count == 0) return false;
+            bool changed = false;
+            try
+            {
+                for (int i = Queue.Count - 1; i >= 0; i--)
+                {
+                    if (i == QueueIndex) continue;
+                    Song q = Queue[i];
+                    if (q == null) continue;
+                    if (!LocalRecommender.IsAutoAdded(q)) continue;
+                    if (!LocalRecommender.IsRejected(q)) continue;
+                    Queue.RemoveAt(i);
+                    if (i < QueueIndex) QueueIndex--;
+                    changed = true;
+                }
+                if (changed)
+                {
+                    St.Queue.Clear();
+                    foreach (var q in Queue) St.Queue.Add(q);
+                    St.SaveThrottled();
+                    Log.Info("无限听歌：已从队列清理不合口味的自动推荐曲，剩余 " + Queue.Count + " 首");
+                }
+            }
+            catch (Exception ex) { Log.Warn("清理自动推荐队列失败：" + ex.Message); }
+            return changed;
+        }
+
         /// <summary>
         /// 无限模式缓冲：保证当前播放位置之后至少有 target 首待播。
         /// 候选来自收藏 / 可信历史 / 按喜欢歌手检索的候选池 / 每日推荐；队列只用来排除已排歌，
@@ -3419,6 +3577,9 @@ namespace MVPlayerNative.UI
         {
             if (!LocalRecommender.InfiniteEnabled) return;
             if (Queue.Count == 0 || QueueIndex < 0) return;
+            EnsureInfiniteExtraLoaded();
+            if (PurgeRejectedAutoQueue() && Queue.Count == 0) return;
+            if (QueueIndex >= Queue.Count) QueueIndex = Queue.Count - 1;
 
             const int target = 12;
             int after = Queue.Count - 1 - QueueIndex;
@@ -3468,9 +3629,10 @@ namespace MVPlayerNative.UI
             }
             catch { }
 
-            var extra = new List<Song>(_infiniteExtra.Count + DailySongs.Count);
+            // 只使用按口味歌手检索到的候选池：每日推荐热歌/杂歌不再兜底，
+            // 以前启动早期候选池为空时会把完全不合口味的日推歌直接塞进队列并反复出现。
+            var extra = new List<Song>(_infiniteExtra.Count);
             extra.AddRange(_infiniteExtra);
-            extra.AddRange(DailySongs);
 
             int want = Math.Max(need * 4, 36);
             List<Song> recs;
@@ -3557,9 +3719,12 @@ namespace MVPlayerNative.UI
             if (!LocalRecommender.InfiniteEnabled || Agg == null) return;
             if (_infiniteFetching) return;
             if ((DateTime.UtcNow - _infiniteFetchAt).TotalSeconds < 25) return;
+            EnsureInfiniteExtraLoaded();
 
             List<string> artists = null;
-            try { artists = LocalRecommender.TopArtists(St.Favorites, null, 10); }
+            // 取 16 位而不是 10 位：收藏的歌手往往集中在头部，多取几位才能覆盖真正反复听的高播历史艺人
+            // （如 TOXICE / sleepyyer / LXSTSDVCE / ITY），否则候选池仍长期偏向少数收藏艺人。
+            try { artists = LocalRecommender.TopArtists(St.Favorites, null, 16); }
             catch { }
             if (artists == null || artists.Count == 0) return;
 
@@ -3615,6 +3780,7 @@ namespace MVPlayerNative.UI
                         }
                     }
                 }
+                if (added > 0) SaveInfinitePoolIfDue();
                 Log.Info("无限发现：偏好歌手「" + string.Join("、", artists.ToArray()) + "」新增候选 "
                     + added + " 首，候选池共 " + _infiniteExtra.Count + " 首");
             }
@@ -3656,7 +3822,8 @@ namespace MVPlayerNative.UI
             if (Queue.Count == 0) return;
             try
             {
-                if (Now != null && Engine.DurationSec > 0)
+                // Next() 时可能还没真正开播（DurationSec=0），但自动推荐曲被秒切仍应记负反馈。
+                if (Now != null)
                     LocalRecommender.OnSkipped(Now, Engine.PositionSec, Engine.DurationSec);
             }
             catch { }

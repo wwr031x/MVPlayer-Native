@@ -54,7 +54,7 @@ namespace MVPlayerNative.Core
             new OfficialPluginInfo(
                 "muse-viz", "MuseViz.dll", "沉浸舞台 · Muse", "可视化",
                 "Mineradio 封面、群唱舞台与莫比乌斯环三种沉浸式可视化，支持节拍驱动、封面取色与双击回正。",
-                "1.0", "284908e56d88ba318b144ed8b5df470e3f0a9de4b0279125f09937c60f24b30b"),
+                "1.1", "9f94725f6d879db12ee2074b4652db5bb326ad69bef353abe0f2c713a7aeeaf4"),
             new OfficialPluginInfo(
                 "platform-ne", "platform-ne.dll", "网易云平台", "音乐平台",
                 "网易云音乐搜索、推荐歌单、扫码 / Cookie 登录与播放取流。",

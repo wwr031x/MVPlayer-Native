@@ -419,7 +419,7 @@ namespace MVPlayerNative.UI
                 }
 
                 float tx = row.X + 50;
-                float qFeeW = FeeBadgeWidth(g, s.Fee, 13f);
+                float qFeeW = SongBadgeWidth(g, s, 13f);
                 float qNameW = Math.Max(40f, row.Width - 100 - (qFeeW > 0f ? qFeeW + 6f : 0f));
                 string qNameDisp = Pen2.Ellipsis(g, s.Name, Pen2.Ui(12.5f, FontStyle.Bold), qNameW);
                 Pen2.Text(g, qNameDisp,
@@ -427,7 +427,7 @@ namespace MVPlayerNative.UI
                 if (qFeeW > 0f)
                 {
                     float qNameActual = g.MeasureString(qNameDisp, Pen2.Ui(12.5f, FontStyle.Bold)).Width;
-                    DrawFeeBadge(g, tx + qNameActual + 6f, row.Y + 9f, s.Fee, 13f, 1f);
+                    DrawSongBadge(g, tx + qNameActual + 6f, row.Y + 9f, s, 13f, 1f);
                 }
                 Pen2.Text(g, Pen2.Ellipsis(g, s.ArtistText, Pen2.Ui(10.5f), row.Width - 100),
                     Pen2.Ui(10.5f), Theme.TextDim, tx, row.Y + 28);
@@ -1051,6 +1051,7 @@ namespace MVPlayerNative.UI
                 Toast(St.GlobalMediaKeys ? "全局媒体键已开启" : "全局媒体键已关闭");
                 Invalidate();
             });
+            y = SettingHotkey(g, body, y, "播放/暂停快捷键", St.HotkeyPlay, 3);
             y = SettingHotkey(g, body, y, "上一首快捷键", St.HotkeyPrev, 1);
             y = SettingHotkey(g, body, y, "下一首快捷键", St.HotkeyNext, 2);
             y = SettingToggle(g, body, y, "关闭时最小化到托盘", "点关闭留在后台播放；托盘右键可彻底退出", St.TrayOnClose, delegate
@@ -1112,7 +1113,7 @@ namespace MVPlayerNative.UI
                         : v == "standard" ? "音质偏好：标准" : "音质偏好：自动（优先最高音质，取不到自动降级）");
                 });
             y = SettingToggle(g, body, y, "低音质音源后优化",
-                "有损/低码率流启用谐波补偿、空气感与低频修复；无损源直通",
+                "有损/低码率流实时启用增强谐波、空气感、低频修复与声场展宽；无损源直通",
                 St.AudioEnhance,
                 delegate
                 {
@@ -1121,12 +1122,13 @@ namespace MVPlayerNative.UI
                     if (Engine != null)
                         Engine.SyncPostEnhance(St.AudioEnhance && Now != null &&
                             MVPlayerNative.Player.AudioEnhancer.ShouldEnhanceSong(Now));
-                    Toast(St.AudioEnhance ? "低音质音源后优化已开启" : "低音质音源后优化已关闭");
+                    Toast(St.AudioEnhance ? "低音质音源后优化（增强版）已开启" : "低音质音源后优化已关闭");
                     Invalidate();
                 });
-            y = SettingToggle(g, body, y, "AI 音质重制（实验）",
-                "内置 AI 运行时：后台 Overtone 生成 48k FLAC 缓存，首播不等待，缓存后自动播放",
-                St.AiEnhance,
+            string aiNote = (AiService != null && !AiService.GpuAvailable)
+                ? "当前无 CUDA GPU：Overtone CPU 重制约需 15 倍歌长，已自动跳过"
+                : "内置 AI 运行时：后台 Overtone 生成 48k FLAC 缓存，首播不等待，缓存后自动播放";
+            y = SettingToggle(g, body, y, "AI 音质重制（实验）", aiNote, St.AiEnhance,
                 delegate
                 {
                     St.AiEnhance = !St.AiEnhance;
@@ -1134,17 +1136,24 @@ namespace MVPlayerNative.UI
                     if (AiService != null) AiService.ClearFailed();
                     if (St.AiEnhance)
                     {
-                        Toast("AI 重制实验版已开启：后台排队生成，不阻塞播放");
-                        try
+                        if (AiService != null && !AiService.GpuAvailable)
                         {
-                            if (AiService != null)
-                            {
-                                int aiNext = FindPlayable(QueueIndex + 1, 1);
-                                if (aiNext >= 0 && aiNext < Queue.Count) AiService.QueueSong(Queue[aiNext]);
-                                if (Now != null) AiService.QueueSong(Now);
-                            }
+                            Toast("当前无可用 GPU：AI 重制已自动跳过，实时低音质后优化仍生效");
                         }
-                        catch { }
+                        else
+                        {
+                            Toast("AI 重制实验版已开启：后台排队生成，不阻塞播放");
+                            try
+                            {
+                                if (AiService != null)
+                                {
+                                    int aiNext = FindPlayable(QueueIndex + 1, 1);
+                                    if (aiNext >= 0 && aiNext < Queue.Count) AiService.QueueSong(Queue[aiNext]);
+                                    if (Now != null) AiService.QueueSong(Now);
+                                }
+                            }
+                            catch { }
+                        }
                     }
                     else Toast("AI 重制实验版已关闭");
                     Invalidate();
@@ -1155,6 +1164,17 @@ namespace MVPlayerNative.UI
                     Pen2.Ui(10f), Theme.TextDim, body.X + 4, y);
                 y += 20;
             }
+            // 设置页备注：说明 AI 重制与实时优化的实际关系，避免误以为没有任何音质处理。
+            string noteA = (AiService != null && !AiService.GpuAvailable)
+                ? "备注：本机无 CUDA GPU，AI 重制已自动跳过；"
+                : "备注：AI 重制在后台缓存，不阻塞当前播放；";
+            string noteB = "低音质音源实时优化已加强（增强版），有损流播放中立即生效。";
+            Pen2.Text(g, Pen2.Ellipsis(g, noteA, Pen2.Ui(9.5f), body.Width - 8),
+                Pen2.Ui(9.5f), Theme.TextDim, body.X + 4, y);
+            y += 16;
+            Pen2.Text(g, Pen2.Ellipsis(g, noteB, Pen2.Ui(9.5f), body.Width - 8),
+                Pen2.Ui(9.5f), Theme.TextDim, body.X + 4, y);
+            y += 22;
             // 自渲染 PCM 内核支持实时 DSP（十段均衡 + 低音质后优化），默认输出走该通路。
             Pen2.Text(g, "音频输出", Pen2.Ui(12.5f), Theme.Text, body.X, y);
             y += 24;
@@ -1222,11 +1242,31 @@ namespace MVPlayerNative.UI
             string dirText = "数据目录：" + Log.Dir;
             Pen2.Text(g, Pen2.Ellipsis(g, dirText, Pen2.Ui(10.5f), body.Width - 4f),
                 Pen2.Ui(10.5f), Theme.TextDim, body.X, y);
-            y += 28;
+            y += 24;
+
+            // 缓存占用 + 一键清理（封面 / 歌词 / 歌单快照可重建缓存；登录态与 AI 增强缓存不动）
+            long cacheBytes = CacheMaintenance.TotalBytes(false);
+            string cacheText = "缓存占用：" + CacheMaintenance.FormatBytes(cacheBytes) + "（可重建）";
+            Pen2.TextL(g, Pen2.Ellipsis(g, cacheText, Pen2.Ui(10.5f), body.Width - 92f),
+                Pen2.Ui(10.5f), Theme.TextDim, new RectangleF(body.X, y + 2f, body.Width - 88f, 20f));
+            var clearCacheB = new Rectangle((int)(body.Right - 78f), (int)y, 76, 24);
+            bool hovClearCache = Hover(clearCacheB);
+            Pen2.FillRound(g, clearCacheB, 12, Theme.Alpha(Color.White, hovClearCache ? 15 : 8));
+            Pen2.StrokeRound(g, clearCacheB, 12, Theme.Alpha(Color.White, hovClearCache ? 46 : 20), 1f);
+            Pen2.TextC(g, "清理缓存", Pen2.Ui(10.5f), hovClearCache ? Theme.Text : Theme.TextSoft, clearCacheB);
+            SettingsHit(clearCacheB, delegate
+            {
+                long freed = CacheMaintenance.Clear();
+                Toast(freed > 0 ? "已清理 " + CacheMaintenance.FormatBytes(freed) + " 缓存" : "缓存已经是空的");
+                Invalidate();
+            }, "清理封面 / 歌词 / 歌单快照缓存（不影响登录、收藏与歌单）");
+            y += 36;
 
             // 操作按钮：统一高度 / 圆角 / 间距，并补 hover 反馈
-            const float btnH = 34f, btnGap = 12f, openW = 132f, quitW = 104f;
-            var openB = new Rectangle((int)body.X, (int)y, (int)openW, (int)btnH);
+            // 三行全部按 body 宽度等分成两列（右侧留 2px 安全边），杜绝窄抽屉/缩放下最右列被裁切
+            const float btnH = 34f, btnGap = 12f;
+            float colW = (float)Math.Floor((body.Width - btnGap - 2f) / 2f);
+            var openB = new Rectangle((int)body.X, (int)y, (int)colW, (int)btnH);
             bool hovOpen = Hover(openB);
             Pen2.FillRound(g, openB, 16, Theme.Alpha(Color.White, hovOpen ? 15 : 8));
             Pen2.StrokeRound(g, openB, 16, Theme.Alpha(Color.White, hovOpen ? 46 : 20), 1f);
@@ -1236,7 +1276,7 @@ namespace MVPlayerNative.UI
                 try { System.Diagnostics.Process.Start("explorer.exe", Log.Dir); } catch { }
             }, "资源管理器");
 
-            var quitB = new Rectangle((int)(body.X + openW + btnGap), (int)y, (int)quitW, (int)btnH);
+            var quitB = new Rectangle((int)(body.X + colW + btnGap), (int)y, (int)colW, (int)btnH);
             bool hovQuit = Hover(quitB);
             Pen2.FillRound(g, quitB, 16, Theme.Alpha(Theme.Danger, hovQuit ? 46 : 30));
             Pen2.StrokeRound(g, quitB, 16, Theme.Alpha(Theme.Danger, hovQuit ? 110 : 60), 1f);
@@ -1245,8 +1285,7 @@ namespace MVPlayerNative.UI
 
             // 第二行：重新观看新手引导（首启引导完成后，仍可从关于页重播）
             y += btnH + btnGap;
-            const float guideW = 168f;
-            var guideB = new Rectangle((int)body.X, (int)y, (int)guideW, (int)btnH);
+            var guideB = new Rectangle((int)body.X, (int)y, (int)colW, (int)btnH);
             bool hovGuide = Hover(guideB);
             Pen2.FillRound(g, guideB, 16, Theme.Alpha(Theme.AccentNow, hovGuide ? 40 : 22));
             Pen2.StrokeRound(g, guideB, 16, Theme.Alpha(Theme.AccentNow, hovGuide ? 96 : 56), 1f);
@@ -1254,8 +1293,7 @@ namespace MVPlayerNative.UI
             SettingsHit(guideB, delegate { OnboardingGuide.Show(this); }, "重新观看新手引导");
 
             // 恢复默认设置：只重置偏好，不动登录/收藏/歌单/队列/窗口位置
-            const float resetW = 140f;
-            var resetB = new Rectangle((int)(body.X + guideW + btnGap), (int)y, (int)resetW, (int)btnH);
+            var resetB = new Rectangle((int)(body.X + colW + btnGap), (int)y, (int)colW, (int)btnH);
             bool hovReset = Hover(resetB);
             Pen2.FillRound(g, resetB, 16, Theme.Alpha(Theme.Danger, hovReset ? 40 : 22));
             Pen2.StrokeRound(g, resetB, 16, Theme.Alpha(Theme.Danger, hovReset ? 100 : 56), 1f);
@@ -1265,8 +1303,7 @@ namespace MVPlayerNative.UI
             y += btnH + btnGap;
 
             // 第三行：GitHub 检查更新 / 下载并自动替换重启（状态与点击逻辑在 MainForm.Update.cs）
-            const float updW = 168f;
-            var updB = new Rectangle((int)body.X, (int)y, (int)updW, (int)btnH);
+            var updB = new Rectangle((int)body.X, (int)y, (int)colW, (int)btnH);
             bool hovUpd = Hover(updB);
             bool updHot = _updState == 3 || _updState == 4;
             Pen2.FillRound(g, updB, 16, updHot
@@ -1280,8 +1317,7 @@ namespace MVPlayerNative.UI
             SettingsHit(updB, UpdateCheckClicked, "检查 GitHub 新版本，支持应用内下载并自动替换重启");
 
             // 更新日志 / 公告：查看官方公告、版本历史与 GitHub Release 说明
-            const float logW = 168f;
-            var logB = new Rectangle((int)(body.X + updW + btnGap), (int)y, (int)logW, (int)btnH);
+            var logB = new Rectangle((int)(body.X + colW + btnGap), (int)y, (int)colW, (int)btnH);
             bool hovLog = Hover(logB);
             Pen2.FillRound(g, logB, 16, Theme.Alpha(Color.White, hovLog ? 15 : 8));
             Pen2.StrokeRound(g, logB, 16, Theme.Alpha(Color.White, hovLog ? 46 : 20), 1f);
@@ -1448,12 +1484,11 @@ namespace MVPlayerNative.UI
 
         private void ClearHotkey(int slot)
         {
-            if (slot == 1) St.HotkeyPrev = "";
-            else if (slot == 2) St.HotkeyNext = "";
+            SetHotkeySlot(slot, "");
             _hotkeyCapture = 0;
             St.Save();
             RebindCustomHotkeys();
-            Toast(slot == 1 ? "已清除上一首快捷键" : "已清除下一首快捷键");
+            Toast("已清除" + HotkeySlotName(slot) + "快捷键");
             Invalidate();
         }
 
@@ -1552,12 +1587,13 @@ namespace MVPlayerNative.UI
             var eq = St.Eq;
             int n = eq.Bands.Length;
             if (_eqDrag == null || _eqDrag.Length != n) _eqDrag = new float[n];
+            EqDeviceProfile profile = EqState.FindDeviceProfile(eq.DeviceProfile);
 
             Pen2.TextL(g, "十段均衡 · " + (eq.Enabled ? "已启用" : "已关闭"), Pen2.Ui(11f), Theme.TextDim,
                 new RectangleF(body.X + 2, body.Y, 150, 24));
 
             // 启用/重置放在标题同一行右侧：抽屉高度被顶栏与播放条收窄后，
-            // 原来独占一行会把 5 行预设 + 推子挤出面板，压到播放条上。
+            // 原来独占一行会把预设和推子挤出面板，压到播放条上。
             var rsR = new Rectangle(body.Right - 50, body.Y - 1, 48, 24);
             var enR = new Rectangle(rsR.X - 6 - 68, body.Y - 1, 68, 24);
             Pen2.FillRound(g, enR, 12, eq.Enabled ? Theme.AccentNow : Theme.Alpha(Color.White, 14));
@@ -1576,15 +1612,61 @@ namespace MVPlayerNative.UI
             {
                 for (int i = 0; i < St.Eq.Bands.Length; i++) St.Eq.Bands[i] = 0;
                 St.Eq.Preset = "";
+                St.Eq.DeviceProfile = "";
                 St.SaveThrottled();
                 if (Engine != null) Engine.SyncEq(St.Eq.Enabled, St.Eq.Bands);
                 Toast("均衡已重置为平直");
             }, "重置均衡");
 
-            // 预设网格：5 列紧凑排版，22 个预设压到 5 行，完整放进收窄后的抽屉
+            // ---- 设备适配：按热门蓝牙耳机/音箱的真实频响缺陷生成温和修正曲线 ----
+            float devY = body.Y + 29f;
+            Pen2.TextL(g, "设备适配", Pen2.Ui(10.5f), Theme.TextDim,
+                new RectangleF(body.X + 2, devY, 54, 26));
+            const int detectW = 60, devGap = 6;
+            var devPick = new Rectangle(body.X + 58, (int)devY, body.Width - 58 - 2 - detectW - devGap, 26);
+            var detectB = new Rectangle(devPick.Right + devGap, (int)devY, detectW, 26);
+            bool hasProfile = profile != null;
+            bool devHover = Hover(devPick);
+            Pen2.FillRound(g, devPick, 13, hasProfile
+                ? Theme.Alpha(Theme.AccentNow, 28)
+                : Theme.Alpha(Color.White, devHover ? 14 : 8));
+            Pen2.StrokeRound(g, devPick, 13, hasProfile
+                ? Theme.Alpha(Theme.AccentNow, 96)
+                : Theme.Alpha(Color.White, devHover ? 42 : 18), 1f);
+            string devLabel = hasProfile ? profile.Name : "选择设备适配…";
+            Pen2.TextL(g, Pen2.Ellipsis(g, devLabel, Pen2.Ui(10f), devPick.Width - 30),
+                Pen2.Ui(10f), hasProfile ? Theme.Text : Theme.TextDim,
+                new RectangleF(devPick.X + 9, devPick.Y, devPick.Width - 30, devPick.Height));
+            Pen2.TextR(g, "▾", Pen2.Ui(10f), hasProfile ? Theme.AccentNow : Theme.TextDim,
+                new RectangleF(devPick.Right - 22, devPick.Y, 16, devPick.Height));
+            AddHit(devPick, delegate { OpenEqDevicePicker(); }, "选择设备适配");
+
+            bool detHover = Hover(detectB);
+            Pen2.FillRound(g, detectB, 13, Theme.Alpha(Color.White, detHover ? 14 : 8));
+            Pen2.StrokeRound(g, detectB, 13, Theme.Alpha(Color.White, detHover ? 42 : 18), 1f);
+            Pen2.TextC(g, "识别当前", Pen2.Ui(9.5f), detHover ? Theme.Text : Theme.TextDim, detectB);
+            AddHit(detectB, delegate { IdentifyCurrentEqDevice(); }, "按当前输出设备名自动匹配适配");
+
+            // 状态行：已选设备显示针对的缺陷（推子被手动改过会标注「已微调」）；未选显示当前输出设备名。
+            string devSub;
+            if (hasProfile)
+            {
+                bool tweaked = !EqBandsMatchProfile(eq.Bands, profile.Bands);
+                devSub = (tweaked ? "已微调 · " : "") + "缺陷：" + profile.Defect;
+            }
+            else
+            {
+                devSub = "当前输出：" + CurrentOutputDeviceName() + " · 可选设备或点「识别当前」";
+            }
+            Pen2.TextL(g, Pen2.Ellipsis(g, devSub, Pen2.Ui(9f), body.Width - 4),
+                Pen2.Ui(9f), Theme.TextFaint,
+                new RectangleF(body.X + 2, devY + 29, body.Width - 4, 15));
+
+            // 预设网格：5 列紧凑排版，10 个精选预设完整放进收窄后的抽屉
             var presetNames = new List<string>(EqState.Presets.Keys);
             const int eqCols = 5;
             int eqRows = (presetNames.Count + eqCols - 1) / eqCols;
+            float presetY = body.Y + 74f;
             float gap = 6f;
             float pw = (body.Width - 8 - gap * (eqCols - 1)) / eqCols;
             const float ph = 24f, pgap = 5f;
@@ -1592,17 +1674,17 @@ namespace MVPlayerNative.UI
             {
                 int row = i / eqCols, col = i % eqCols;
                 var b = new Rectangle((int)(body.X + 4 + col * (pw + gap)),
-                                      (int)(body.Y + 28 + row * (ph + pgap)), (int)pw, (int)ph);
+                                      (int)(presetY + row * (ph + pgap)), (int)pw, (int)ph);
                 bool sel = eq.Preset == presetNames[i];
                 Pen2.FillRound(g, b, 12, sel ? Theme.Alpha(Theme.AccentNow, 34) : Theme.Alpha(Color.White, 8));
                 Pen2.TextC(g, presetNames[i], Pen2.Ui(10.5f), sel ? Theme.AccentNow : Theme.TextDim, b);
                 string key = presetNames[i];
-                AddHit(b, delegate { eq.Preset = key; ApplyEqPreset(key); }, key);
+                AddHit(b, delegate { eq.Preset = key; eq.DeviceProfile = ""; ApplyEqPreset(key); }, key);
             }
             float presetBlockH = eqRows * (ph + pgap) - pgap;
 
             // 竖向推子：上方留数值标签、下方留频率标签与说明，保证不出抽屉底边
-            float top = body.Y + 28 + presetBlockH + 26;
+            float top = presetY + presetBlockH + 24;
             float bottom = body.Bottom - 42;
             if (bottom - top < 70) bottom = top + 70;
             float areaH = bottom - top;
@@ -1642,9 +1724,367 @@ namespace MVPlayerNative.UI
                 AddHit(hitR, delegate { EqDragIndex = idx; ApplyEqAt(idx, MousePos.Y); }, "拖动调整");
             }
 
-            Pen2.TextL(g, "注：十段均衡已接入输出链路，启停与拖动均实时生效。",
+            Pen2.TextL(g, "注：十段均衡与设备适配均实时生效；适配后仍可拖动推子微调。",
                 Pen2.Ui(9.5f), Theme.TextFaint,
                 new RectangleF(body.X + 2, body.Bottom - 20, body.Width - 4, 16));
+        }
+
+        private static bool EqBandsMatchProfile(float[] bands, float[] profile)
+        {
+            if (bands == null || profile == null) return false;
+            for (int i = 0; i < bands.Length && i < profile.Length; i++)
+                if (Math.Abs(bands[i] - profile[i]) > 0.05f) return false;
+            return true;
+        }
+
+        /// <summary>打开应用内液态玻璃设备选择器，默认定位到当前已选设备所在品牌。</summary>
+        private void OpenEqDevicePicker()
+        {
+            string curId = St.Eq.DeviceProfile ?? "";
+            int giSel = 0;
+            int selRow = -1;
+            if (!string.IsNullOrEmpty(curId))
+            {
+                for (int gi = 0; gi < EqState.DeviceGroups.Length; gi++)
+                {
+                    string[] grp = EqState.DeviceGroups[gi];
+                    if (grp == null || grp.Length < 2) continue;
+                    int row = 0;
+                    bool found = false;
+                    for (int k = 1; k < grp.Length; k++)
+                    {
+                        if (grp[k] == null) continue;
+                        if (string.Equals(grp[k], curId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            found = true;
+                            selRow = row;
+                            break;
+                        }
+                        if (EqState.FindDeviceProfile(grp[k]) != null) row++;
+                    }
+                    if (found) { giSel = gi; break; }
+                }
+            }
+            _eqDeviceGroup = giSel;
+            // 当前设备在分组后半段时先滚到大致可见的位置，避免打开后还要自己找。
+            _eqDeviceScroll = selRow > 3 ? (selRow - 3) * 52f : 0f;
+            if (_eqDeviceScroll < 0f) _eqDeviceScroll = 0f;
+            _eqDeviceMaxScroll = 0f;
+            EqDevicePickerOpen = true;
+            Invalidate();
+        }
+
+        /// <summary>应用内液态玻璃「设备适配」选择器：左侧品牌分组、右侧设备列表，支持滚轮与 Esc/点外关闭。</summary>
+        private void PaintEqDevicePicker(Graphics g)
+        {
+            if (Panel != PanelKind.Mixer)
+            {
+                EqDevicePickerOpen = false;
+                _eqDeviceAnim = 0f;
+                return;
+            }
+            if (!EqDevicePickerOpen && _eqDeviceAnim <= 0.002f) return;
+
+            bool interactive = EqDevicePickerOpen;
+            float mt = Ease.OutCubic(Ease.Clamp01(_eqDeviceAnim));
+            if (mt <= 0.002f) return;
+            int op = (int)(255 * mt);
+            bool prevSuppress = _suppressHits;
+            if (!interactive) _suppressHits = true;
+            try
+            {
+                // 轻遮罩 + 任意处点击关闭（保留抽屉和当前曲线）
+                g.FillRectangle(Pen2.B(Color.FromArgb((int)(78 * mt), 3, 5, 11)), 0, 0, VW, VH);
+
+                int w = Math.Min(660, VW - 32);
+                int h = Math.Min(470, VH - 80);
+                if (w < 360) { w = VW; }
+                if (h < 260) { h = VH; }
+                int x = (VW - w) / 2;
+                int y = (VH - h) / 2 + (int)((1f - mt) * 16f);
+                var box = new Rectangle(x, y, w, h);
+                _eqDeviceBox = box;
+
+                Pen2.Shadow(g, box, 22, (int)(135 * mt), 7);
+                bool glass = false;
+                if (St != null && St.Glass && _backBuf != null)
+                {
+                    bool lightPicker = (Theme.Bg.R + Theme.Bg.G + Theme.Bg.B) > 384;
+                    Color pickerTint = lightPicker
+                        ? Theme.Blend(Theme.BgLift, Color.White, 0.38f)
+                        : Theme.Blend(Theme.SurfaceCapsule, Theme.BgLift, 0.32f);
+                    glass = PaintGlassSurface(g, "popover", box, 22, pickerTint, 0f,
+                        lightPicker ? 0.54f : 0.38f, mt);
+                }
+                if (!glass) Pen2.FillRound(g, box, 22, Theme.Alpha(Theme.SurfaceElevated, op));
+                Pen2.StrokeRound(g, box, 22, Theme.Alpha(Theme.Line, op), 1f);
+                var inner = new Rectangle(box.X + 1, box.Y + 1, box.Width - 2, box.Height - 2);
+                Pen2.StrokeRound(g, inner, 21, Theme.Alpha(Color.White, (int)(16 * mt)), 1f);
+                AddHit(box, delegate { }, null, CursorKind.Default);
+
+                // 顶部：声波胶囊图标 + 标题 + 说明 + 识别当前 / 关闭
+                var icon = new Rectangle(box.X + 18, box.Y + 16, 30, 30);
+                Pen2.FillRound(g, icon, 9, Theme.Alpha(Theme.AccentNow, (int)(54 * mt)));
+                using (var pen = new Pen(Theme.Alpha(Theme.AccentNow, op), 2f))
+                {
+                    pen.StartCap = LineCap.Round;
+                    pen.EndCap = LineCap.Round;
+                    float cxp = icon.X + icon.Width / 2f;
+                    float[] hs = { 4f, 9f, 13f, 8f, 4f };
+                    for (int i = 0; i < hs.Length; i++)
+                    {
+                        float lx = cxp - 8f + i * 4f;
+                        g.DrawLine(pen, lx, icon.Y + 15f - hs[i] / 2f, lx, icon.Y + 15f + hs[i] / 2f);
+                    }
+                }
+                Pen2.TextL(g, "设备适配", Pen2.Ui(15f, FontStyle.Bold), Theme.Alpha(Theme.Text, op),
+                    new RectangleF(box.X + 58, box.Y + 11, 260, 23));
+                Pen2.TextL(g, EqState.DeviceProfiles.Count + " 条设备档案 · 按真实频响缺陷温和补偿", Pen2.Ui(10f),
+                    Theme.Alpha(Theme.TextDim, op), new RectangleF(box.X + 58, box.Y + 34, 340, 17));
+
+                var closeR = new Rectangle(box.Right - 18 - 30, box.Y + 16, 30, 30);
+                bool closeHov = interactive && Hover(closeR);
+                float closeT = closeHov ? HoverA(closeR) : 0f;
+                if (closeT > 0.01f) Pen2.FillRound(g, closeR, 15, Theme.Alpha(Color.White, (int)(18 * closeT * mt)));
+                Color closeC = Pen2.Lerp(Theme.Alpha(Theme.TextDim, op), Theme.Alpha(Theme.Text, op), closeT);
+                using (var pen = new Pen(closeC, 1.6f))
+                {
+                    pen.StartCap = LineCap.Round;
+                    pen.EndCap = LineCap.Round;
+                    float cx2 = closeR.X + closeR.Width / 2f, cy2 = closeR.Y + closeR.Height / 2f;
+                    g.DrawLine(pen, cx2 - 4.5f, cy2 - 4.5f, cx2 + 4.5f, cy2 + 4.5f);
+                    g.DrawLine(pen, cx2 + 4.5f, cy2 - 4.5f, cx2 - 4.5f, cy2 + 4.5f);
+                }
+                if (interactive) AddHit(closeR, delegate { EqDevicePickerOpen = false; }, "关闭");
+
+                var idR = new Rectangle(closeR.X - 10 - 88, box.Y + 18, 88, 28);
+                bool idHov = interactive && Hover(idR);
+                float idT = idHov ? HoverA(idR) : 0f;
+                Pen2.FillRound(g, idR, 14, Theme.Alpha(Theme.AccentNow, (int)((18 + 20 * idT) * mt)));
+                Pen2.StrokeRound(g, idR, 14, Theme.Alpha(Theme.AccentNow, (int)((74 + 48 * idT) * mt)), 1f);
+                Pen2.TextC(g, "识别当前", Pen2.Ui(9.5f, FontStyle.Bold), Theme.Alpha(Theme.AccentNow, op), idR);
+                if (interactive) AddHit(idR, delegate
+                {
+                    if (IdentifyCurrentEqDevice()) EqDevicePickerOpen = false;
+                }, "按当前输出设备名自动匹配适配");
+
+                Pen2.Line(g, box.X + 16, box.Y + 62, box.Right - 16, box.Y + 62, Theme.Alpha(Color.White, (int)(15 * mt)), 1f);
+
+                // 左侧品牌分组
+                var left = new Rectangle(box.X + 14, box.Y + 72, 174, box.Height - 86);
+                if (left.Height < 160) { left = new Rectangle(box.X + 14, box.Y + 72, 174, Math.Max(80, box.Height - 86)); }
+                Pen2.FillRound(g, left, 14, Theme.Alpha(Color.White, (int)(7 * mt)));
+                const int groupRowH = 31;
+                int gy = left.Y + 6;
+                for (int gi = 0; gi < EqState.DeviceGroups.Length; gi++)
+                {
+                    string[] grp = EqState.DeviceGroups[gi];
+                    if (grp == null || grp.Length < 2) continue;
+                    int count = 0;
+                    for (int k = 1; k < grp.Length; k++)
+                        if (grp[k] != null && EqState.FindDeviceProfile(grp[k]) != null) count++;
+                    if (count == 0) continue;
+
+                    var gr = new Rectangle(left.X + 5, gy, left.Width - 10, groupRowH - 2);
+                    bool sel = gi == _eqDeviceGroup;
+                    bool hov = interactive && Hover(gr);
+                    float ht = hov ? HoverA(gr) : 0f;
+                    if (sel) Pen2.FillRound(g, gr, 9, Theme.Alpha(Theme.AccentNow, (int)(32 * mt)));
+                    else if (ht > 0.01f) Pen2.FillRound(g, gr, 9, Theme.Alpha(Color.White, (int)(11 * ht * mt)));
+                    if (sel) Pen2.FillRound(g, new Rectangle(gr.X + 3, gr.Y + 8, 3, gr.Height - 16), 1.5f, Theme.Alpha(Theme.AccentNow, op));
+
+                    string gname = Pen2.Ellipsis(g, grp[0], Pen2.Ui(10.5f, sel ? FontStyle.Bold : FontStyle.Regular), gr.Width - 40);
+                    Pen2.TextL(g, gname, Pen2.Ui(10.5f, sel ? FontStyle.Bold : FontStyle.Regular),
+                        Theme.Alpha(sel ? Theme.Text : Theme.TextSoft, op), new RectangleF(gr.X + 12, gr.Y, gr.Width - 40, gr.Height));
+                    Pen2.TextR(g, count.ToString(), Pen2.Ui(9f), Theme.Alpha(sel ? Theme.AccentNow : Theme.TextFaint, op),
+                        new RectangleF(gr.X + gr.Width - 28, gr.Y, 20, gr.Height));
+
+                    int giCopy = gi;
+                    if (interactive) AddHit(gr, delegate
+                    {
+                        if (_eqDeviceGroup != giCopy)
+                        {
+                            _eqDeviceGroup = giCopy;
+                            _eqDeviceScroll = 0f;
+                            _eqDeviceMaxScroll = 0f;
+                        }
+                        Invalidate();
+                    }, "查看" + grp[0]);
+                    gy += groupRowH;
+                }
+
+                // 左下角：关闭设备适配（保留当前曲线）
+                Pen2.Line(g, left.X + 10, left.Bottom - 39, left.Right - 10, left.Bottom - 39, Theme.Alpha(Color.White, (int)(14 * mt)), 1f);
+                var offR = new Rectangle(left.X + 5, left.Bottom - 33, left.Width - 10, 27);
+                bool hasCur = EqState.FindDeviceProfile(St.Eq.DeviceProfile) != null;
+                bool offHov = interactive && Hover(offR);
+                float offT = offHov ? HoverA(offR) : 0f;
+                if (offT > 0.01f) Pen2.FillRound(g, offR, 9, Theme.Alpha(Color.White, (int)(11 * offT * mt)));
+                Pen2.TextL(g, "关闭设备适配", Pen2.Ui(9.5f), Theme.Alpha(hasCur ? Theme.TextSoft : Theme.TextFaint, op), offR, 10f);
+                if (interactive) AddHit(offR, delegate
+                {
+                    ApplyEqDeviceProfile("", true);
+                    EqDevicePickerOpen = false;
+                }, "关闭设备适配（保留当前曲线）");
+
+                // 右侧：当前分组的设备列表
+                string[] curGroup = EqState.DeviceGroups[_eqDeviceGroup];
+                var ids = new List<EqDeviceProfile>();
+                if (curGroup != null)
+                {
+                    for (int k = 1; k < curGroup.Length; k++)
+                    {
+                        EqDeviceProfile p = curGroup[k] == null ? null : EqState.FindDeviceProfile(curGroup[k]);
+                        if (p != null) ids.Add(p);
+                    }
+                }
+                var list = new Rectangle(left.Right + 8, box.Y + 72, box.Right - 14 - (left.Right + 8), box.Height - 86);
+                const int listHead = 27;
+                const int footH = 34;
+                var rowsArea = new Rectangle(list.X, list.Y + listHead, list.Width,
+                    Math.Max(60, list.Height - listHead - footH - 8));
+                _eqDeviceListRect = rowsArea;
+
+                string gtitle = curGroup == null ? "" : curGroup[0];
+                Pen2.TextL(g, gtitle, Pen2.Ui(11.5f, FontStyle.Bold), Theme.Alpha(Theme.Text, op),
+                    new RectangleF(list.X + 4, list.Y, 220, 22));
+                Pen2.TextR(g, ids.Count + " 款", Pen2.Ui(9.5f), Theme.Alpha(Theme.TextDim, op),
+                    new RectangleF(list.X + list.Width - 120, list.Y, 116, 22));
+
+                const int rowH = 48, rowGap = 4;
+                float contentH = ids.Count * (rowH + rowGap) - rowGap;
+                _eqDeviceMaxScroll = Math.Max(0f, contentH - rowsArea.Height);
+                if (_eqDeviceScroll > _eqDeviceMaxScroll) _eqDeviceScroll = _eqDeviceMaxScroll;
+                if (_eqDeviceScroll < 0f) _eqDeviceScroll = 0f;
+
+                string curId = St.Eq.DeviceProfile ?? "";
+                var savedClip = g.Clip;
+                g.SetClip(rowsArea);
+                EqDeviceProfile hoveredProfile = null;
+                for (int i = 0; i < ids.Count; i++)
+                {
+                    float ry = rowsArea.Y + i * (rowH + rowGap) - _eqDeviceScroll;
+                    if (ry > rowsArea.Bottom) break;
+                    if (ry + rowH < rowsArea.Y) continue;
+                    var rr = new Rectangle(rowsArea.X, (int)Math.Round(ry),
+                        rowsArea.Width - (_eqDeviceMaxScroll > 1f ? 10 : 0), rowH);
+                    EqDeviceProfile p = ids[i];
+                    bool sel = string.Equals(curId, p.Id, StringComparison.OrdinalIgnoreCase);
+                    bool hov = interactive && rowsArea.Contains(MousePos) && rr.Contains(MousePos);
+                    float ht = hov ? HoverA(rr) : 0f;
+
+                    if (sel)
+                    {
+                        Pen2.FillRound(g, rr, 12, Theme.Alpha(Theme.AccentNow, (int)(26 * mt)));
+                        Pen2.StrokeRound(g, rr, 12, Theme.Alpha(Theme.AccentNow, (int)(112 * mt)), 1f);
+                    }
+                    else if (ht > 0.01f)
+                    {
+                        Pen2.FillRound(g, rr, 12, Theme.Alpha(Color.White, (int)(15 * ht * mt)));
+                        Pen2.StrokeRound(g, rr, 12, Theme.Alpha(Color.White, (int)(28 * ht * mt)), 1f);
+                    }
+                    else
+                    {
+                        Pen2.FillRound(g, rr, 12, Theme.Alpha(Color.White, (int)(5 * mt)));
+                    }
+                    if (sel) Pen2.FillRound(g, new Rectangle(rr.X + 8, rr.Y + (rowH - 22) / 2, 3, 22), 1.5f,
+                        Theme.Alpha(Theme.AccentNow, op));
+
+                    int textX = rr.X + (sel ? 20 : 15);
+                    int reserve = 62;
+                    float textW = rr.Width - (textX - rr.X) - reserve;
+                    Font nf = Pen2.Ui(12f, sel ? FontStyle.Bold : FontStyle.Regular);
+                    string name = Pen2.Ellipsis(g, p.Name, nf, textW);
+                    Pen2.TextL(g, name, nf, Theme.Alpha(sel ? Theme.Text : Theme.TextSoft, op),
+                        new RectangleF(textX, rr.Y + 5, textW, 19));
+                    Font df = Pen2.Ui(9.5f);
+                    string defText = Pen2.Ellipsis(g, "缺陷：" + p.Defect, df, textW);
+                    Pen2.TextL(g, defText, df, Theme.Alpha(sel ? Theme.TextSub : Theme.TextDim, op),
+                        new RectangleF(textX, rr.Y + 25, textW, 16));
+
+                    if (sel)
+                    {
+                        var badge = new Rectangle(rr.Right - 56, rr.Y + (rowH - 20) / 2, 46, 20);
+                        Pen2.FillRound(g, badge, 10, Theme.Alpha(Theme.AccentNow, (int)(38 * mt)));
+                        Pen2.TextC(g, "使用中", Pen2.Ui(8.5f, FontStyle.Bold), Theme.Alpha(Theme.AccentNow, op), badge);
+                    }
+                    else if (ht > 0.05f)
+                    {
+                        Pen2.TextR(g, "应用", Pen2.Ui(9.5f), Theme.Alpha(Theme.AccentNow, (int)(op * ht)),
+                            new RectangleF(rr.Right - 48, rr.Y, 38, rowH));
+                    }
+                    if (hov) hoveredProfile = p;
+
+                    Rectangle hitR = Rectangle.Intersect(rr, rowsArea);
+                    if (interactive && hitR.Width > 0 && hitR.Height > 0)
+                    {
+                        string pid = p.Id;
+                        AddHit(hitR, delegate
+                        {
+                            ApplyEqDeviceProfile(pid, true);
+                            EqDevicePickerOpen = false;
+                        }, p.Name + " · " + p.Defect);
+                    }
+                }
+                g.SetClip(savedClip, CombineMode.Replace);
+
+                if (_eqDeviceMaxScroll > 1f)
+                {
+                    int trackH = rowsArea.Height - 4;
+                    var track = new Rectangle(rowsArea.Right - 4, rowsArea.Y + 2, 3, trackH);
+                    Pen2.FillRound(g, track, 1.5f, Theme.Alpha(Color.White, (int)(14 * mt)));
+                    int thumbH = Math.Max(26, (int)(trackH * ((float)rowsArea.Height / (rowsArea.Height + _eqDeviceMaxScroll))));
+                    int thumbY = track.Y + (int)((trackH - thumbH) * (_eqDeviceScroll / _eqDeviceMaxScroll));
+                    Pen2.FillRound(g, new Rectangle(track.X, thumbY, 3, thumbH), 1.5f, Theme.Alpha(Color.White, (int)(92 * mt)));
+                }
+
+                var foot = new Rectangle(rowsArea.X, rowsArea.Bottom + 6, rowsArea.Width, footH);
+                Pen2.FillRound(g, foot, 10, Theme.Alpha(Color.White, (int)(7 * mt)));
+                Pen2.FillRound(g, new Rectangle(foot.X + 11, foot.Y + (footH - 5) / 2, 5, 5), 2.5f,
+                    Theme.Alpha(hoveredProfile != null ? Theme.AccentNow : Theme.TextFaint, op));
+                string footText = hoveredProfile != null
+                    ? (hoveredProfile.Detail ?? "")
+                    : "点击设备即可应用修正曲线 · 之后仍可在调音台拖动推子微调";
+                footText = Pen2.Ellipsis(g, footText, Pen2.Ui(9.5f), foot.Width - 34);
+                Pen2.TextL(g, footText, Pen2.Ui(9.5f),
+                    Theme.Alpha(hoveredProfile != null ? Theme.TextSoft : Theme.TextFaint, op),
+                    new RectangleF(foot.X + 22, foot.Y, foot.Width - 30, foot.Height));
+            }
+            finally { _suppressHits = prevSuppress; }
+        }
+
+        /// <summary>识别当前输出设备并应用匹配的设备适配；不识别时提示在设备选择器里手动选择。</summary>
+        private bool IdentifyCurrentEqDevice()
+        {
+            string name = CurrentOutputDeviceName();
+            EqDeviceProfile p = EqState.MatchDeviceProfile(name);
+            if (p == null)
+            {
+                string shown = string.IsNullOrEmpty(name) ? "未知设备" : name;
+                if (shown.Length > 20) shown = shown.Substring(0, 19) + "…";
+                Toast("未识别当前输出「" + shown + "」，请在设备适配里手动选择");
+                return false;
+            }
+            ApplyEqDeviceProfile(p.Id, false);
+            Toast("识别为 " + p.Name + "，已应用设备适配");
+            return true;
+        }
+
+        /// <summary>应用设备适配曲线（id 为空 = 关闭设备适配并保留当前曲线）。</summary>
+        private void ApplyEqDeviceProfile(string id, bool toast)
+        {
+            EqDeviceProfile p = EqState.FindDeviceProfile(id);
+            St.Eq.DeviceProfile = p == null ? "" : p.Id;
+            if (p != null)
+            {
+                for (int i = 0; i < St.Eq.Bands.Length && i < p.Bands.Length; i++) St.Eq.Bands[i] = p.Bands[i];
+                St.Eq.Preset = "";
+                St.Eq.Enabled = true;
+            }
+            St.SaveThrottled();
+            if (Engine != null) Engine.SyncEq(St.Eq.Enabled, St.Eq.Bands);
+            if (toast) Toast(p == null ? "已关闭设备适配" : "已应用设备适配：" + p.Name);
+            Invalidate();
         }
 
         /// <summary>按鼠标 Y 设某一段的增益（-12..+12 dB）。</summary>
@@ -1677,6 +2117,7 @@ namespace MVPlayerNative.UI
             {
                 for (int i = 0; i < St.Eq.Bands.Length && i < bands.Length; i++) St.Eq.Bands[i] = bands[i];
             }
+            St.Eq.DeviceProfile = "";
             St.SaveThrottled();
             if (Engine != null) Engine.SyncEq(St.Eq.Enabled, St.Eq.Bands);
         }
