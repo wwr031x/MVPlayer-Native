@@ -54,6 +54,7 @@ $refs = @(
     "$fw\System.Numerics.dll",
     "$fw\System.Net.Http.dll",
     "$fw\System.Management.dll",
+    "$fw\System.Security.dll",
     "$fw\System.Xml.dll",
     $exe
 )

@@ -9,7 +9,7 @@ using MVPlayerNative.Core;
 
 namespace MVPlayerNative.Platforms
 {
-    public sealed class QishuiPlatform : IPlatform, IDailySource, IQrLoginProvider, IQrPngProvider, IQrWebLoginUrlProvider, IQrSmsVerifyProvider, MVPlayerNative.Platforms.ICookieVerifier, MVPlayerNative.Platforms.ILogoutAware
+    public sealed class QishuiPlatform : IPlatform, IDailySource, IQrLoginProvider, IQrPngProvider, IQrWebLoginUrlProvider, IQrSmsVerifyProvider, MVPlayerNative.Platforms.ICookieVerifier, MVPlayerNative.Platforms.ILogoutAware, MVPlayerNative.Platforms.IAccountRefresher
     {
         private const string OpenBase = "https://open.douyin.com/api/luna/v1/platform";
         private const string TokenUrl = "https://open.qishui.com/api/luna/v1/platform/client/token/get/";
@@ -27,6 +27,8 @@ namespace MVPlayerNative.Platforms
         private readonly NetSession _seo;
         private readonly Settings _st;
         private readonly string _deviceId;
+        // 开放平台（抖音授权）通道：出码 / 轮询 / 凭据持久化都在这里
+        private readonly QishuiOpenAuth _oa;
         private string _token;
         private DateTime _tokenAt = DateTime.MinValue;
         private string _loadedCookie;
@@ -39,6 +41,7 @@ namespace MVPlayerNative.Platforms
             _pc = new NetSession("qishui-pc", QsRef, "LunaPC/3.0.0(290101097)");
             _seo = new NetSession("qishui-seo", QsRef, NetSession.DesktopUa);
             _deviceId = LoadDeviceId();
+            _oa = new QishuiOpenAuth(_deviceId);
         }
 
         public string Src { get { return MVPlayerNative.Core.Src.Qishui; } }
@@ -49,6 +52,7 @@ namespace MVPlayerNative.Platforms
         /// <summary>用户退出登录：清掉内存里的 Cookie / token 与缓存标记，避免刷新时又带着旧登录态。</summary>
         public void OnLoggedOut()
         {
+            try { _oa.Clear(); } catch { }
             _loadedCookie = null;
             _token = null;
             _tokenAt = DateTime.MinValue;
@@ -862,6 +866,18 @@ namespace MVPlayerNative.Platforms
         async Task<byte[]> IQrPngProvider.CreateQrPngAsync(CancellationToken ct)
         {
             CloseSigned();
+            // 首选：抖音开放平台授权码（抖音 App 原生授权页，不依赖 bdms 签名，
+            // 也不碰已经整站 404 的 bff-pc.qishui.com）。失败才走老的签名页/旧通道。
+            try
+            {
+                byte[] openPng = await _oa.CreateQrAsync(ct).ConfigureAwait(false);
+                if (openPng != null && openPng.Length > 0)
+                {
+                    Log.Info("[qs] 使用开放平台二维码（" + openPng.Length + " 字节）");
+                    return openPng;
+                }
+            }
+            catch (Exception ex) { Log.Warn("[qs] 开放平台出码异常，退回旧通道：" + ex.Message); }
             // 之前 MVPlayer 被强杀时可能残留 headless Edge（带 mvqs- 临时 profile），先清掉省内存
             try { QishuiSignedPage.KillOrphanBrowsers(); } catch { }
             if (QishuiSignedPage.IsSupported())
@@ -1400,9 +1416,10 @@ namespace MVPlayerNative.Platforms
         /// <summary>供专用 Edge/CDP 打开的官方扫码页；页面自身会完成扫码轮询和 Cookie 种植。</summary>
         async Task<string> IQrWebLoginUrlProvider.CreateWebLoginUrlAsync(CancellationToken ct)
         {
-            string token = await CreateQrKeyAsync(ct).ConfigureAwait(false);
-            if (string.IsNullOrEmpty(token)) return null;
-            return string.IsNullOrEmpty(_qrIndexUrl) ? null : _qrIndexUrl;
+            // bff-pc.qishui.com 下的 sdk-next / light/invoke 现在整站 404（2027-01 实测），
+            // 打开也是 404 / scan_error.html，所以不再给宿主这条死路，统一走应用内二维码。
+            await Task.FromResult(0).ConfigureAwait(false);
+            return null;
         }
 
         private static string BuildScanLoginUrl(string token)
@@ -1416,6 +1433,33 @@ namespace MVPlayerNative.Platforms
 
         async Task<QrState> IQrLoginProvider.PollQrAsync(string session, CancellationToken ct)
         {
+            // 本轮二维码是开放平台出的：只查开放平台，别混进 passport 的 2156 逻辑。
+            if (_oa.QrPending)
+            {
+                string ost = await _oa.CheckQrAsync(ct).ConfigureAwait(false);
+                _qrLastStatus = ost == "scan" ? "scan" : "";
+                if (ost == "ok")
+                {
+                    var oacc = _st.GetAccount(MVPlayerNative.Core.Src.Qishui);
+                    var u = _oa.CurrentUser;
+                    if (u != null)
+                    {
+                        oacc.Name = string.IsNullOrEmpty(u.Nickname) ? "汽水音乐" : u.Nickname;
+                        oacc.Avatar = u.Avatar;
+                        oacc.Uid = u.Id;
+                    }
+                    oacc.Logged = true;
+                    oacc.Note = "";
+                    _st.Save();
+                    Log.Info("[qs] 开放平台扫码登录完成");
+                    return QrState.Success;
+                }
+                if (ost == "scan") return QrState.Scanned;
+                if (ost == "new") return QrState.Waiting;
+                if (ost == "expired") { _oa.CancelQr(); return QrState.Expired; }
+                if (ost == "failed") { _oa.CancelQr(); return QrState.Failed; }
+                return QrState.Waiting;
+            }
             if (_qsSigned != null)
             {
                 try { return await PollSignedAsync(ct).ConfigureAwait(false); }
@@ -1480,6 +1524,8 @@ namespace MVPlayerNative.Platforms
         {
             get
             {
+                // 开放平台：1.5s 一次，确认后主机立刻能拿到 code（它没有 passport 那套 IP 风控）。
+                if (_oa.QrPending) return _qrLastStatus == "scan" ? 1500 : 2000;
                 // 签名页：扫码前 3s 一次；已扫码 2.5s 一次（>=2.5s 才不会被 passport 判成高频）。
                 if (_qsSigned != null) return _qsSignedScanned ? 2500 : 3000;
                 return _qrLastStatus == "scan" ? 1500 : 4000;
@@ -1687,6 +1733,26 @@ namespace MVPlayerNative.Platforms
         public async Task<Account> FetchAccountAsync(CancellationToken ct)
         {
             var acc = _st.GetAccount(MVPlayerNative.Core.Src.Qishui);
+            // 开放平台登录态优先：它有真正的持久化（access_code 可续期），
+            // 扫码过一次之后重启软件也不用再扫。
+            try
+            {
+                if (_oa.HasCredential && await _oa.RestoreAsync(ct).ConfigureAwait(false))
+                {
+                    var u = _oa.CurrentUser;
+                    if (u != null)
+                    {
+                        acc.Name = string.IsNullOrEmpty(u.Nickname) ? "汽水音乐" : u.Nickname;
+                        acc.Avatar = u.Avatar;
+                        acc.Uid = u.Id;
+                    }
+                    acc.Logged = true;
+                    acc.Note = "";
+                    _st.Save();
+                    return acc;
+                }
+            }
+            catch (Exception ex) { Log.Warn("[qs] 开放平台账号恢复异常：" + ex.Message); }
             try
             {
                 EnsureCookie();
@@ -1756,6 +1822,36 @@ namespace MVPlayerNative.Platforms
         public async Task<List<Playlist>> GetMyPlaylistsAsync(CancellationToken ct)
         {
             var list = new List<Playlist>();
+            // 开放平台登录态：用 ticket-guard 调车机侧的「我的歌单」
+            if (_oa.HasCredential)
+            {
+                var data = await _oa.AccountPostAsync("/me/playlist/", "\"count\":100,\"cursor\":\"0\"", ct).ConfigureAwait(false);
+                if (data != null)
+                {
+                    J rows = data.At("playlists");
+                    if (rows.IsNull) rows = data.At("playlist_list");
+                    foreach (var row in rows.Items)
+                    {
+                        J pl = row.At("playlist");
+                        if (pl.IsNull) pl = row;
+                        J b = pl.At("base_info");
+                        if (b.IsNull) b = pl;
+                        var item = new Playlist();
+                        item.Source = MVPlayerNative.Core.Src.Qishui;
+                        item.Id = b.Str("id");
+                        item.Name = b.Str("title");
+                        if (string.IsNullOrEmpty(item.Name)) item.Name = b.Str("public_title");
+                        item.PicUrl = PcCover(b.At("cover_url"));
+                        if (string.IsNullOrEmpty(item.PicUrl)) item.PicUrl = PcCover(b.At("url_cover"));
+                        item.TrackCount = (int)b.Long("stats.count");
+                        if (item.TrackCount <= 0) item.TrackCount = (int)b.Long("resource_cnt.count");
+                        item.Creator = b.Str("owner.nickname");
+                        item.Kind = "mine";
+                        if (!string.IsNullOrEmpty(item.Id)) list.Add(item);
+                    }
+                    if (list.Count > 0) return list;
+                }
+            }
             if (!HasLogin(RawCookie)) return list;
             EnsureCookie();
 
@@ -1992,6 +2088,42 @@ namespace MVPlayerNative.Platforms
                 Log.Warn("汽水 cookie 校验异常：" + ex.Message + " 响应前 200：" + Trunc(body, 200));
                 return false;
             }
+        }
+
+        /// <summary>
+        /// 宿主启动/定时刷新登录态时调用。开放平台凭据能续期就直接免扫码恢复，
+        /// 恢复不了才退回 cookie 通道；都没登录就返回 null（宿主会跳过这次刷新）。
+        /// </summary>
+        async Task<Account> MVPlayerNative.Platforms.IAccountRefresher.RefreshAccountAsync(CancellationToken ct)
+        {
+            if (_oa.HasCredential)
+            {
+                try
+                {
+                    if (await _oa.RestoreAsync(ct).ConfigureAwait(false))
+                    {
+                        var acc = _st.GetAccount(MVPlayerNative.Core.Src.Qishui);
+                        var u = _oa.CurrentUser;
+                        if (u != null)
+                        {
+                            acc.Name = string.IsNullOrEmpty(u.Nickname) ? "汽水音乐" : u.Nickname;
+                            acc.Avatar = u.Avatar;
+                            acc.Uid = u.Id;
+                        }
+                        acc.Logged = true;
+                        acc.Note = "";
+                        _st.Save();
+                        return acc;
+                    }
+                }
+                catch (Exception ex) { Log.Warn("[qs] 刷新开放平台登录态异常：" + ex.Message); }
+            }
+            if (HasLogin(RawCookie))
+            {
+                try { return await FetchAccountAsync(ct).ConfigureAwait(false); }
+                catch (Exception ex) { Log.Warn("[qs] 刷新 cookie 登录态异常：" + ex.Message); }
+            }
+            return null;
         }
 
         /// <summary>是否看起来已登录（豆包 #42：抖音游客也可能带匿名 sessionid，收紧判断）。</summary>
