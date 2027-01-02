@@ -387,8 +387,9 @@ namespace MVPlayerNative.Plugins.SilkFlow
         {
             float uis = _uis > 0.05f ? _uis : 1f;
             // 顶栏玻璃底边在 56*uis，底部悬浮胶囊顶边在 h - 108*uis：歌词与角标全部落在中间自由区
-            _safeTop = 66f * uis;
-            _safeBottom = Math.Max(_safeTop + 120f * uis, h - 116f * uis);
+            // 满铺模式：让开顶栏玻璃与底部胶囊；旧宿主舞台区域模式：画布本身已不含它们，只留小边距。
+            _safeTop = _fullBleedActive ? 66f * uis : 14f * uis;
+            _safeBottom = Math.Max(_safeTop + 120f * uis, h - (_fullBleedActive ? 116f : 14f) * uis);
             _lyricScale = uis * Clamp(((_safeBottom - _safeTop) / uis) / 440f, 0.85f, 1.20f);
 
             Color lc = f.LyricColor;

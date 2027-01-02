@@ -10,8 +10,8 @@ using MVPlayerNative.Core;
 
 namespace MVPlayerNative.Plugins.SilkFlow
 {
-    [MVPlugin("silk-flow-plugin", "流光", Version = "1.0", Author = "MVPlayer",
-        Description = "真丝绸缎播放界面：经纬织纹与各向异性流光，绸面波纹随鼓点与频谱起伏；点击起涟漪、拖动拨绸、滚轮调褶皱密度、双击复位。")]
+    [MVPlugin("silk-flow-plugin", "流光", Version = "1.1", Author = "MVPlayer",
+        Description = "真丝绸缎播放界面：经纬织纹与各向异性流光，绸面波纹随鼓点与频谱起伏；点击起涟漪、拖动拨绸、滚轮调褶皱密度、双击复位。全版本宿主兼容：旧版自动在舞台区域渲染，新版自动整窗满铺。")]
     public sealed partial class SilkFlowPlugin : MVPluginBase
     {
         private const string ModeId = "silk-flow";
@@ -27,8 +27,17 @@ namespace MVPlayerNative.Plugins.SilkFlow
         public override string[] VizNames { get { return ModeNames; } }
         public override string[] VizHints { get { return ModeHints; } }
 
-        /// <summary>流光铺满整个窗口（含液态玻璃顶栏与悬浮播放胶囊背后），原生物理像素 1:1 渲染不拉伸。</summary>
-        public override bool VizFullBleed { get { return true; } }
+        /// <summary>
+        /// 向宿主声明：流光希望铺满整个窗口（含液态玻璃顶栏与悬浮播放胶囊背后），原生物理像素 1:1 渲染不拉伸。
+        /// 注意：故意写成普通公开属性（不是 override），这样按旧版宿主插件 API 编译时也能正常加载——
+        /// 旧宿主不认识这个属性会忽略它，只在舞台区域渲染；新版宿主通过反射识别并开启满铺通道。
+        /// </summary>
+        public new bool VizFullBleed { get { return true; } }
+
+        /// <summary>新版宿主 VizFrame.UiScale 字段（旧宿主没有，反射读取避免 MissingFieldException）。</summary>
+        private static readonly System.Reflection.FieldInfo UiScaleField =
+            typeof(VizFrame).GetField("UiScale", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+        private bool _fullBleedActive;
 
         // ---------------- 波形与纹理 LUT ----------------
         private const int SinSize = 16384;
@@ -250,7 +259,18 @@ namespace MVPlayerNative.Plugins.SilkFlow
                 if (dt <= 0f || dt > 0.2f) dt = 1f / 30f;
                 _lastTime = frame.Time;
                 _lastDt = dt;
-                _uis = frame.UiScale > 0.05f ? Clamp(frame.UiScale, 0.5f, 3f) : 1f;
+                float rawUiScale = 0f;
+                try
+                {
+                    if (UiScaleField != null)
+                    {
+                        object sv = UiScaleField.GetValue(frame);
+                        if (sv is float) rawUiScale = (float)sv;
+                    }
+                }
+                catch { rawUiScale = 0f; }
+                _fullBleedActive = rawUiScale > 0.05f;
+                _uis = _fullBleedActive ? Clamp(rawUiScale, 0.5f, 3f) : 1f;
                 _lastUiScale = _uis;
                 _lastViewW = w;
                 _lastViewH = h;
@@ -503,6 +523,8 @@ namespace MVPlayerNative.Plugins.SilkFlow
         /// <summary>顶栏液态玻璃区与底部播放胶囊区不拦截鼠标：保留窗口拖动、双击最大化与底部空白交互。</summary>
         private bool IsChromePoint(int x, int y)
         {
+            // 只有整窗满铺时画布才含顶栏/底部胶囊；旧宿主舞台区域模式整块画布都可交互。
+            if (!_fullBleedActive) return false;
             float uis = _lastUiScale > 0.2f ? _lastUiScale : 1f;
             return y < 62f * uis || y > _lastViewH - 110f * uis;
         }

@@ -214,6 +214,8 @@ namespace MVPlayerNative.Core
         /// 返回 true 表示该可视化要求铺满整个窗口（含顶栏和悬浮播放胶囊背后的区域，消除上下黑边，
         /// 并让顶栏/胶囊的液态玻璃折射到真实画面），且画布按物理像素 1:1 渲染。
         /// 默认 false 保持原有舞台区域与逻辑坐标行为，不影响其它插件。
+        /// 提示：为了插件在旧版本宿主上也能直接加载，新插件请改用「普通公开 bool VizFullBleed 属性」
+        /// 声明（不要 override 本成员），宿主会通过反射识别。
         /// </summary>
         public virtual bool VizFullBleed { get { return false; } }
 
@@ -653,12 +655,37 @@ namespace MVPlayerNative.Core
             return null;
         }
 
+        private static readonly Dictionary<Type, bool> _vizFullBleedTypes = new Dictionary<Type, bool>();
+
         /// <summary>指定可视化 id 是否声明了整窗物理像素满铺（VizFullBleed）。</summary>
         public static bool VizFullBleed(string id)
         {
             var inst = FindByViz(id);
             if (inst == null) return false;
-            try { return inst.VizFullBleed; } catch { return false; }
+            // 1) 新版基类虚属性：兼容直接 override 的新插件
+            try { if (inst.VizFullBleed) return true; } catch { }
+            // 2) 兼容按旧宿主编译的插件：只能用「普通公开 bool VizFullBleed 属性」声明能力
+            //    （旧宿主基类里没有这个成员，普通属性不会影响加载；这里按声明类型反射读取，
+            //    避免插件编译期引用新 API 导致旧版本宿主 TypeLoadException）。
+            Type t = inst.GetType();
+            bool hit;
+            lock (_vizFullBleedTypes)
+            {
+                if (_vizFullBleedTypes.TryGetValue(t, out hit)) return hit;
+            }
+            bool declared = false;
+            try
+            {
+                PropertyInfo pi = t.GetProperty("VizFullBleed", BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+                if (pi != null && pi.PropertyType == typeof(bool) && pi.CanRead && pi.GetIndexParameters().Length == 0)
+                {
+                    object v = pi.GetValue(inst, null);
+                    declared = v is bool && (bool)v;
+                }
+            }
+            catch { declared = false; }
+            lock (_vizFullBleedTypes) { _vizFullBleedTypes[t] = declared; }
+            return declared;
         }
 
         /// <summary>

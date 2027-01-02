@@ -68,9 +68,9 @@ public sealed class VizFrame
 }
 ```
 
-重写 `VizFullBleed => true` 可以让该模式铺满整个窗口（含液态玻璃顶栏与悬浮播放胶囊背后，消除上下黑边），
-宿主会按物理像素 1:1 渲染并把 `w/h`、鼠标坐标换算为物理画布坐标；默认 `false` 保持原舞台区域与逻辑坐标不变。
-参考实现见 `plugins-src/SilkFlow/`。
+声明 `public bool VizFullBleed => true`（普通公开属性，不要写 `override`；不要在插件里直接引用 `VizFrame.UiScale`，用反射读取）可以让该模式在新版宿主上铺满整个窗口（含液态玻璃顶栏与悬浮播放胶囊背后，消除上下黑边），
+新版宿主会按物理像素 1:1 渲染并把 `w/h`、鼠标坐标换算为物理画布坐标；旧版宿主没有满铺通道，会自动退回可视化舞台区域按普通逻辑坐标渲染，同一份 DLL 全版本可装。
+新版宿主优先读取虚属性 / 反射读取插件声明的 `VizFullBleed`；默认不声明则保持原舞台区域与逻辑坐标不变。参考实现见 `plugins-src/SilkFlow/`。
 
 `Level8` 频率分法：
 `[0]` 20-60Hz `[1]` 60-150 `[2]` 150-400 `[3]` 400-1k `[4]` 1k-2.5k `[5]` 2.5k-5k `[6]` 5k-10k `[7]` 10k-16k
@@ -316,7 +316,7 @@ public sealed class MyGlass : MVPluginBase, IGlassSurfacePlugin
 | `OfficialStats` | `official-stats` | 整屏统计页（播放数、时长、内存、实时频谱） |
 | `OfficialTheme` | `official-theme-amber` | 琥珀配色（仅替换强调色） |
 | `OfficialLiquidGlass` | `official-liquid-glass` | 实时折射液态玻璃面板（顶栏 / 播放胶囊 / 抽屉 / 搜索 / 头像菜单，需 v1.0.11+） |
-| `SilkFlow` | `silk-flow-plugin` | 「流光」整窗满铺真丝绸缎可视化，绸面波纹随鼓点与频谱起伏，支持点击涟漪 / 拖动拨绸 / 滚轮调密度 / 双击复位（需含满铺渲染通道的新版宿主） |
+| `SilkFlow` | `silk-flow-plugin` | 「流光」真丝绸缎可视化，绸面波纹随鼓点与频谱起伏，支持点击涟漪 / 拖动拨绸 / 滚轮调密度 / 双击复位；全版本宿主兼容（旧版自动在舞台区域渲染，新版自动整窗满铺） |
 
 ### 官网一键直装协议（v1.0.5+）
 
