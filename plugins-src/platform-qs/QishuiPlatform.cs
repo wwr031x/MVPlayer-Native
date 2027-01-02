@@ -11,7 +11,7 @@ using MVPlayerNative.Core;
 
 namespace MVPlayerNative.Platforms
 {
-    public sealed class QishuiPlatform : IPlatform, IDailySource, IQrLoginProvider, IQrPngProvider, IQrWebLoginUrlProvider, IQrSmsVerifyProvider, MVPlayerNative.Platforms.ICookieVerifier, MVPlayerNative.Platforms.ILogoutAware, MVPlayerNative.Platforms.IAccountRefresher
+    public sealed class QishuiPlatform : IPlatform, IDailySource, IQrLoginProvider, IQrPngProvider, IQrWebLoginUrlProvider, IQrSmsVerifyProvider, MVPlayerNative.Platforms.ICookieVerifier, MVPlayerNative.Platforms.IPlaylistSearchProvider, MVPlayerNative.Platforms.ILogoutAware, MVPlayerNative.Platforms.IAccountRefresher
     {
         private const string OpenBase = "https://open.douyin.com/api/luna/v1/platform";
         private const string TokenUrl = "https://open.qishui.com/api/luna/v1/platform/client/token/get/";
@@ -313,6 +313,51 @@ namespace MVPlayerNative.Platforms
                     if (list.Count >= limit) return list;
                 }
             }
+            return list;
+        }
+
+        /// <summary>歌单搜索：同一个 /search/ 接口，search_type=playlist，结果组 id=playlists。</summary>
+        public async Task<List<Playlist>> SearchPlaylistsAsync(string keyword, int limit, CancellationToken ct)
+        {
+            var list = new List<Playlist>();
+            if (string.IsNullOrEmpty(keyword)) return list;
+            if (limit <= 0) limit = 12;
+
+            string body = "{\"q\":" + Q(keyword) + ",\"cursor\":0,\"search_id\":\"\",\"from_search_id\":\"\"," +
+                          "\"search_method\":\"input\",\"search_type\":\"playlist\",\"search_scene\":\"normal\"," +
+                          "\"scene_name\":\"search\",\"ab_param\":\"\",\"last_viewed_media\":{},\"common_params\":{}}";
+            J data;
+            try { data = await CallAsync("/search/", body, ct, true).ConfigureAwait(false); }
+            catch (Exception ex) { Log.Warn("汽水歌单搜索失败：" + ex.Message); return list; }
+
+            foreach (var g in data.At("result_groups").Items)
+            {
+                if (g.Str("id") != "playlists") continue;
+                foreach (var row in g.At("data").Items)
+                {
+                    J plj = row.At("entity.playlist");
+                    if (plj.IsNull) plj = row.At("playlist");
+                    if (plj.IsNull) continue;
+                    J b = plj.At("base_info");
+                    if (b.IsNull) b = plj;
+                    var pl = new Playlist();
+                    pl.Source = MVPlayerNative.Core.Src.Qishui;
+                    pl.Id = b.Str("id");
+                    if (string.IsNullOrEmpty(pl.Id)) continue;
+                    pl.Name = b.Str("title");
+                    if (string.IsNullOrEmpty(pl.Name)) pl.Name = b.Str("public_title");
+                    if (string.IsNullOrEmpty(pl.Name)) continue;
+                    pl.PicUrl = CoverOf(plj.At("display_info"));
+                    if (string.IsNullOrEmpty(pl.PicUrl)) pl.PicUrl = PcCover(plj.At("display_info.url_cover"));
+                    pl.TrackCount = (int)plj.Long("resource_cnt.track_cnt");
+                    if (pl.TrackCount <= 0) pl.TrackCount = (int)plj.Long("resource_cnt.media_count");
+                    pl.Creator = plj.Str("owner.nickname");
+                    pl.Kind = "search";
+                    list.Add(pl);
+                    if (list.Count >= limit) break;
+                }
+            }
+            Log.Info("[qs] 歌单搜索 playlists=" + list.Count);
             return list;
         }
 

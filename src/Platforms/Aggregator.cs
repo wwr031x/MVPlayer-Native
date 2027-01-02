@@ -118,6 +118,85 @@ namespace MVPlayerNative.Platforms
         private readonly Dictionary<string, SearchCacheEntry> _searchCache =
             new Dictionary<string, SearchCacheEntry>();
 
+        // ===================== 歌单搜索（搜索模式的「歌单」页签） =====================
+
+        private readonly Dictionary<string, KeyValuePair<DateTime, List<Playlist>>> _plSearchCache =
+            new Dictionary<string, KeyValuePair<DateTime, List<Playlist>>>();
+
+        /// <summary>跨平台搜索歌单：只调用实现了 IPlaylistSearchProvider 的平台，结果按平台轮流交叉排列。
+        /// 同一关键词 30s 内复用结果，避免反复敲字/切平台时刷请求。</summary>
+        public Task<List<Playlist>> SearchPlaylistsAsync(string src, string keyword, int perPlatform, CancellationToken ct)
+        {
+            if (string.IsNullOrWhiteSpace(keyword))
+                return Task.FromResult(new List<Playlist>());
+            string key = (src ?? "all") + "|pl|" + perPlatform + "|" + keyword.Trim().ToLowerInvariant();
+            lock (_plSearchCache)
+            {
+                KeyValuePair<DateTime, List<Playlist>> hit;
+                if (_plSearchCache.TryGetValue(key, out hit) &&
+                    DateTime.UtcNow - hit.Key < TimeSpan.FromSeconds(30))
+                    return Task.FromResult(new List<Playlist>(hit.Value));
+            }
+            return SearchPlaylistsCoreAsync(src, keyword, perPlatform, key, ct);
+        }
+
+        private async Task<List<Playlist>> SearchPlaylistsCoreAsync(string src, string keyword, int perPlatform,
+            string key, CancellationToken ct)
+        {
+            var targets = new List<IPlatform>();
+            if (src == null || src == Src.All)
+            {
+                foreach (var s in Src.Searchable)
+                {
+                    var p = Get(s);
+                    if (p != null && p is IPlaylistSearchProvider) targets.Add(p);
+                }
+            }
+            else
+            {
+                var p = Get(src);
+                if (p != null && p is IPlaylistSearchProvider) targets.Add(p);
+            }
+            var list = new List<Playlist>();
+            if (targets.Count == 0) return list;
+
+            var tasks = new List<Task<List<Playlist>>>();
+            foreach (var p in targets)
+                tasks.Add(SafePlaylistSearch(p, (IPlaylistSearchProvider)p, keyword, perPlatform, ct));
+            var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+            var lists = new List<List<Playlist>>();
+            foreach (var r in results)
+                if (r != null && r.Count > 0) lists.Add(r);
+            int max = 0;
+            foreach (var l in lists) if (l.Count > max) max = l.Count;
+            for (int i = 0; i < max; i++)
+                foreach (var l in lists)
+                    if (i < l.Count) list.Add(l[i]);
+            lock (_plSearchCache)
+            {
+                if (_plSearchCache.Count >= 40) _plSearchCache.Clear();
+                _plSearchCache[key] = new KeyValuePair<DateTime, List<Playlist>>(DateTime.UtcNow, list);
+            }
+            return list;
+        }
+
+        private static async Task<List<Playlist>> SafePlaylistSearch(IPlatform p, IPlaylistSearchProvider sp,
+            string kw, int limit, CancellationToken ct)
+        {
+            try
+            {
+                var r = await sp.SearchPlaylistsAsync(kw, limit, ct).ConfigureAwait(false);
+                Log.Info("[" + p.Src + "] 歌单搜索「" + kw + "」返回 " + (r == null ? 0 : r.Count) + " 条");
+                return r ?? new List<Playlist>();
+            }
+            catch (OperationCanceledException) { return null; }
+            catch (Exception ex)
+            {
+                Log.Warn(p.Src + " 歌单搜索失败：" + ex.Message);
+                return null;
+            }
+        }
+
         private async Task<List<Song>> SearchAsyncCore(string src, string keyword, int perPlatform, CancellationToken ct)
         {
             var list = new List<Song>();

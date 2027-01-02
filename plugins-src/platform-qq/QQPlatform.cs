@@ -9,7 +9,7 @@ using MVPlayerNative.Core;
 
 namespace MVPlayerNative.Platforms
 {
-    public sealed class QQPlatform : IPlatform, IDailySource, IQrLoginProvider, IQrPngProvider, MVPlayerNative.Platforms.ICookieVerifier, MVPlayerNative.Platforms.ILogoutAware
+    public sealed class QQPlatform : IPlatform, IDailySource, IQrLoginProvider, IQrPngProvider, IPlaylistSearchProvider, MVPlayerNative.Platforms.ILogoutAware
     {
         private const string QQRef = "https://y.qq.com/";
         private const string SearchUrl = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp";
@@ -66,6 +66,9 @@ namespace MVPlayerNative.Platforms
         private int _qq403Streak;
         private readonly Settings _st;
         private string _loadedCookie;
+        private readonly object _cookieLock = new object();
+        /// <summary>搜索并发闸门：首页「无限听歌」会同时打十几个同关键词搜索，无节制并发会被 QQ 直接挂起到超时。</summary>
+        private static readonly SemaphoreSlim SearchGate = new SemaphoreSlim(6, 6);
 
         public QQPlatform(Settings st)
         {
@@ -91,20 +94,25 @@ namespace MVPlayerNative.Platforms
         private void EnsureCookie()
         {
             string raw = RawCookie;
-            if (string.IsNullOrEmpty(raw) || raw == _loadedCookie) return;
-            try
+            if (string.IsNullOrEmpty(raw)) return;
+            raw = raw.Trim();
+            lock (_cookieLock)
             {
-                _net.LoadCookies(raw, "y.qq.com");
-                _net.LoadCookies(raw, "qq.com");
-                _loadedCookie = raw;
+                if (raw == _loadedCookie) return;
+                try
+                {
+                    _net.LoadCookies(raw, "y.qq.com");
+                    _net.LoadCookies(raw, "qq.com");
+                    _loadedCookie = raw;
+                }
+                catch (Exception ex) { Log.Warn("QQ cookie 加载失败：" + ex.Message); }
             }
-            catch (Exception ex) { Log.Warn("QQ cookie 加载失败：" + ex.Message); }
         }
 
         /// <summary>用户退出登录：清掉内存里的 Cookie 与缓存标记，避免刷新时又带着旧登录态。</summary>
         public void OnLoggedOut()
         {
-            _loadedCookie = null;
+            lock (_cookieLock) { _loadedCookie = null; }
             _net.ClearCookies();
         }
 
@@ -166,15 +174,73 @@ namespace MVPlayerNative.Platforms
 
             string url = SearchUrl + "?format=json&new_json=1&p=1&n=" + limit + "&cr=1&catZhida=1&w=" +
                          Uri.EscapeDataString(keyword);
-            string text;
-            try { text = await _net.GetAsync(url, QQRef, null, ct).ConfigureAwait(false); }
-            catch (Exception ex) { Log.Warn("QQ 搜索失败：" + ex.Message); return list; }
-
-            var j = J.Parse(text);
-            foreach (var it in j.At("data.song.list").Items)
+            bool entered = false;
+            try
             {
-                var s = ToSong(it);
-                if (s != null) list.Add(s);
+                // 并发闸门：同一时刻最多 6 个搜索在飞；超时 6s、失败再试 1 次；上层 ct 取消立即放行。
+                await SearchGate.WaitAsync(ct).ConfigureAwait(false);
+                entered = true;
+                string text = await QqHttp.GetAsync(url, RawCookie, QQRef, 6000, 2, ct).ConfigureAwait(false);
+                if (string.IsNullOrEmpty(text)) return list;
+                var j = J.Parse(text);
+                foreach (var it in j.At("data.song.list").Items)
+                {
+                    var s = ToSong(it);
+                    if (s != null) list.Add(s);
+                }
+            }
+            catch (OperationCanceledException) { return list; }
+            catch (Exception ex) { Log.Warn("QQ 搜索失败：" + ex.Message); }
+            finally
+            {
+                if (entered)
+                {
+                    try { SearchGate.Release(); } catch { }
+                }
+            }
+            return list;
+        }
+
+        /// <summary>歌单搜索（公开歌单，c.y.qq.com client_music_search_songlist，匿名也可用）。</summary>
+        public async Task<List<Playlist>> SearchPlaylistsAsync(string keyword, int limit, CancellationToken ct)
+        {
+            var list = new List<Playlist>();
+            if (string.IsNullOrEmpty(keyword)) return list;
+            if (limit <= 0) limit = 12;
+            EnsureCookie();
+
+            string url = "https://c.y.qq.com/soso/fcgi-bin/client_music_search_songlist?format=json&num_per_page=" +
+                         limit + "&page_no=0&query=" + Uri.EscapeDataString(keyword) + "&remoteplace=txt.yqq.playlist";
+            bool entered = false;
+            try
+            {
+                await SearchGate.WaitAsync(ct).ConfigureAwait(false);
+                entered = true;
+                string text = await QqHttp.GetAsync(url, RawCookie, QQRef, 6000, 2, ct).ConfigureAwait(false);
+                if (string.IsNullOrEmpty(text)) return list;
+                var j = J.Parse(text);
+                foreach (var it in j.At("data.list").Items)
+                {
+                    var pl = new Playlist();
+                    pl.Source = MVPlayerNative.Core.Src.QQ;
+                    pl.Id = it.Str("dissid");
+                    if (string.IsNullOrEmpty(pl.Id)) continue;
+                    pl.Name = it.Str("dissname");
+                    if (string.IsNullOrEmpty(pl.Name)) continue;
+                    pl.PicUrl = it.Str("imgurl");
+                    pl.TrackCount = (int)it.Long("song_count");
+                    pl.Creator = it.Str("creator.name");
+                    pl.Kind = "search";
+                    list.Add(pl);
+                    if (list.Count >= limit) break;
+                }
+                Log.Info("[qq] 歌单搜索 playlists=" + list.Count);
+            }
+            catch (OperationCanceledException) { return list; }
+            catch (Exception ex) { Log.Warn("QQ 歌单搜索失败：" + ex.Message); }
+            finally
+            {
+                if (entered) { try { SearchGate.Release(); } catch { } }
             }
             return list;
         }
@@ -188,6 +254,7 @@ namespace MVPlayerNative.Platforms
             if (string.IsNullOrEmpty(s.Id)) s.Id = it.Str("mid");
             if (string.IsNullOrEmpty(s.Id)) return null;
             s.MediaMid = it.Str("media_mid");
+            if (string.IsNullOrEmpty(s.MediaMid)) s.MediaMid = it.Str("file.media_mid");
             if (string.IsNullOrEmpty(s.MediaMid)) s.MediaMid = s.Id;
             s.Name = it.Str("songname");
             if (string.IsNullOrEmpty(s.Name)) s.Name = it.Str("name");
@@ -210,14 +277,18 @@ namespace MVPlayerNative.Platforms
 
         // ------------------------------------------------------------ 播放
 
-        private async Task<string> MusicUAsync(string body, CancellationToken ct)
+        private Task<string> MusicUAsync(string body, CancellationToken ct)
+        {
+            return MusicUAsync(body, 8000, 2, ct);
+        }
+
+        private Task<string> MusicUAsync(string body, int timeoutMs, int attempts, CancellationToken ct)
         {
             EnsureCookie();
             var headers = new Dictionary<string, string> { { "Origin", "https://y.qq.com" } };
-            // 关键：musicu.fcg 必须带上登录 Cookie，否则服务端按游客处理，
+            // 关键：musicu.fcg 必须带上登录 Cookie（全量 raw），否则服务端按游客处理，
             // 只会返回免费档 vkey，VIP 歌拿到的 purl 直接 404。
-            if (!string.IsNullOrEmpty(RawCookie)) headers["Cookie"] = RawCookie;
-            return await _net.PostJsonAsync(MusicU, body, QQRef, headers, ct).ConfigureAwait(false);
+            return QqHttp.PostJsonAsync(MusicU, body, RawCookie, QQRef, headers, timeoutMs, attempts, ct);
         }
 
         public async Task<bool> ResolvePlayUrlAsync(Song song, CancellationToken ct)
@@ -260,7 +331,7 @@ namespace MVPlayerNative.Platforms
               .Append("]}}}");
 
             string text;
-            try { text = await MusicUAsync(sb.ToString(), ct).ConfigureAwait(false); }
+            try { text = await MusicUAsync(sb.ToString(), 3800, 1, ct).ConfigureAwait(false); }
             catch (Exception ex)
             {
                 if (ct.IsCancellationRequested) return false;
@@ -322,7 +393,8 @@ namespace MVPlayerNative.Platforms
             string url = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=" +
                          Uri.EscapeDataString(song.Id) + "&format=json&nobase64=1&g_tk=5381";
             string text;
-            try { text = await _net.GetAsync(url, QQRef, null, ct).ConfigureAwait(false); }
+            try { text = await QqHttp.GetAsync(url, RawCookie, QQRef, 3200, 1, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return null; }
             catch (Exception ex) { Log.Warn("QQ 歌词失败：" + ex.Message); return null; }
             if (string.IsNullOrEmpty(text)) return null;
             text = text.Trim();
@@ -351,10 +423,15 @@ namespace MVPlayerNative.Platforms
         {
             string uin = Uin();
             string key = Key();
+            // 匿名（未登录）：musicu.fcg 的公开歌单接口（CgiGetDiss）接受 uin=0 + 空 authst，
+            // 这样未登录也能打开「歌单搜索」找到的公开歌单，不会因为 PlaybackReady=false 直接空列表。
+            if (string.IsNullOrEmpty(uin)) { uin = "0"; key = key ?? ""; }
             string tme = uin.Length >= 19 ? "1" : "0";
+            string gtk = Hash33(key).ToString();
+            // 按 docs/api-ne-qq.md §2.0 实测可用的骨架带齐 qq / platform / g_tk_new_20200303
             return "\"comm\":{\"ct\":" + ct2 + ",\"cv\":0,\"format\":\"json\",\"uin\":\"" + uin +
-                   "\",\"tmeLoginType\":\"" + tme + "\",\"g_tk\":\"" + Hash33(key) +
-                   "\",\"authst\":\"" + key + "\"}";
+                   "\",\"qq\":\"" + uin + "\",\"platform\":\"yqq.json\",\"tmeLoginType\":\"" + tme +
+                   "\",\"g_tk\":\"" + gtk + "\",\"g_tk_new_20200303\":\"" + gtk + "\",\"authst\":\"" + key + "\"}";
         }
 
         /// <summary>每日推荐 30 首：先拉 RecommendFeed 找 subtype=510 的卡，再用 CgiGetDiss 取歌。</summary>
@@ -491,21 +568,38 @@ namespace MVPlayerNative.Platforms
         }
 
         /// <summary>
-        /// 「我喜欢」不在 v_playlist 里，要单独拉：SpecialSong 的 GetSongList。
-        /// dirid=201 是「我喜欢」，dirid=202 是「最近播放」。
+        /// 「我喜欢」：与普通歌单同一个接口 CgiGetDiss，只是带 dirid=201（见 docs/api-ne-qq.md §2.9.1 实测）。
+        /// 旧实现用的 SpecialSong.GetSongList 模块不存在，每次都被回 500003（module 不存在）。
+        /// likedTid 是 v_playlist 里 dirId=201 那条的 tid；拿不到数字 tid 时传 0 兜底。
         /// </summary>
         public async Task<List<Song>> GetLikedAsync(CancellationToken ct)
         {
+            return await GetLikedInnerAsync(null, ct).ConfigureAwait(false);
+        }
+
+        private static bool QqIsDigits(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            for (int i = 0; i < s.Length; i++)
+                if (s[i] < '0' || s[i] > '9') return false;
+            return true;
+        }
+
+        private async Task<List<Song>> GetLikedInnerAsync(string likedTid, CancellationToken ct)
+        {
             var list = new List<Song>();
             if (!PlaybackReady) return list;
-            string uin = Uin();
-            for (int page = 0; page < 20; page++)
+            string disstid = QqIsDigits(likedTid) ? likedTid : "0";
+            long begin = 0;
+            for (int page = 0; page < 30; page++)
             {
-                string body = "{" + UserComm(24) + ",\"req_0\":{\"module\":\"music.srfDissInfo.SpecialSong\"," +
-                              "\"method\":\"GetSongList\",\"param\":{\"uin\":\"" + uin + "\",\"dirid\":201," +
-                              "\"page\":" + page + ",\"num\":100}}}";
+                if (ct.IsCancellationRequested) break;
+                string body = "{" + UserComm(24) + ",\"req_0\":{\"module\":\"music.srfDissInfo.DissInfo\"," +
+                              "\"method\":\"CgiGetDiss\",\"param\":{\"disstid\":" + disstid +
+                              ",\"dirid\":201,\"tag\":1,\"song_begin\":" + begin + ",\"song_num\":100,\"userinfo\":1}}}";
                 string text;
-                try { text = await MusicUAsync(body, ct).ConfigureAwait(false); }
+                try { text = await MusicUAsync(body, 8000, 2, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
                 catch (Exception ex) { Log.Warn("QQ 我喜欢第 " + page + " 页失败：" + ex.Message); break; }
 
                 var j = J.Parse(text);
@@ -513,21 +607,24 @@ namespace MVPlayerNative.Platforms
                 var data = j.At("req_0.data");
                 if (data.IsNull)
                 {
-                    // 豆包 #44：原来看不出是接口变了/被拒，静默落成"0 首"。
-                    if (code != 0)
-                        Log.Warn("QQ 我喜欢返回错误 code=" + code + " subcode=" + j.Long("req_0.subcode")
-                                 + " 响应前 300：" + (string.IsNullOrEmpty(text) ? "(null)" : (text.Length > 300 ? text.Substring(0, 300) : text)));
+                    Log.Warn("QQ 我喜欢返回空数据 req_0.code=" + code + " 顶层code=" + j.Long("code") + " disstid=" + disstid
+                             + " 响应前 240：" + (string.IsNullOrEmpty(text) ? "(null)" : (text.Length > 240 ? text.Substring(0, 240) : text)));
                     break;
                 }
+                var items = data.At("songlist").ItemsList();
+                if (items.Count == 0) break;
                 int got = 0;
-                foreach (var it in data.At("songlist").Items)
+                foreach (var it in items)
                 {
                     var s = ToSong(it);
                     if (s != null) { list.Add(s); got++; }
                 }
-                if (got == 0) break;
-                long total = data.Long("total");
+                long total = data.Long("total_song_num");
+                long hasmore = data.Long("hasmore");
                 if (total > 0 && list.Count >= total) break;
+                if (hasmore != 1 && items.Count < 100) break;
+                begin += items.Count;
+                if (items.Count < 100 && total <= 0 && hasmore != 1) break;
             }
             Log.Info("QQ 我喜欢 " + list.Count + " 首");
             return list;
@@ -536,37 +633,62 @@ namespace MVPlayerNative.Platforms
         public async Task<List<Song>> GetTracksAsync(Playlist pl, CancellationToken ct)
         {
             var list = new List<Song>();
-            if (pl == null || !PlaybackReady) return list;
-            if (pl.Meta == "liked") return await GetLikedAsync(ct).ConfigureAwait(false);
+            // 公开歌单不走登录门槛：未登录时 UserComm 用 uin=0 匿名查 CgiGetDiss 同样能拿到曲目；
+            // 「我喜欢」虚拟歌单在 GetLikedInnerAsync 里自己检查 PlaybackReady。
+            if (pl == null) return list;
             if (string.IsNullOrEmpty(pl.Id)) return list;
 
             List<Song> cached = HomeCache.LoadTracks(MVPlayerNative.Core.Src.QQ, pl.Id);
             if (cached != null && cached.Count > 0) return cached;
 
-            long begin = 0;
-            for (int page = 0; page < 20; page++)
+            if (pl.Meta == "liked")
             {
+                list = await GetLikedInnerAsync(pl.Id, ct).ConfigureAwait(false);
+                if (list.Count > 0) HomeCache.SaveTracks(MVPlayerNative.Core.Src.QQ, pl.Id, list);
+                return list;
+            }
+
+            long begin = 0;
+            for (int page = 0; page < 30; page++)
+            {
+                if (ct.IsCancellationRequested) break;
                 string body = "{" + UserComm(24) + ",\"req_0\":{\"module\":\"music.srfDissInfo.DissInfo\"," +
                               "\"method\":\"CgiGetDiss\",\"param\":{\"disstid\":" + pl.Id +
                               ",\"dirid\":0,\"tag\":1,\"song_begin\":" + begin + ",\"song_num\":100,\"userinfo\":1}}}";
                 string text;
-                try { text = await MusicUAsync(body, ct).ConfigureAwait(false); }
+                try { text = await MusicUAsync(body, 8000, 2, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
                 catch (Exception ex) { Log.Warn("QQ 歌单曲目失败：" + ex.Message); break; }
 
                 var j = J.Parse(text);
+                long code = j.Long("req_0.code");
                 var data = j.At("req_0.data");
-                if (data.IsNull) break;
+                if (data.IsNull)
+                {
+                    if (page == 0)
+                        Log.Warn("QQ 歌单曲目返回空数据 req_0.code=" + code + " 顶层code=" + j.Long("code") + " id=" + pl.Id);
+                    break;
+                }
                 string title = data.Str("dirinfo.title");
                 if (!string.IsNullOrEmpty(title)) pl.Name = title;
 
+                var items = data.At("songlist").ItemsList();
+                if (items.Count == 0) break;
                 int got = 0;
-                foreach (var it in data.At("songlist").Items)
+                foreach (var it in items)
                 {
                     var s = ToSong(it);
                     if (s != null) { list.Add(s); got++; }
                 }
-                if (got < 100) break;
-                begin += 100;
+                long total = data.Long("total_song_num");
+                long hasmore = data.Long("hasmore");
+                if (total > 0 && list.Count >= total) break;
+                if (items.Count < 100)
+                {
+                    if (hasmore != 1) break;
+                    if (got == 0) break;
+                }
+                begin += items.Count;
             }
             if (list.Count > 0) HomeCache.SaveTracks(MVPlayerNative.Core.Src.QQ, pl.Id, list);
             return list;
@@ -640,7 +762,7 @@ namespace MVPlayerNative.Platforms
                              "&daid=383&pt_3rd_aid=" + QqClientId + "&has_onekey=1";
                 var hdr = new Dictionary<string, string>();
                 hdr["Referer"] = QqRef;
-                var st = await _net.GetWithStatusAsync(url, QqRef, hdr).ConfigureAwait(false);
+                var st = await _net.GetWithStatusAsync(url, QqRef, hdr, ct).ConfigureAwait(false);
                 string body = st.Body;
                 if (st.Status != 200)
                 {
@@ -773,7 +895,7 @@ namespace MVPlayerNative.Platforms
                 _net.LoadCookies(cookie, "y.qq.com");
                 _net.LoadCookies(cookie, "qq.com");
                 _net.LoadCookies(cookie, "c.y.qq.com");
-                _loadedCookie = cookie;
+                lock (_cookieLock) { _loadedCookie = cookie; }
             }
             catch (Exception ex) { Log.Warn("QQ cookie 加载失败：" + ex.Message); }
 
@@ -796,23 +918,6 @@ namespace MVPlayerNative.Platforms
             await Task.Delay(1).ConfigureAwait(false);
             Log.Info("QQ 登录成功 uid=" + acc.Uid);
             return true;
-        }
-
-        /// <summary>P0-1：Cookie 有效性校验（宿主登录成功后调用，false 则回滚账号）。</summary>
-        async Task<bool> MVPlayerNative.Platforms.ICookieVerifier.VerifyCookieAsync(string cookie, CancellationToken ct)
-        {
-            if (string.IsNullOrWhiteSpace(cookie)) return false;
-            try
-            {
-                // GetLoginUserInfo：登录态有效时 code=0；未登录/过期一般非 0。
-                string body = "{\"comm\":{\"ct\":24,\"cv\":0},\"req\":{\"module\":\"music.UserInfo.userInfo\",\"method\":\"GetLoginUserInfo\",\"param\":{}}}";
-                string resp = await _net.PostJsonAsync(MusicU, body, "https://y.qq.com/").ConfigureAwait(false);
-                if (string.IsNullOrEmpty(resp)) return false;
-                long code = J.Parse(resp).Long("code");
-                if (code != 0) { Log.Warn("QQ cookie 校验未通过 code=" + code); return false; }
-                return true;
-            }
-            catch (Exception ex) { Log.Warn("QQ cookie 校验异常：" + ex.Message); return false; }
         }
     }
 }

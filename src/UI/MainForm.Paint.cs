@@ -77,6 +77,9 @@ namespace MVPlayerNative.UI
             // 列表只比 Count 不够：换一次搜索词条目数常常一样，得把首条 Id 也带上
             sb.Append(SrcTab).Append('|').Append(Query).Append('|').Append(Tracks.Count).Append('|').Append(FirstId(Tracks)).Append('|');
             sb.Append(Results.Count).Append('|').Append(FirstId(Results)).Append('|');
+            // 搜索模式（歌曲/歌单）与歌单结果也进签名：切模式/歌单流式到达时必须重画
+            sb.Append(_searchMode).Append('|').Append(PlaylistResults.Count).Append('|').Append(FirstPlId(PlaylistResults)).Append('|');
+            if (_histParticles.Count > 0) sb.Append("P").Append(_histParticles.Count).Append('|');
             sb.Append(Queue.Count).Append('|').Append(FirstId(Queue)).Append('|');
             sb.Append(ScrollHome.ToString("0.###")).Append('|').Append(ScrollTracks.ToString("0.###")).Append('|');
             sb.Append(ScrollResults.ToString("0.###")).Append('|').Append(ScrollQueue.ToString("0.###")).Append('|');
@@ -115,6 +118,7 @@ namespace MVPlayerNative.UI
                                 || _modeMenuAnim > 0.002f || _modeMenuAnim < 0.998f
                                 || _eqDeviceAnim > 0.002f || _eqDeviceAnim < 0.998f
                                 || _searchHistAnim > 0.002f || _searchHistAnim < 0.998f
+                                || _histParticles.Count > 0
                                 || _railTL > 0.012f || _railTR > 0.012f
                                 // 面板打开时一律整帧重画：面板里有开关/滑块/颜色球等大量可变状态，
                                 // 逐项塞进签名既啰嗦又容易漏，漏一项就是"点了开关没反应"。
@@ -796,7 +800,16 @@ namespace MVPlayerNative.UI
 
             var r = SearchBoxRect;
             bool focused = _searchBox != null && _searchBox.Focused;
-            Pen2.FillRound(g, r, 16, Color.FromArgb(20, 25, 36));
+            bool boxGlass = false;
+            if (St != null && St.Glass && _backBuf != null)
+            {
+                bool lightBox = (Theme.Bg.R + Theme.Bg.G + Theme.Bg.B) > 384;
+                Color boxTint = lightBox
+                    ? Theme.Blend(Theme.BgLift, Color.White, 0.38f)
+                    : Theme.Blend(Theme.SurfaceCapsule, Theme.BgLift, 0.32f);
+                boxGlass = PaintGlassSurface(g, "searchbox", r, 16, boxTint, 0f, lightBox ? 0.5f : 0.34f, 0.92f);
+            }
+            if (!boxGlass) Pen2.FillRound(g, r, 16, Color.FromArgb(20, 25, 36));
             Pen2.StrokeRound(g, r, 16, focused ? Theme.Alpha(Theme.AccentNow, 120) : Theme.Line, 1f);
 
             // U+2315「⌕」在 Segoe UI Symbol 里是“电话录音”，字形像 ρ 而非放大镜；
@@ -811,42 +824,83 @@ namespace MVPlayerNative.UI
             if (string.IsNullOrEmpty(Query) && !focused)
             {
                 // 窄屏时搜索框会被平台标签挤得很窄，占位文案必须按宽度省略，
-                // 否则“专辑…”会溢出搜索框、压到右侧头像。
-                string ph = Pen2.Ellipsis(g, "搜索歌曲、歌手、专辑…", Pen2.Ui(12.5f), r.Width - 34 - 10);
+                // 否则“专辑…”会溢出搜索框、压到右侧头像或搜索模式胶囊。
+                string ph = Pen2.Ellipsis(g, _searchMode == 1 ? "搜索歌单、合集…" : "搜索歌曲、歌手、专辑…",
+                    Pen2.Ui(12.5f), Math.Max(30, r.Width - 34 - 10 - 54));
                 Pen2.Text(g, ph, Pen2.Ui(12.5f), Theme.TextFaint, r.X + 34, r.Y + 8);
             }
 
+            // 搜索模式切换胶囊：歌曲 ⇄ 歌单（点击立刻切换，已有结果时自动按新模式重搜）
+            var modeR = new Rectangle(r.Right - 50, r.Y + 5, 44, 22);
+            bool mHov = Hover(modeR);
+            bool plMode = _searchMode == 1;
+            if (plMode) Pen2.FillRound(g, modeR, 11, Theme.Alpha(Theme.AccentNow, 62));
+            else if (mHov) Pen2.FillRound(g, modeR, 11, Theme.Alpha(Color.White, 14));
+            Pen2.StrokeRound(g, modeR, 11, plMode ? Theme.Alpha(Theme.AccentNow, 140) : Theme.Alpha(Color.White, 30), 1f);
+            Pen2.TextC(g, plMode ? "歌单" : "歌曲", Pen2.Ui(10.5f, plMode ? FontStyle.Bold : FontStyle.Regular),
+                plMode ? Theme.Text : (mHov ? Theme.TextSoft : Theme.TextDim), modeR);
+
             AddHit(r, delegate { FocusSearch(); }, "搜索");
+            AddHit(modeR, ToggleSearchMode, plMode ? "搜索模式：歌单（点击切换到歌曲）" : "搜索模式：歌曲（点击切换到歌单）");
         }
 
         public Rectangle SearchBoxRect;
 
-        /// <summary>搜索框聚焦且输入为空时，在下方列出最近 10 条搜索记录，每条右侧可删除。</summary>
+        /// <summary>搜索框聚焦且输入为空时，在下方列出最近搜索记录（最多 12 条），
+        /// 每条右侧 × 可单删，「清空」时整块文字化成粒子飘散（鸿蒙删除信息的消散动效）。</summary>
         private void PaintSearchHistory(Graphics g)
         {
+            bool hasHist = St != null && St.History != null && St.History.Count > 0;
             bool want = _searchBox != null && _searchBox.Focused && string.IsNullOrEmpty(Query)
-                && St != null && St.History != null && St.History.Count > 0 && Panel == PanelKind.None;
-            if (!want && _searchHistAnim <= 0.01f) return;
-            if (St == null || St.History == null || St.History.Count == 0) return;
+                && hasHist && Panel == PanelKind.None;
+            bool keepFade = _searchHistAnim > 0.01f && (hasHist || _histParticles.Count > 0);
+            if (!want && !keepFade)
+            {
+                _histRowSnaps.Clear();
+                _histPanelRect = Rectangle.Empty;
+                _histRowsRect = Rectangle.Empty;
+                if (_histParticles.Count > 0) DrawHistoryParticles(g);
+                return;
+            }
 
             float ht = Ease.OutCubic(Ease.Clamp01(_searchHistAnim));
             var box = SearchBoxRect;
-            int n = Math.Min(10, St.History.Count);
+            int total = hasHist ? St.History.Count : 0;
+            int n = Math.Min(12, total);
             const int rowH = 30;
             const int headH = 30;                 // .sr-history-head
             int w = Math.Max(box.Width, 420);     // 和搜索面板同宽
             if (box.X + w > VW - 16) w = VW - 16 - box.X;
-            var panel = new Rectangle(box.X, box.Bottom + 6 - (int)((1f - ht) * 14f), w, headH + n * rowH + 8);
+            int panelH = n > 0 ? (headH + n * rowH + 8) : 22;
+            var panel = new Rectangle(box.X, box.Bottom + 6 - (int)((1f - ht) * 14f), w, panelH);
+            _histPanelRect = panel;
 
             bool prevSuppress = _suppressHits;
             if (!want) _suppressHits = true;
             try
             {
             Pen2.Shadow(g, panel, 14, 120, 5);
-            Pen2.FillRound(g, panel, 14, Color.FromArgb(247, 11, 15, 24));   // 同 #0b0f18
+            // 液态玻璃面板（与搜索结果浮层同一色板）
+            bool histGlass = false;
+            if (St != null && St.Glass && _backBuf != null)
+            {
+                bool lightHist = (Theme.Bg.R + Theme.Bg.G + Theme.Bg.B) > 384;
+                Color hTint = lightHist
+                    ? Theme.Blend(Theme.BgLift, Color.White, 0.38f)
+                    : Theme.Blend(Theme.SurfaceCapsule, Theme.BgLift, 0.32f);
+                histGlass = PaintGlassSurface(g, "popover", panel, 14, hTint, 0f,
+                    lightHist ? 0.56f : 0.40f, Math.Max(0.05f, ht));
+            }
+            if (!histGlass) Pen2.FillRound(g, panel, 14, Color.FromArgb((int)(247 * ht), 11, 15, 24));   // 同 #0b0f18
             Pen2.StrokeRound(g, panel, 14, Theme.Line, 1f);
             // 历史面板会叠在搜索浮层之上，先吞掉面板自身点击，避免点空白/标题穿透到下面的结果行。
             AddHit(panel, delegate { }, null, CursorKind.Default);
+
+            if (n <= 0)
+            {
+                DrawHistoryParticles(g);
+                return;
+            }
 
             // ── .sr-history-head：左边「最近搜索」，右边「清空」 ──
             var headRect = new Rectangle(panel.X + 6, panel.Y + 4, panel.Width - 12, headH);
@@ -854,13 +908,9 @@ namespace MVPlayerNative.UI
             var clr = new Rectangle(headRect.Right - 56, headRect.Y + 3, 50, 24);
             if (Hover(clr)) Pen2.FillRound(g, clr, 6, Theme.White(20));
             Pen2.TextC(g, "清空", Pen2.Ui(11f), Theme.TextDim, clr);
-            AddHit(clr, delegate
-            {
-                if (St != null && St.History != null) St.History.Clear();
-                St.SaveThrottled();
-                Invalidate();
-            }, "清空搜索历史");
+            AddHit(clr, ClearSearchHistoryAnimated, "清空搜索历史（粒子飘散）");
 
+            var snaps = new List<KeyValuePair<Rectangle, string>>(n);
             for (int i = 0; i < n; i++)
             {
                 string kw = St.History[i];
@@ -877,6 +927,7 @@ namespace MVPlayerNative.UI
 
                 // 右侧删除按钮
                 var del = new Rectangle(row.Right - 26, row.Y + 5, 20, 20);
+                if (Hover(del)) Pen2.FillRound(g, del, 10, Theme.White(18));
                 Pen2.TextC(g, "×", Pen2.Ui(13f), hot ? Theme.TextSoft : Theme.TextDim, del);
 
                 int idx = i;
@@ -884,19 +935,141 @@ namespace MVPlayerNative.UI
                 AddHit(new Rectangle(row.X, row.Y, row.Width - 28, row.Height), delegate
                 {
                     if (_searchBox != null) _searchBox.Text = captured;
+                    _pendingQuery = captured;
                     Query = captured;
+                    RememberSearch(captured);
                     DoSearch(captured);
                 }, "历史：" + captured);
 
-                AddHit(del, delegate
-                {
-                    if (idx >= 0 && idx < St.History.Count) St.History.RemoveAt(idx);
-                    St.SaveThrottled();
-                    Invalidate();
-                }, "删除记录");
+                AddHit(del, delegate { DeleteSearchHistoryAt(idx); }, "删除记录");
+
+                snaps.Add(new KeyValuePair<Rectangle, string>(row, kw));
             }
+            _histRowSnaps.Clear();
+            _histRowSnaps.AddRange(snaps);
+            _histRowsRect = new Rectangle(panel.X + 4, panel.Y + 4 + headH, panel.Width - 8, n * rowH);
             }
             finally { _suppressHits = prevSuppress; }
+            if (_histParticles.Count > 0) DrawHistoryParticles(g);
+        }
+
+        /// <summary>「清空」：把当前面板里的历史行文字像素拆成粒子向外飘散，再清空列表。</summary>
+        private void ClearSearchHistoryAnimated()
+        {
+            if (St == null || St.History == null || St.History.Count == 0) return;
+            SpawnHistoryParticles(_histRowSnaps);
+            St.History.Clear();
+            St.SaveThrottled();
+            _histRowSnaps.Clear();
+            Invalidate();
+        }
+
+        /// <summary>单条「×」删除：只把被删的那一行化成一小簇粒子。</summary>
+        private void DeleteSearchHistoryAt(int idx)
+        {
+            if (St == null || St.History == null || idx < 0 || idx >= St.History.Count) return;
+            var one = new List<KeyValuePair<Rectangle, string>>();
+            if (idx < _histRowSnaps.Count) one.Add(_histRowSnaps[idx]);
+            SpawnHistoryParticles(one);
+            St.History.RemoveAt(idx);
+            St.SaveThrottled();
+            _histRowSnaps.Clear();
+            Invalidate();
+        }
+
+        private void SpawnHistoryParticles(List<KeyValuePair<Rectangle, string>> rows)
+        {
+            if (rows == null || rows.Count == 0 || _histParticles.Count >= 1500) return;
+            var rnd = new Random(Environment.TickCount ^ (int)(Time * 1000));
+            int cx = _histPanelRect.Width > 0 ? _histPanelRect.X + _histPanelRect.Width / 2 : VW / 2;
+            int halfW = Math.Max(60, (_histPanelRect.Width > 0 ? _histPanelRect.Width : 420) / 2);
+            foreach (var kv in rows)
+            {
+                var row = kv.Key;
+                string kw = kv.Value ?? "";
+                if (row.Width <= 8 || row.Height <= 6) continue;
+                System.Drawing.Bitmap bmp = null;
+                try
+                {
+                    bmp = new System.Drawing.Bitmap(Math.Max(1, row.Width), Math.Max(1, row.Height),
+                        System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                    using (var bg = Graphics.FromImage(bmp))
+                    {
+                        bg.Clear(Color.Transparent);
+                        bg.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                        // 左侧时钟点位（对应面板里的 🕘 位置）
+                        using (var ib = new SolidBrush(Color.FromArgb(200, 200, 210, 225)))
+                            bg.FillEllipse(ib, 11f, row.Height * 0.5f - 5f, 10f, 10f);
+                        Font tf = Pen2.Ui(12f);
+                        using (var tb = new SolidBrush(Color.FromArgb(232, 222, 230, 242)))
+                        using (var sf = new StringFormat())
+                        {
+                            sf.Trimming = StringTrimming.EllipsisCharacter;
+                            sf.FormatFlags = StringFormatFlags.NoWrap;
+                            bg.DrawString(kw, tf, tb, new RectangleF(28f, 0f, Math.Max(8f, row.Width - 56f), row.Height), sf);
+                        }
+                    }
+                    int step = 3;
+                    while (step < 8 && _histParticles.Count + (row.Width / step) * (row.Height / step) > 1500) step++;
+                    for (int y = 0; y < row.Height && _histParticles.Count < 1600; y += step)
+                    {
+                        for (int x = 0; x < row.Width && _histParticles.Count < 1600; x += step)
+                        {
+                            Color c = bmp.GetPixel(x, y);
+                            if (c.A < 70) continue;
+                            float px = row.X + x, py = row.Y + y;
+                            float dir = (px - cx) / (float)halfW;   // -1..1：向两侧散开
+                            var p = new HistParticle();
+                            p.X = px + (float)(rnd.NextDouble() - 0.5) * 2f;
+                            p.Y = py + (float)(rnd.NextDouble() - 0.5) * 2f;
+                            p.Vx = dir * 190f + (float)(rnd.NextDouble() - 0.5) * 110f;
+                            p.Vy = -(float)(30 + rnd.NextDouble() * 110) + dir * 30f;
+                            p.MaxLife = 0.5f + (float)rnd.NextDouble() * 0.7f;
+                            p.Life = p.MaxLife;
+                            p.Size = 1.6f + (float)rnd.NextDouble() * 1.8f;
+                            p.Color = Color.FromArgb(Math.Min(255, c.R + 30), Math.Min(255, c.G + 30), Math.Min(255, c.B + 30));
+                            _histParticles.Add(p);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    MVPlayerNative.Core.Log.Warn("搜索历史粒子生成失败：" + ex.Message);
+                }
+                finally { if (bmp != null) bmp.Dispose(); }
+            }
+            if (_histParticles.Count > 0) _histParticleLast = 0;
+        }
+
+        /// <summary>每帧推进并绘制搜索历史粒子（向两侧炸开 + 下坠 + 渐隐缩小）。</summary>
+        private void DrawHistoryParticles(Graphics g)
+        {
+            if (_histParticles.Count == 0) return;
+            double now = Time;
+            float dt = (float)(now - _histParticleLast);
+            if (dt <= 0 || dt > 0.1f) dt = 0.016f;
+            _histParticleLast = now;
+            const float grav = 260f;
+            for (int i = _histParticles.Count - 1; i >= 0; i--)
+            {
+                HistParticle p = _histParticles[i];
+                p.Life -= dt;
+                if (p.Life <= 0 || p.Y > VH + 24 || p.X < -24 || p.X > VW + 24)
+                {
+                    _histParticles.RemoveAt(i);
+                    continue;
+                }
+                p.Vy += grav * dt;
+                p.X += p.Vx * dt;
+                p.Y += p.Vy * dt;
+                p.Vx *= 1f - Math.Min(0.9f, 1.2f * dt);
+                float k = p.Life / p.MaxLife;
+                int a = (int)(255f * (float)Math.Pow(k, 0.65));
+                if (a <= 2) continue;
+                float sz = p.Size * (0.55f + 0.45f * k);
+                using (var b = new SolidBrush(Color.FromArgb(Math.Min(255, a), p.Color)))
+                    g.FillEllipse(b, p.X - sz * 0.5f, p.Y - sz * 0.5f, sz, sz);
+            }
         }
 
         /// <summary>强调色：设置里开了「随封面取色」就跟着封面主色走，否则用主题青。</summary>
@@ -946,7 +1119,8 @@ namespace MVPlayerNative.UI
         {
             ModeMenuOpen = false;
             if (Panel != PanelKind.None) return;
-            if (Results.Count > 0) { Panel = PanelKind.Search; return; }
+            if (_searchMode == 0 && Results.Count > 0) { Panel = PanelKind.Search; return; }
+            if (_searchMode == 1 && PlaylistResults.Count > 0) { Panel = PanelKind.Search; return; }
             if (_searchBox != null && !string.IsNullOrWhiteSpace(_searchBox.Text)
                 && Query != _searchBox.Text)
             {
@@ -973,7 +1147,8 @@ namespace MVPlayerNative.UI
             }
             int bx = (int)Math.Round((r.X + 32) * s);
             int by = (int)Math.Round((r.Y + 7) * s);
-            int bw = Math.Max(1, (int)Math.Round((r.Width - 44) * s));
+            // 右侧 54px 留给「歌曲/歌单」模式胶囊，文字输入区不压胶囊
+            int bw = Math.Max(1, (int)Math.Round(Math.Max(40, r.Width - 44 - 54) * s));
             int bh = Math.Max(1, (int)Math.Round(20 * s));
             _searchBox.SetBounds(bx, by, bw, bh);
         }
@@ -2463,6 +2638,8 @@ namespace MVPlayerNative.UI
             Pen2.TextC(g, "‹", Pen2.Ui(22f), Hover(back) ? Theme.Text : Theme.TextSub, back);
             AddHit(back, delegate { View = Now != null ? ViewMode.Now : ViewMode.Home; }, "返回");
 
+            bool isFavList = OpenPlaylist != null && OpenPlaylist.Id == "local-fav";
+
             // 歌单封面（有则显示在标题左侧，没有则标题保持原位）
             float titleX = x + 34;
             float titleY = y - 2;
@@ -2480,15 +2657,28 @@ namespace MVPlayerNative.UI
                 titleY = y + 2;
             }
 
-            Pen2.Text(g, Pen2.Ellipsis(g, TracksTitle, Pen2.Ui(22f, FontStyle.Bold), r.Width - 420),
+            Pen2.Text(g, Pen2.Ellipsis(g, TracksTitle, Pen2.Ui(22f, FontStyle.Bold), Math.Max(120f, r.Width - (isFavList ? 520 : 420))),
                 Pen2.Ui(22f, FontStyle.Bold), Theme.Text, titleX, titleY);
-            Pen2.Text(g, Tracks.Count + " 首 · " + Theme.SourceLabel(OpenPlaylist != null ? OpenPlaylist.Source : ""),
+            Pen2.Text(g, Tracks.Count + " 首 · " + (isFavList ? "本地收藏" : Theme.SourceLabel(OpenPlaylist != null ? OpenPlaylist.Source : "")),
                 Pen2.Ui(12f), Theme.TextSub, titleX + 1, titleY + 30);
 
             // 右上角官方时钟叠加层（OfficialOverlay）固定在 y≈74、右缘 26，节拍脉冲点还会向左扩约 34px，
             // 与这两个头部按钮处于同一行。有启用的叠加层且没有抽屉面板时，把按钮组整体左移避让；
             // 没有叠加层（或面板打开、叠加层本就跳过）时保持原位置。
             float headShift = (MVPlayerNative.Core.PluginManager.HasOverlays && Panel == PanelKind.None) ? 84f : 0f;
+
+            // 本地收藏：导入到平台（生成网易云公开歌单，再给 QQ/酷狗/汽水 导入指引）
+            if (isFavList)
+            {
+                var importB = new Rectangle(r.Width - 346 - (int)headShift, (int)y + 2, 132, 34);
+                bool importHov = Hover(importB);
+                Color neBrand = Theme.SourceColor(Src.NetEase);
+                Pen2.FillRound(g, importB, 17, Theme.Alpha(neBrand, importHov ? 58 : 34));
+                Pen2.StrokeRound(g, importB, 17, Theme.Alpha(neBrand, importHov ? 170 : 96), 1f);
+                Pen2.TextC(g, "导入到平台", Pen2.Ui(11.5f, FontStyle.Bold),
+                    importHov ? Theme.Text : Theme.TextSoft, importB);
+                AddHit(importB, delegate { OpenPlaylistImportDialog(); }, "把本地收藏导入到四个平台");
+            }
 
             // 全部加入队列（右）
             var addAll = new Rectangle(r.Width - 96 - (int)headShift, (int)y + 2, 48, 34);
@@ -3194,7 +3384,17 @@ namespace MVPlayerNative.UI
             var box = new Rectangle(x, y, w, h);
 
             Pen2.Shadow(g, box, 14, (int)(120 * mt), 5);
-            Pen2.FillRound(g, box, 14, Color.FromArgb((int)(250 * mt), 12, 16, 26));
+            bool mmGlass = false;
+            if (St != null && St.Glass && _backBuf != null)
+            {
+                bool lightMm = (Theme.Bg.R + Theme.Bg.G + Theme.Bg.B) > 384;
+                Color mmTint = lightMm
+                    ? Theme.Blend(Theme.BgLift, Color.White, 0.38f)
+                    : Theme.Blend(Theme.SurfaceCapsule, Theme.BgLift, 0.32f);
+                mmGlass = PaintGlassSurface(g, "modemenu", box, 14, mmTint, 0f,
+                    lightMm ? 0.56f : 0.40f, Math.Max(0.05f, mt));
+            }
+            if (!mmGlass) Pen2.FillRound(g, box, 14, Color.FromArgb((int)(250 * mt), 12, 16, 26));
             Pen2.StrokeRound(g, box, 14, Theme.Alpha(Theme.Line, op), 1f);
             Pen2.TextL(g, "播放模式", Pen2.Ui(10.5f, FontStyle.Bold), Theme.Alpha(Theme.TextDim, op),
                 new RectangleF(box.X + 16, box.Y, 120, headH), 0f);
@@ -3247,7 +3447,18 @@ namespace MVPlayerNative.UI
             float x = VW / 2f - tw / 2f;
             float y = VH - Theme.PlayerH - Theme.PlayerBottomGap - 96;
             var r = new RectangleF(x, y, tw, 40);
-            Pen2.FillRound(g, r, 20, Color.FromArgb((int)(236 * a), 22, 28, 40));
+            // 液态玻璃 Toast；淡入透明度通过 opacity 传给玻璃插件，插件不可用时回退实底
+            bool toastGlass = false;
+            if (St != null && St.Glass && _backBuf != null)
+            {
+                bool lightToast = (Theme.Bg.R + Theme.Bg.G + Theme.Bg.B) > 384;
+                Color tTint = lightToast
+                    ? Theme.Blend(Theme.BgLift, Color.White, 0.34f)
+                    : Theme.Blend(Theme.SurfaceCapsule, Theme.BgLift, 0.30f);
+                toastGlass = PaintGlassSurface(g, "toast", Rectangle.Round(r), 20, tTint, 0f,
+                    lightToast ? 0.55f : 0.42f, Math.Max(0.05f, a));
+            }
+            if (!toastGlass) Pen2.FillRound(g, r, 20, Color.FromArgb((int)(236 * a), 22, 28, 40));
             Pen2.StrokeRound(g, r, 20, Color.FromArgb((int)(70 * a), 255, 255, 255), 1f);
             Pen2.TextC(g, ToastText, f, Color.FromArgb((int)(250 * a), 232, 236, 246), r);
         }
@@ -3257,7 +3468,17 @@ namespace MVPlayerNative.UI
             var f = Pen2.Ui(11f);
             float tw = g.MeasureString(text, f).Width + 20;
             var r = new RectangleF(anchor.X + anchor.Width / 2f - tw / 2f, anchor.Bottom + 8, tw, 26);
-            Pen2.FillRound(g, r, 13, Color.FromArgb(240, 22, 28, 40));
+            bool tipGlass = false;
+            if (St != null && St.Glass && _backBuf != null)
+            {
+                bool lightTip = (Theme.Bg.R + Theme.Bg.G + Theme.Bg.B) > 384;
+                Color tipTint = lightTip
+                    ? Theme.Blend(Theme.BgLift, Color.White, 0.36f)
+                    : Theme.Blend(Theme.SurfaceCapsule, Theme.BgLift, 0.32f);
+                tipGlass = PaintGlassSurface(g, "tip", Rectangle.Round(r), 13, tipTint, 0f,
+                    lightTip ? 0.56f : 0.42f);
+            }
+            if (!tipGlass) Pen2.FillRound(g, r, 13, Color.FromArgb(240, 22, 28, 40));
             Pen2.StrokeRound(g, r, 13, Theme.Line, 1f);
             Pen2.TextC(g, text, f, Theme.Text, r);
         }

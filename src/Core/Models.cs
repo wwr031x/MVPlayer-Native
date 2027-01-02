@@ -102,6 +102,9 @@ namespace MVPlayerNative.Core
 
         public System.Drawing.Image CoverImage;
 
+        /// <summary>歌单搜索结果跨平台合并后的来源列表（同一歌单名+作者在多个平台都有时用于画徽标组）。</summary>
+        public System.Collections.Generic.List<string> AllSources;
+
         public override string ToString() { return Name; }
     }
 

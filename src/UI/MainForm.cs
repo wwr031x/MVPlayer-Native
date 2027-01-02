@@ -15,7 +15,7 @@ using MVPlayerNative.Platforms;
 namespace MVPlayerNative.UI
 {
     internal enum ViewMode { Home, Now, Tracks, Plugin }
-    internal enum PanelKind { None, Preset, Queue, Playlist, Settings, Mixer, Login, Shelf, Search, Plugins }
+    internal enum PanelKind { None, Preset, Queue, Playlist, Settings, Mixer, Login, Shelf, Search, Plugins, Import }
 
     internal sealed partial class MainForm : Form, MVPlayerNative.Core.IPluginHost
     {
@@ -181,6 +181,20 @@ namespace MVPlayerNative.UI
         private readonly System.Windows.Forms.Timer _timer = new System.Windows.Forms.Timer();
         private TextBox _searchBox;
         private int _searchSeq;
+        // 搜索模式：0 = 歌曲 / 1 = 歌单（顶部搜索框右侧的小胶囊切换）
+        private int _searchMode;
+        public readonly List<Playlist> PlaylistResults = new List<Playlist>();
+        // 搜索历史面板快照 + 清空/删除时的「粒子飘散」粒子（对齐鸿蒙删除信息的粒子消散动效）
+        private Rectangle _histPanelRect;
+        private Rectangle _histRowsRect;
+        private readonly List<KeyValuePair<Rectangle, string>> _histRowSnaps = new List<KeyValuePair<Rectangle, string>>();
+        private sealed class HistParticle
+        {
+            public float X, Y, Vx, Vy, Life, MaxLife, Size;
+            public Color Color;
+        }
+        private readonly List<HistParticle> _histParticles = new List<HistParticle>();
+        private double _histParticleLast;
         private double _searchDebounce;
         private string _pendingQuery = "";
         private bool _dragSeek;
@@ -221,6 +235,10 @@ namespace MVPlayerNative.UI
         private DateTime _infinitePoolSavedAt = DateTime.MinValue;
         private bool _infiniteFetching;
         private DateTime _infiniteFetchAt = DateTime.MinValue;
+        // 无限听歌「下一首推荐」缓冲：随机模式下按交替节奏把本地算法推荐曲直接插到当前曲后面播放，
+        // 不再是只往 700 多首队列的尾巴追加（那样随机播放几乎永远抽不到）。
+        private readonly List<Song> _infiniteUpNext = new List<Song>();
+        private bool _infShuffleAlt = true;
         private int _failCount;
         private double _fade;
         private double _fadeTarget = 1;
@@ -676,6 +694,7 @@ namespace MVPlayerNative.UI
                         || _modeMenuAnim > 0.002f || _modeMenuAnim < 0.998f && ModeMenuOpen
                         || _eqDeviceAnim > 0.002f || _eqDeviceAnim < 0.998f && EqDevicePickerOpen
                         || _searchHistAnim > 0.002f || _searchHistAnim < 0.998f && _searchBox != null && _searchBox.Focused
+                        || _histParticles.Count > 0
                         || _railTL > 0.012f || _railTR > 0.012f
                         || _nyDynamic
                         || _barPressed || Math.Abs(_barPressT) > 0.0006f || Math.Abs(_barPressVel) > 0.003f
@@ -1809,7 +1828,7 @@ namespace MVPlayerNative.UI
                 _searchDebounce = 0;
                 Query = _pendingQuery;
                 if (string.IsNullOrWhiteSpace(Query)) ResetSearch();
-                else DoSearch(Query);
+                else { RememberSearch(Query); DoSearch(Query); }
                 e.SuppressKeyPress = true;
             }
             else if (e.KeyCode == Keys.Escape)
@@ -1828,12 +1847,13 @@ namespace MVPlayerNative.UI
         {
             _searchSeq++;
             Results.Clear();
+            PlaylistResults.Clear();
             Searching = false;
             ScrollResults = 0;
             if (Panel == PanelKind.Search) Panel = PanelKind.None;
         }
 
-        /// <summary>把已经通过「加歌曲」确认过的关键词写入搜索历史（去重、置顶、最多 10 条）。</summary>
+        /// <summary>把用户确认过的关键词写入搜索历史（去重、置顶、最多 20 条，持久化到 settings.json）。</summary>
         private void RememberSearch(string kw)
         {
             try
@@ -1843,14 +1863,28 @@ namespace MVPlayerNative.UI
                 if (St.History == null) St.History = new List<string>();
                 St.History.RemoveAll(delegate (string h) { return string.Equals(h, kw, StringComparison.OrdinalIgnoreCase); });
                 St.History.Insert(0, kw);
-                while (St.History.Count > 10) St.History.RemoveAt(St.History.Count - 1);
+                while (St.History.Count > 20) St.History.RemoveAt(St.History.Count - 1);
                 St.SaveThrottled();
             }
             catch { }
         }
 
+        /// <summary>搜索模式切换：歌曲 ⇄ 歌单。已有搜索结果时立刻按新模式重搜。</summary>
+        public void ToggleSearchMode()
+        {
+            _searchMode = _searchMode == 0 ? 1 : 0;
+            Results.Clear();
+            PlaylistResults.Clear();
+            ScrollResults = 0;
+            if (Panel == PanelKind.Search) Panel = PanelKind.None;
+            Invalidate();
+            if (!string.IsNullOrWhiteSpace(Query)) DoSearch(Query);
+            else Toast(_searchMode == 1 ? "搜索模式：歌单（输入关键词搜公开歌单）" : "搜索模式：歌曲");
+        }
+
         public async void DoSearch(string kw)
         {
+            if (_searchMode == 1) { DoPlaylistSearch(kw); return; }
             EnableCoverLoading("发起搜索");
             int seq = ++_searchSeq;
             Log.Info("搜索开始「" + kw + "」src=" + SrcTab);
@@ -1959,6 +1993,127 @@ namespace MVPlayerNative.UI
                 Log.Warn("搜索失败：" + ex.Message);
                 Toast("搜索失败：" + ex.Message);
             }
+        }
+
+        /// <summary>歌单搜索（搜索模式=歌单）：四个平台并发、流式合并，按 平台轮流 排列；
+        /// 同名同作者的歌单跨平台合并来源徽标（AllSources），点一行直接打开歌单曲目页。</summary>
+        private async void DoPlaylistSearch(string kw)
+        {
+            EnableCoverLoading("发起歌单搜索");
+            int seq = ++_searchSeq;
+            Log.Info("歌单搜索开始「" + kw + "」src=" + SrcTab);
+            Searching = true;
+            Results.Clear();
+            PlaylistResults.Clear();
+            ScrollResults = 0;
+            Panel = PanelKind.Search;
+            ModeMenuOpen = false;
+            try
+            {
+                var srcList = new List<string>();
+                if (SrcTab == null || SrcTab == Src.All)
+                {
+                    foreach (var s0 in Src.Searchable) srcList.Add(s0);
+                }
+                else srcList.Add(SrcTab);
+
+                var parts = new Dictionary<string, List<Playlist>>();
+                var tasks = new List<Task>();
+                int arrived = 0;
+                foreach (var s0 in srcList)
+                {
+                    string cap = s0;
+                    tasks.Add(Task.Run(async delegate
+                    {
+                        List<Playlist> got = null;
+                        try { got = await Agg.SearchPlaylistsAsync(cap, kw, 10, CancellationToken.None).ConfigureAwait(false); }
+                        catch { }
+                        lock (parts)
+                        {
+                            if (!parts.ContainsKey(cap)) parts[cap] = got ?? new List<Playlist>();
+                            arrived++;
+                        }
+                    }));
+                }
+
+                while (true)
+                {
+                    await Task.Delay(60);
+                    if (seq != _searchSeq) return;
+                    var ready = new List<List<Playlist>>();
+                    lock (parts)
+                    {
+                        foreach (var s0 in srcList)
+                        {
+                            List<Playlist> one;
+                            if (parts.TryGetValue(s0, out one) && one != null && one.Count > 0) ready.Add(one);
+                        }
+                    }
+                    if (ready.Count > 0)
+                    {
+                        var merged = MergePlaylistResults(ready);
+                        PlaylistResults.Clear();
+                        PlaylistResults.AddRange(merged);
+                        try { LoadPlaylistCovers(PlaylistResults.ToArray()); } catch { }
+                        Invalidate();
+                    }
+                    bool done;
+                    lock (parts) { done = (arrived >= srcList.Count); }
+                    if (done) break;
+                }
+                if (seq != _searchSeq) return;
+                Searching = false;
+                if (PlaylistResults.Count == 0) Toast("没有找到歌单「" + kw + "」");
+                else { try { LoadPlaylistCovers(PlaylistResults.ToArray()); } catch { } }
+                Invalidate();
+            }
+            catch (Exception ex)
+            {
+                if (seq != _searchSeq) return;
+                Searching = false;
+                Log.Warn("歌单搜索失败：" + ex.Message);
+                Toast("歌单搜索失败：" + ex.Message);
+            }
+        }
+
+        private static List<Playlist> MergePlaylistResults(List<List<Playlist>> lists)
+        {
+            var merged = new List<Playlist>();
+            var groups = new Dictionary<string, List<string>>();
+            var index = new Dictionary<string, Playlist>();
+            int mx = 0;
+            foreach (var l in lists) if (l.Count > mx) mx = l.Count;
+            for (int i = 0; i < mx; i++)
+            {
+                foreach (var l in lists)
+                {
+                    if (i >= l.Count) continue;
+                    var pl = l[i];
+                    if (pl == null || string.IsNullOrEmpty(pl.Id)) continue;
+                    string plName = (pl.Name ?? "").Trim().ToLowerInvariant();
+                    string plCreator = (pl.Creator ?? "").Trim().ToLowerInvariant();
+                    // 作者为空的（如汽水搜索结果只有 owner_id）不做跨平台合并，按来源+id 独立成条，
+                    // 否则同名不同人的歌单会被错误合并掉。
+                    string gkey = plCreator.Length == 0
+                        ? (pl.Source + "\u0001" + pl.Id)
+                        : (plName + "\u0001" + plCreator);
+                    Playlist exist;
+                    if (index.TryGetValue(gkey, out exist))
+                    {
+                        List<string> srcs;
+                        if (!groups.TryGetValue(gkey, out srcs)) { srcs = new List<string>(); groups[gkey] = srcs; }
+                        if (!srcs.Contains(pl.Source)) srcs.Add(pl.Source);
+                        if (exist.AllSources == null) exist.AllSources = new List<string>(srcs);
+                        else exist.AllSources = new List<string>(srcs);
+                        continue;
+                    }
+                    pl.AllSources = new List<string> { pl.Source };
+                    index[gkey] = pl;
+                    groups[gkey] = pl.AllSources;
+                    merged.Add(pl);
+                }
+            }
+            return merged;
         }
 
         // ================= 主页 =================
@@ -3481,6 +3636,19 @@ namespace MVPlayerNative.UI
                 if (LocalRecommender.InfiniteEnabled)
                 {
                     try { EnsureInfiniteBuffer(); } catch { }
+                    // 随机模式下旧逻辑只会从 700 多首队列里随机抽，追加到队尾的推荐几乎永远抽不到，
+                    // 所以「无限听歌」看起来完全没生效。现在默认交替：一首本地算法推荐 → 一首队列随机。
+                    if (_infShuffleAlt)
+                    {
+                        Song rec = TakeInfiniteNext();
+                        if (rec != null)
+                        {
+                            _infShuffleAlt = false;
+                            PlayInfiniteNext(rec);
+                            return;
+                        }
+                    }
+                    _infShuffleAlt = true;
                 }
                 if (Queue.Count == 1) { StartPlay(Queue[0]); return; }
                 int r;
@@ -3592,6 +3760,8 @@ namespace MVPlayerNative.UI
             EnsureInfiniteExtraLoaded();
             if (PurgeRejectedAutoQueue() && Queue.Count == 0) return;
             if (QueueIndex >= Queue.Count) QueueIndex = Queue.Count - 1;
+            // 同步补满「下一首推荐」缓冲（随机模式交替插播靠它生效）
+            try { FillInfiniteUpNext(6); } catch { }
 
             const int target = 12;
             int after = Queue.Count - 1 - QueueIndex;
@@ -3719,6 +3889,115 @@ namespace MVPlayerNative.UI
 
             // 补得不够（首次使用/候选池只有每日推荐/口味不匹配）时，后台按喜欢的歌手补充候选
             if (added < need) StartInfiniteDiscovery();
+        }
+
+        /// <summary>把本地推荐算法的结果预取到「下一首推荐」缓冲：<paramref name="want"/> 首。
+        /// 只排除队列里已有的、最近听过的、自动推荐过的、明确不喜欢的歌，保证随机模式插播的都是新推荐。</summary>
+        private void FillInfiniteUpNext(int want)
+        {
+            if (!LocalRecommender.InfiniteEnabled) return;
+            if (want <= 0) want = 6;
+            EnsureInfiniteExtraLoaded();
+            int guard = 0;
+            while (_infiniteUpNext.Count < want && guard++ < 2)
+            {
+                if (_infiniteExtra.Count < 60) StartInfiniteDiscovery();
+                var exclude = new HashSet<string>();
+                foreach (var q in Queue)
+                    if (q != null && !string.IsNullOrEmpty(q.Key)) exclude.Add(q.Key);
+                if (Now != null && !string.IsNullOrEmpty(Now.Key)) exclude.Add(Now.Key);
+                foreach (var u in _infiniteUpNext)
+                    if (u != null && !string.IsNullOrEmpty(u.Key)) exclude.Add(u.Key);
+                try
+                {
+                    var recent = LocalRecommender.RecentKeys;
+                    int lim = Math.Min(12, recent.Count);
+                    for (int i = 0; i < lim; i++)
+                        if (!string.IsNullOrEmpty(recent[i])) exclude.Add(recent[i]);
+                }
+                catch { }
+
+                var extra = new List<Song>(_infiniteExtra);
+                List<Song> recs = null;
+                try { recs = LocalRecommender.Recommend(want * 3 + 12, Now, Queue, St.Favorites, extra, exclude); }
+                catch (Exception ex) { Log.Warn("无限推荐失败：" + ex.Message); }
+                if (recs == null || recs.Count == 0) break;
+
+                var softSeen = new HashSet<string>();
+                foreach (var q in Queue)
+                {
+                    if (q == null) continue;
+                    string sk = LocalRecommender.SongSoftKey(q);
+                    if (!string.IsNullOrEmpty(sk)) softSeen.Add(sk);
+                }
+                foreach (var u in _infiniteUpNext)
+                {
+                    if (u == null) continue;
+                    string sk = LocalRecommender.SongSoftKey(u);
+                    if (!string.IsNullOrEmpty(sk)) softSeen.Add(sk);
+                }
+                int added = 0;
+                foreach (var cand in recs)
+                {
+                    if (_infiniteUpNext.Count >= want) break;
+                    if (cand == null || string.IsNullOrEmpty(cand.Key)) continue;
+                    if (exclude.Contains(cand.Key)) continue;
+                    if (LocalRecommender.IsBlockedCandidate(cand)) continue;
+                    string soft = LocalRecommender.SongSoftKey(cand);
+                    if (soft.Length > 0 && !softSeen.Add(soft)) continue;
+                    _infiniteUpNext.Add(cand);
+                    exclude.Add(cand.Key);
+                    added++;
+                }
+                Log.Info("无限听歌：预取推荐 " + added + " 首（下一首推荐缓冲 " + _infiniteUpNext.Count + " 首）");
+                if (added == 0) break;
+            }
+        }
+
+        /// <summary>取出一首已经预选好的本地算法推荐曲（缓冲空时现场补一次）。</summary>
+        private Song TakeInfiniteNext()
+        {
+            try
+            {
+                if (_infiniteUpNext.Count == 0) FillInfiniteUpNext(6);
+                if (_infiniteUpNext.Count == 0) return null;
+                Song s = _infiniteUpNext[0];
+                _infiniteUpNext.RemoveAt(0);
+                // 先标记「自动推荐」再补缓冲，避免刚取出的这首在补货时又被 Recommend 原样推回来
+                try { LocalRecommender.MarkAutoAdded(s); } catch { }
+                try { FillInfiniteUpNext(6); } catch { }
+                return s;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>把推荐曲插到当前曲后面立刻播放（Prev 还能回到刚才那首，队列顺序不乱）。</summary>
+        private void PlayInfiniteNext(Song rec)
+        {
+            if (rec == null || string.IsNullOrEmpty(rec.Key)) return;
+            for (int i = 0; i < Queue.Count; i++)
+            {
+                if (Queue[i] != null && Queue[i].Key == rec.Key)
+                {
+                    QueueIndex = i;
+                    StartPlay(Queue[i]);
+                    return;
+                }
+            }
+            int at = Math.Max(0, Math.Min(QueueIndex + 1, Queue.Count));
+            Queue.Insert(at, rec);
+            try { LocalRecommender.MarkAutoAdded(rec); } catch { }
+            try
+            {
+                St.Queue.Clear();
+                foreach (var q in Queue) St.Queue.Add(q);
+                St.SaveThrottled();
+            }
+            catch { }
+            QueueIndex = at;
+            Log.Info("无限听歌：插播本地推荐「" + rec.Name + " - " + rec.ArtistText + "」");
+            Toast("∞ 无限听歌推荐：" + rec.Name + " - " + rec.ArtistText);
+            StartPlay(rec);
         }
 
         /// <summary>
@@ -3899,13 +4178,15 @@ namespace MVPlayerNative.UI
                 // 开启瞬间就强制补一批并把队列滚到底，让用户立刻看到“列表在变长”
                 try
                 {
+                    _infShuffleAlt = true;
                     EnsureInfiniteBuffer(true);
+                    FillInfiniteUpNext(8);   // 提前选好下一批推荐曲，随机模式下一首播完就交替插播
                     if (_infiniteExtra.Count < 60) StartInfiniteDiscovery();   // 候选池不足时按喜欢的歌手后台扩充
                     if (Panel == PanelKind.Queue)
                         ScrollQueue = Math.Max(0, Queue.Count - _queueVisibleRows);
                 }
                 catch { }
-                Toast("无限听歌已开启：队列会持续追加推荐歌曲（Ctrl+I 关闭）");
+                Toast("无限听歌已开启：随机播放会交替插播本地算法推荐曲（Ctrl+I 关闭）");
             }
             else
             {

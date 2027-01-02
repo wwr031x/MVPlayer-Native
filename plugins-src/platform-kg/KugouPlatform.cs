@@ -9,7 +9,7 @@ using MVPlayerNative.Core;
 
 namespace MVPlayerNative.Platforms
 {
-    public sealed class KugouPlatform : IPlatform, IDailySource, IQrLoginProvider, MVPlayerNative.Platforms.ILogoutAware
+    public sealed class KugouPlatform : IPlatform, IDailySource, IQrLoginProvider, IPlaylistSearchProvider, MVPlayerNative.Platforms.ILogoutAware
     {
         private const string KgRef = "https://www.kugou.com/";
         private const string MRef = "https://m.kugou.com/";
@@ -19,6 +19,9 @@ namespace MVPlayerNative.Platforms
         private readonly NetSession _net;
         private readonly Settings _st;
         private string _loadedCookie;
+        private readonly object _cookieLock = new object();
+        /// <summary>扫码轮询连续异常计数：网络/接口连续报错时及时转 Failed，别让宿主一直空转。</summary>
+        private int _qrErrStreak;
 
         public KugouPlatform(Settings st)
         {
@@ -34,20 +37,25 @@ namespace MVPlayerNative.Platforms
         private void EnsureCookie()
         {
             string raw = RawCookie;
-            if (string.IsNullOrEmpty(raw) || raw == _loadedCookie) return;
-            try
+            if (string.IsNullOrEmpty(raw)) return;
+            raw = raw.Trim();
+            lock (_cookieLock)
             {
-                _net.LoadCookies(raw, "kugou.com");
-                _net.LoadCookies(raw, "login-user.kugou.com");
-                _loadedCookie = raw;
+                if (raw == _loadedCookie) return;
+                try
+                {
+                    _net.LoadCookies(raw, "kugou.com");
+                    _net.LoadCookies(raw, "login-user.kugou.com");
+                    _loadedCookie = raw;
+                }
+                catch (Exception ex) { Log.Warn("酷狗 cookie 加载失败：" + ex.Message); }
             }
-            catch (Exception ex) { Log.Warn("酷狗 cookie 加载失败：" + ex.Message); }
         }
 
         /// <summary>用户退出登录：清掉内存里的 Cookie 与缓存标记，避免刷新时又带着旧登录态。</summary>
         public void OnLoggedOut()
         {
-            _loadedCookie = null;
+            lock (_cookieLock) { _loadedCookie = null; }
             _net.ClearCookies();
         }
 
@@ -114,7 +122,8 @@ namespace MVPlayerNative.Platforms
                          "&page=1&pagesize=" + limit +
                          "&platform=WebFilter&userid=0&clientver=2000&iscorrection=1&privilege_filter=0&filter=10";
             string text;
-            try { text = await _net.GetAsync(url, KgRef).ConfigureAwait(false); }
+            try { text = await KgHttp.GetAsync(url, RawCookie, KgRef, 6000, 2, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return list; }
             catch (Exception ex) { Log.Warn("酷狗搜索失败：" + ex.Message); return list; }
 
             var j = J.Parse(text);
@@ -159,6 +168,46 @@ namespace MVPlayerNative.Platforms
                 s.Fee = (priv >= 10 && priv != 0) ? 1 : 0;
                 list.Add(s);
             }
+            return list;
+        }
+
+        /// <summary>歌单搜索（mobiles 公开歌单搜索，匿名可用）。</summary>
+        public async Task<List<Playlist>> SearchPlaylistsAsync(string keyword, int limit, CancellationToken ct)
+        {
+            var list = new List<Playlist>();
+            if (string.IsNullOrEmpty(keyword)) return list;
+            if (limit <= 0) limit = 12;
+            EnsureCookie();
+
+            string url = "https://mobiles.kugou.com/api/v3/search/special?format=json&keyword=" +
+                         Uri.EscapeDataString(keyword) + "&page=1&pagesize=" + limit + "&showtype=1";
+            string text = null;
+            try { text = await KgHttp.GetAsync(url, RawCookie, MRef, 6000, 2, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return list; }
+            catch (Exception ex) { Log.Warn("酷狗歌单搜索失败：" + ex.Message); return list; }
+            if (string.IsNullOrEmpty(text) || text.TrimStart().Length == 0 || text.TrimStart()[0] != '{') return list;
+
+            J j;
+            try { j = J.Parse(text); }
+            catch (Exception ex) { Log.Warn("酷狗歌单搜索解析失败：" + ex.Message); return list; }
+            foreach (var it in j.At("data.info").Items)
+            {
+                var pl = new Playlist();
+                pl.Source = MVPlayerNative.Core.Src.Kugou;
+                pl.Id = it.Str("specialid");
+                if (string.IsNullOrEmpty(pl.Id)) continue;
+                pl.Name = it.Str("specialname");
+                if (string.IsNullOrEmpty(pl.Name)) continue;
+                string img = it.Str("imgurl");
+                if (!string.IsNullOrEmpty(img)) img = img.Replace("{size}", "240");
+                pl.PicUrl = img;
+                pl.TrackCount = (int)it.Long("songcount");
+                pl.Creator = it.Str("nickname");
+                pl.Kind = "search";
+                list.Add(pl);
+                if (list.Count >= limit) break;
+            }
+            Log.Info("[kg] 歌单搜索 playlists=" + list.Count);
             return list;
         }
 
@@ -219,23 +268,62 @@ namespace MVPlayerNative.Platforms
 
             string uid = UserId();
             string token = Uri.EscapeDataString(Token());
-            string lastErr = "";
-            foreach (var hash in KgCandidateHashes(song))
+            // 候选 hash（SQ/Super/HQ/主 hash 最多 5 个）并行问：以前串行每个 1 次往返，
+            // 碰到失效高音质 hash 要把 5 次超时全等完；并行后最坏只等 1 个超时，结果仍按优先级取。
+            List<string> cands = KgCandidateHashes(song);
+            var tasks = new Task<KgResolveResult>[cands.Count];
+            for (int i = 0; i < cands.Count; i++)
+                tasks[i] = ResolveOneHashAsync(cands[i], uid, token, ct);
+            KgResolveResult[] results;
+            try { results = await Task.WhenAll(tasks).ConfigureAwait(false); }
+            catch (Exception ex)
             {
                 if (ct.IsCancellationRequested) return false;
+                Log.Warn("酷狗取地址异常：" + ex.Message);
+                return false;
+            }
+
+            string lastErr = "";
+            for (int i = 0; i < results.Length; i++)
+            {
+                var r = results[i];
+                if (r == null) continue;
+                if (!string.IsNullOrEmpty(r.Stream))
+                {
+                    song.StreamUrl = r.Stream;
+                    song.Referer = MRef;
+                    song.Cookie = RawCookie;
+                    song.Quality = KgQualityLabel(r.BitRate, r.Ext);
+                    string hash = r.Hash ?? "";
+                    Log.Info("[kg] 取流 hash=" + (hash.Length > 8 ? hash.Substring(0, 8) : hash)
+                             + "… bitRate=" + r.BitRate + " ext=" + r.Ext + " → " + song.Quality);
+                    return true;
+                }
+                if (string.IsNullOrEmpty(lastErr) && !string.IsNullOrEmpty(r.Err)) lastErr = r.Err;
+            }
+            Log.Warn("酷狗返回空播放地址" + (string.IsNullOrEmpty(lastErr) ? "" : "：" + lastErr));
+            return false;
+        }
+
+        private sealed class KgResolveResult
+        {
+            public string Hash;
+            public string Stream;
+            public long BitRate;
+            public string Ext;
+            public string Err;
+        }
+
+        private async Task<KgResolveResult> ResolveOneHashAsync(string hash, string uid, string token, CancellationToken ct)
+        {
+            var r = new KgResolveResult();
+            r.Hash = hash;
+            try
+            {
                 string key = Md5Hex(hash + "kgcloud");
                 string url = "https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=" + hash +
                              "&key=" + key + "&userid=" + uid + "&token=" + token;
-                string text;
-                try { text = await _net.GetAsync(url, MRef, null, ct).ConfigureAwait(false); }
-                catch (Exception ex)
-                {
-                    if (ct.IsCancellationRequested) return false;
-                    lastErr = ex.Message;
-                    Log.Warn("酷狗取地址失败：" + ex.Message);
-                    continue;
-                }
-
+                string text = await KgHttp.GetAsync(url, RawCookie, MRef, 3500, 1, ct).ConfigureAwait(false);
                 var j = J.Parse(text);
                 string stream = j.Str("url");
                 if (string.IsNullOrEmpty(stream))
@@ -248,22 +336,16 @@ namespace MVPlayerNative.Platforms
                 }
                 if (string.IsNullOrEmpty(stream))
                 {
-                    lastErr = j.Str("error");
-                    continue;
+                    r.Err = j.Str("error");
+                    return r;
                 }
-
-                long br = j.Long("bitRate");
-                string ext = j.Str("extName");
-                song.StreamUrl = stream;
-                song.Referer = MRef;
-                song.Cookie = RawCookie;
-                song.Quality = KgQualityLabel(br, ext);
-                Log.Info("[kg] 取流 hash=" + (hash.Length > 8 ? hash.Substring(0, 8) : hash)
-                         + "… bitRate=" + br + " ext=" + ext + " → " + song.Quality);
-                return true;
+                r.Stream = stream;
+                r.BitRate = j.Long("bitRate");
+                r.Ext = j.Str("extName");
             }
-            Log.Warn("酷狗返回空播放地址" + (string.IsNullOrEmpty(lastErr) ? "" : "：" + lastErr));
-            return false;
+            catch (OperationCanceledException) { r.Err = "已取消"; }
+            catch (Exception ex) { r.Err = ex.Message; }
+            return r;
         }
 
         // ------------------------------------------------------------ 歌词
@@ -291,8 +373,9 @@ namespace MVPlayerNative.Platforms
             for (int ci = 0; ci < cands.Count && id == null; ci++)
             {
                 string text;
-                try { text = await _net.GetAsync(cands[ci], KgRef, null, ct).ConfigureAwait(false); }
-                catch (Exception ex) { if (!ct.IsCancellationRequested) Log.Warn("酷狗歌词搜索失败：" + ex.Message); continue; }
+                try { text = await KgHttp.GetAsync(cands[ci], RawCookie, KgRef, 3500, 1, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { return null; }
+                catch (Exception ex) { Log.Warn("酷狗歌词搜索失败：" + ex.Message); continue; }
                 var j = J.Parse(text);
                 long st = j.Long("status");
                 if (st != 0 && st != 200) continue;
@@ -306,8 +389,9 @@ namespace MVPlayerNative.Platforms
             string dl = "https://lyrics.kugou.com/download?ver=1&client=pc&id=" + id +
                         "&accesskey=" + Uri.EscapeDataString(access) + "&fmt=lrc&charset=utf8";
             string res;
-            try { res = await _net.GetAsync(dl, KgRef, null, ct).ConfigureAwait(false); }
-            catch (Exception ex) { if (!ct.IsCancellationRequested) Log.Warn("酷狗歌词下载失败：" + ex.Message); return null; }
+            try { res = await KgHttp.GetAsync(dl, RawCookie, KgRef, 3500, 1, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return null; }
+            catch (Exception ex) { Log.Warn("酷狗歌词下载失败：" + ex.Message); return null; }
 
             var jj = J.Parse(res);
             string b64 = jj.Str("content");
@@ -336,20 +420,28 @@ namespace MVPlayerNative.Platforms
                 return list;
             }
 
-            // 只走 /plist/index/<uid>：/plist/list 实测返回 692KB HTML（不是 JSON），白白等 2.5 秒
+            // 先 /plist/list/<uid>，空了再退 /plist/index/<uid>（两个包结构都兼容，见 docs/api-kg-qs.md §2.4.3）
             string[] urls = new string[]
             {
+                "https://m.kugou.com/plist/list/" + uid + "?json=true",
                 "https://m.kugou.com/plist/index/" + uid + "?json=true"
             };
+            string lastText = null, lastUrl = null;
             for (int i = 0; i < urls.Length && list.Count == 0; i++)
             {
+                if (ct.IsCancellationRequested) break;
                 string text;
-                try { text = await _net.GetAsync(urls[i], KgMobileRef, null, ct).ConfigureAwait(false); }
-                catch (Exception ex) { if (!ct.IsCancellationRequested) Log.Warn("酷狗歌单 " + (i + 1) + "/2 失败：" + ex.Message); continue; }
+                try { text = await KgHttp.GetAsync(urls[i], RawCookie, KgMobileRef, 12000, 2, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+                catch (Exception ex) { Log.Warn("酷狗歌单 " + (i + 1) + "/" + urls.Length + " 失败：" + ex.Message); continue; }
+                lastText = text;
+                lastUrl = urls[i];
                 try { list = ParseKgPlaylists(text); }
                 catch (Exception ex) { Log.Warn("酷狗歌单解析失败：" + ex.Message); }
             }
-            if (list.Count == 0) Log.Warn("酷狗我的歌单：接口返回空（未登录，或该账号没有公开歌单）");
+            if (list.Count == 0)
+                Log.Warn("酷狗我的歌单：接口返回空（未登录，或该账号没有公开歌单）uid=" + uid + " url=" + (lastUrl ?? "-")
+                         + " 原文前 160：" + (string.IsNullOrEmpty(lastText) ? "(null)" : lastText.Substring(0, Math.Min(160, lastText.Length))));
             else Log.Info("酷狗我的歌单 " + list.Count + " 个");
             return list;
         }
@@ -357,6 +449,7 @@ namespace MVPlayerNative.Platforms
         private static List<Playlist> ParseKgPlaylists(string text)
         {
             var list = new List<Playlist>();
+            if (string.IsNullOrEmpty(text)) return list;
             var j = J.Parse(text);
             // {list:{list:{info}},total} 或 {plist:{list:{info}},total}
             var arr = j.At("list.list.info");
@@ -365,13 +458,16 @@ namespace MVPlayerNative.Platforms
             int total = (int)j.At("list.list.total").Long();
             if (total == 0) total = (int)j.At("plist.list.total").Long();
 
-            // 坑：uid 不存在时接口静默回退成「全站热门 600 个」，firstId 固定 3900117
-            var first = arr.ItemsList();            if (total == 600 && first.Count > 0)
+            // 坑：uid 不存在时接口静默回退成「全站热门 600 个」（一页 30 条、每条播放量动辄上千万）。
+            // 首页 id 会变（3900117 → 3823475 …），所以不能写死 id：用 total>=600 且首条播放量离谱 来识别。
+            var first = arr.ItemsList();
+            if (total >= 600 && first.Count >= 30)
             {
-                string fid = PickId(first[0]);
-                if (fid == "3900117")
+                long hot = first[0].Long("playcount");
+                if (hot >= 1000000)
                 {
-                    Log.Warn("酷狗我的歌单：uid 未被识别（返回的是全站热门），已丢弃");
+                    Log.Warn("酷狗我的歌单：uid 未被识别（返回的是全站热门 first=" + PickId(first[0]) +
+                             " playcount=" + hot + "），已丢弃");
                     return list;
                 }
             }
@@ -452,7 +548,8 @@ namespace MVPlayerNative.Platforms
                 string url = "https://mobiles.kugou.com/api/v3/special/song?specialid=" +
                              Uri.EscapeDataString(pl.Id) + "&page=" + page + "&pagesize=" + per + "&plat=0&version=8000&area_code=1&mid=1";
                 string text;
-                try { text = await _net.GetAsync(url, KgRef).ConfigureAwait(false); }
+                try { text = await KgHttp.GetAsync(url, RawCookie, KgRef, 12000, 2, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
                 catch (Exception ex) { Log.Warn("酷狗歌单曲目第 " + page + " 页失败：" + ex.Message); break; }
 
                 var j = J.Parse(text);
@@ -522,8 +619,9 @@ namespace MVPlayerNative.Platforms
             string text;
             try
             {
-                text = await _net.GetAsync("https://m.kugou.com/?json=true", KgMobileRef).ConfigureAwait(false);
+                text = await KgHttp.GetAsync("https://m.kugou.com/?json=true", RawCookie, KgMobileRef, 12000, 2, ct).ConfigureAwait(false);
             }
+            catch (OperationCanceledException) { return songs; }
             catch (Exception ex) { Log.Warn("酷狗每日推荐首页失败：" + ex.Message); return songs; }
 
             var j = J.Parse(text);
@@ -657,6 +755,7 @@ namespace MVPlayerNative.Platforms
         async Task<string> IQrLoginProvider.CreateQrAsync(CancellationToken ct)
         {
             _qrKey = null;
+            _qrErrStreak = 0;
             try
             {
                 var par = QrBaseParams();
@@ -666,7 +765,7 @@ namespace MVPlayerNative.Platforms
                 par["qrcode_txt"] = KgQrTxt;
                 par["signature"] = KgSign(par);
                 string url = "https://login-user.kugou.com/v2/qrcode?" + KgQuery(par);
-                string text = await _net.GetAsync(url, "https://www.kugou.com/").ConfigureAwait(false);
+                string text = await _net.GetAsync(url, "https://www.kugou.com/", null, ct).ConfigureAwait(false);
                 var j = J.Parse(text);
                 long ec = j.Long("error_code");
                 if (ec != 0)
@@ -696,10 +795,17 @@ namespace MVPlayerNative.Platforms
                 par["dev"] = "-";
                 par["signature"] = KgSign(par);
                 string url = "https://login-user.kugou.com/v2/get_userinfo_qrcode?" + KgQuery(par);
-                string text = await _net.GetAsync(url, "https://www.kugou.com/").ConfigureAwait(false);
+                string text = await _net.GetAsync(url, "https://www.kugou.com/", null, ct).ConfigureAwait(false);
                 var j = J.Parse(text);
                 long ec = j.Long("error_code");
-                if (ec != 0) { Log.Warn("酷狗扫码轮询 error_code=" + ec); return QrState.Waiting; }
+                if (ec != 0)
+                {
+                    // 以前 error_code 非 0 永远回 Waiting：二维码 session 失效 / 风控时宿主会一直空转轮询。
+                    _qrErrStreak++;
+                    Log.Warn("酷狗扫码轮询 error_code=" + ec + "（连续 " + _qrErrStreak + " 次）");
+                    return _qrErrStreak >= 6 ? QrState.Failed : QrState.Waiting;
+                }
+                _qrErrStreak = 0;
                 var d = j.At("data");
                 int st = (int)d.Long("status");
                 if (st == 1) return QrState.Waiting;
@@ -723,10 +829,12 @@ namespace MVPlayerNative.Platforms
                 }
                 return QrState.Waiting;
             }
+            catch (OperationCanceledException) { return QrState.Waiting; }
             catch (Exception ex)
             {
-                Log.Warn("酷狗扫码轮询异常：" + ex.Message);
-                return QrState.Waiting;
+                _qrErrStreak++;
+                Log.Warn("酷狗扫码轮询异常：" + ex.Message + "（连续 " + _qrErrStreak + " 次）");
+                return _qrErrStreak >= 8 ? QrState.Failed : QrState.Waiting;
             }
         }
 
@@ -752,7 +860,7 @@ namespace MVPlayerNative.Platforms
                 _net.LoadCookies(cookie, "www.kugou.com");
                 _net.LoadCookies(cookie, "m.kugou.com");
                 _net.LoadCookies(cookie, "login-user.kugou.com");
-                _loadedCookie = cookie;
+                lock (_cookieLock) { _loadedCookie = cookie; }
             }
             catch (Exception ex) { Log.Warn("酷狗 cookie 加载失败：" + ex.Message); }
 

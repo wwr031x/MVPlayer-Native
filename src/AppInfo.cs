@@ -6,9 +6,9 @@ using System.Reflection;
 [assembly: AssemblyDescription("第三方音乐播放器：四个平台汇成一张歌单")]
 [assembly: AssemblyCompany("MVPlayer")]
 [assembly: AssemblyCopyright("Copyright © 2026 MVPlayer")]
-[assembly: AssemblyVersion("1.0.12.0")]
-[assembly: AssemblyFileVersion("1.0.12.0")]
-[assembly: AssemblyInformationalVersion("1.0.12")]
+[assembly: AssemblyVersion("1.0.13.0")]
+[assembly: AssemblyFileVersion("1.0.13.0")]
+[assembly: AssemblyInformationalVersion("1.0.13")]
 
 namespace MVPlayerNative
 {
@@ -16,7 +16,7 @@ namespace MVPlayerNative
     internal static class AppInfo
     {
         /// <summary>对外版本号，形如 1.0.9。</summary>
-        public const string Version = "1.0.12";
+        public const string Version = "1.0.13";
 
         /// <summary>渠道标记：正式版 / 测试版。</summary>
         public const string Channel = "测试版";

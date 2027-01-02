@@ -974,7 +974,9 @@ namespace MVPlayerNative.Player
             _autoOrder.Clear();
             _rejected.Clear();
             if (!File.Exists(HistPath)) return;
-            var j = J.Parse(File.ReadAllText(HistPath, Encoding.UTF8));
+            string rawHist = File.ReadAllText(HistPath, Encoding.UTF8);
+            if (string.IsNullOrEmpty(rawHist) || rawHist.Trim().Length == 0) return;
+            var j = J.Parse(rawHist);
 
             foreach (var it in j.At("stats").Items)
             {
@@ -1073,7 +1075,22 @@ namespace MVPlayerNative.Player
                 root["recent"] = recent;
                 root["auto"] = auto;
                 root["rejected"] = rejected;
-                File.WriteAllText(HistPath, J.ToJson(root), new UTF8Encoding(false));
+                // 原子写：先写临时文件再替换。以前直接 WriteAllText 覆盖，进程中途退出/被杀时
+                // 会把 playhistory.json 截成 0 字节（用户机器上实测 0 字节 → 播放历史、自动推荐标记、
+                // 不喜欢记录全部丢失，本地算法只剩收藏可用，推荐当然「没用」）。
+                string json = J.ToJson(root);
+                string tmp = HistPath + ".tmp";
+                File.WriteAllText(tmp, json, new UTF8Encoding(false));
+                try
+                {
+                    if (File.Exists(HistPath)) File.Replace(tmp, HistPath, null);
+                    else File.Move(tmp, HistPath);
+                }
+                catch
+                {
+                    try { File.Copy(tmp, HistPath, true); File.Delete(tmp); }
+                    catch { }
+                }
             }
             catch (Exception ex) { Log.Warn("播放历史保存失败：" + ex.Message); }
         }

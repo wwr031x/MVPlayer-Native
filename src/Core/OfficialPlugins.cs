@@ -54,7 +54,7 @@ namespace MVPlayerNative.Core
             new OfficialPluginInfo(
                 "muse-viz", "MuseViz.dll", "沉浸舞台 · Muse", "可视化",
                 "Mineradio 封面、群唱舞台与莫比乌斯环三种沉浸式可视化，支持节拍驱动、封面取色与双击回正。",
-                "1.1", "9f94725f6d879db12ee2074b4652db5bb326ad69bef353abe0f2c713a7aeeaf4"),
+                "1.1", "ef6d7ab65595037af5e47a636fa978b1625dfbf6be722ff8c26f424574c04777"),
             new OfficialPluginInfo(
                 "silk-flow-plugin", "SilkFlow.dll", "流光 · SilkFlow", "可视化",
                 "真丝绸缎播放界面：经纬织纹与各向异性流光，绸面波纹随鼓点与频谱起伏；点击起涟漪、拖动拨绸、滚轮调节褶皱密度、双击复位。全版本宿主兼容：旧版自动在舞台区域渲染，新版自动整窗满铺。",
@@ -62,39 +62,39 @@ namespace MVPlayerNative.Core
             new OfficialPluginInfo(
                 "platform-ne", "platform-ne.dll", "网易云平台", "音乐平台",
                 "网易云音乐搜索、推荐歌单、扫码 / Cookie 登录与播放取流。",
-                "1.0", "85f5d95c1aad3a092fcab58db58d521f7a00a05cf27e15b486aaf0dc27976f11"),
+                "1.0", "0dcf560434dac540679265624251b32156aa7fd9ff8517abb4048df01ce1b933"),
             new OfficialPluginInfo(
                 "platform-qq", "platform-qq.dll", "QQ 音乐平台", "音乐平台",
                 "QQ 音乐搜索、歌单、扫码 / Cookie 登录与播放取流。",
-                "1.0", "fa6bbf94fa7188f2e824ebf6f93868bf0b3ebc4ade0c45b12ad0db8bb08d44b1"),
+                "1.0", "e06a3c78b30893dfccc0864b7f4c2aa34e391e240b427bff5726ac75c112d74d"),
             new OfficialPluginInfo(
                 "platform-kg", "platform-kg.dll", "酷狗音乐平台", "音乐平台",
                 "酷狗音乐搜索、歌单、扫码 / Cookie 登录与播放取流。",
-                "1.0", "2be9cd4fe331f85b194784506e30a9b1495f0addef3639cadb28a54142a0aca2"),
+                "1.0", "9c6ff07015d21fa3cb57a62d939375226f8d2c4aa8d283df365bbe5adaf09da6"),
             new OfficialPluginInfo(
                 "platform-qs", "platform-qs.dll", "汽水音乐平台", "音乐平台",
                 "汽水音乐搜索、歌单、扫码 / Cookie 登录与播放取流。",
-                "1.0", "df4a15b3c0c5176837d0d3ab6f2be2efac659c729f1dc708681686383e9e453e"),
+                "1.0", "4788d1040d67525db4e79dd1298b28c9a365db0f694ef8e70a954c6231bfff8e"),
             new OfficialPluginInfo(
                 "official-stats", "OfficialStats.dll", "官方统计页", "界面与工具",
                 "在插件页提供「运行统计」整屏页面：播放首数、累计时长、内存占用与实时 8 段频谱。",
-                "1.0", "bbe9da19b31552b181b9a12671ea103e5535f9424b7e348af5f18b341bd2a579"),
+                "1.0", "feb567459a71914c8a68bb47268de4ca36a0378e11a66af36560f542919eed66"),
             new OfficialPluginInfo(
                 "official-tools", "OfficialTools.dll", "官方工具", "界面与工具",
                 "提供静音、复制当前歌名、打开插件目录、音量加减五组快捷键命令。",
-                "1.0", "31d01beedf2e9f33608ecdcadc65a97a4a6810a8407824841d85feb3fb73bc5a"),
+                "1.0", "d6db270654b0d0f88fafc0e21e0b64ead600410b2b298f09722b540fd77f9dcb"),
             new OfficialPluginInfo(
                 "official-liquid-glass", "OfficialLiquidGlass.dll", "官方主题 · 液态玻璃", "主题与叠加",
                 "基于 Kyant0/AndroidLiquidGlass 的实时折射液态玻璃：顶栏、播放胶囊、抽屉、搜索下拉与头像菜单均带边缘折射与按压回弹。",
-                "1.0", "bbced046e5d5256ef6453ad9d6955636790ccdf37a87847c4dbf245f2ad31d50"),
+                "1.0", "27007b3b5f83b21cbbfdad949d5c96fe4edb98e029d4b3f9f0a5e82e15f08483"),
             new OfficialPluginInfo(
                 "official-theme-amber", "OfficialTheme.dll", "官方主题 · 琥珀", "主题与叠加",
                 "把界面强调色切换为琥珀金，不改背景与排版，让按钮、进度条与高亮统一换色。",
-                "1.0", "eda8d4dbd2917fadd5b4fc4054e0d5abab1ba02128663916afb6896d17e09d56"),
+                "1.0", "fc6edbf9d74043585c7df3496e2f43b2c5d888794ef54983b1a5f0b6bdf3ae09"),
             new OfficialPluginInfo(
                 "official-overlay", "OfficialOverlay.dll", "官方叠加 · 时钟", "主题与叠加",
                 "在播放页右上角叠加时钟与随节拍呼吸的脉冲点，不遮挡任何点击操作。",
-                "1.0", "b2cf6b32ec98424edc289aeb8c6a244eecfe403356a56d664f3633c407344a4e")
+                "1.0", "8d054335b2fd9ea93e364db684532d6c2b34d2bc836d3ed4a400c1d2cb00c43d")
         };
 
         public static OfficialPluginInfo[] Catalog { get { return _catalog; } }

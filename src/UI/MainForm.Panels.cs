@@ -51,6 +51,7 @@ namespace MVPlayerNative.UI
             {
                 if (kind == PanelKind.Search) { PaintSearchDrop(g); return; }
                 if (kind == PanelKind.Login) { PaintLoginModal(g); return; }
+                if (kind == PanelKind.Import) { PaintPlaylistImportModal(g); return; }
                 if (kind == PanelKind.None) return;
                 PaintSideDrawer(g, kind);
             }
@@ -70,8 +71,10 @@ namespace MVPlayerNative.UI
 
             const float rowH = 52f;      // .sr-item: padding 8 + img 36 + padding 8
             float st = Ease.OutCubic(Ease.Clamp01((float)PanelT));
-            int shown = Math.Min(Results.Count, 8);
-            float h = 12 + (Searching ? 44 : 0) + (Results.Count == 0 && !Searching ? 46 : shown * rowH) + 12;
+            bool plMode = _searchMode == 1;
+            int totalCount = plMode ? PlaylistResults.Count : Results.Count;
+            int shown = Math.Min(totalCount, 8);
+            float h = 12 + (Searching ? 44 : 0) + (totalCount == 0 && !Searching ? 46 : shown * rowH) + 12;
             if (h > 420) h = 420;       // max-height: 420px
             var box = new Rectangle(x, sr.Bottom + 6 - (int)((1f - st) * 16f), w, (int)h);
             if (box.Bottom > VH - 20) box.Y = VH - 20 - box.Height;
@@ -102,8 +105,14 @@ namespace MVPlayerNative.UI
                 g.RotateTransform(ang);
                 using (var pen = new Pen(Theme.AccentNow, 2f)) { pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round; g.DrawArc(pen, -7, -7, 14, 14, 0, 260); }
                 g.Transform = old;
-                Pen2.Text(g, "正在四个平台搜索…", Pen2.Ui(12.5f), Theme.TextDim, box.X + 50, box.Y + 21);
+                Pen2.Text(g, plMode ? "正在四个平台搜索歌单…" : "正在四个平台搜索…", Pen2.Ui(12.5f), Theme.TextDim, box.X + 50, box.Y + 21);
                 AddHit(box, delegate { }, null, CursorKind.Default);
+                return;
+            }
+
+            if (plMode)
+            {
+                PaintPlaylistDrop(g, box);
                 return;
             }
 
@@ -241,7 +250,7 @@ namespace MVPlayerNative.UI
                 Pen2.TextC(g, "＋", Pen2.Ui(12f), Theme.TextDim, addB);
 
                 int idx = i;
-                AddHit(row, delegate { PlayListAt(Results, idx, true, "搜索结果"); Panel = PanelKind.None; }, s.Name);
+                AddHit(row, delegate { RememberSearch(Query); PlayListAt(Results, idx, true, "搜索结果"); Panel = PanelKind.None; }, s.Name);
                 AddHit(addB, delegate
                 {
                     RememberSearch(Query);
@@ -256,7 +265,105 @@ namespace MVPlayerNative.UI
             g.ResetClip();
         }
 
-        // ================= 右侧抽屉 =================
+        /// <summary>歌单搜索下拉的行绘制：36×36 封面 + 歌单名 + 创建者·曲目数 + 来源徽标；点行打开歌单曲目页。</summary>
+        private void PaintPlaylistDrop(Graphics g, Rectangle box)
+        {
+            if (PlaylistResults.Count == 0)
+            {
+                Pen2.Text(g, "没有找到歌单，换个关键词试试", Pen2.Ui(12.5f), Theme.TextDim, box.X + 20, box.Y + 22);
+                AddHit(box, delegate { }, null, CursorKind.Default);
+                return;
+            }
+            const float rowH = 52f;
+            var listRect = new Rectangle(box.X + 6, box.Y + 6, box.Width - 12, box.Height - 12);
+            AddHit(box, delegate { }, null, CursorKind.Default);
+            g.SetClip(listRect);
+            int visible = Math.Max(1, (int)(listRect.Height / rowH));
+            _resultsMaxScroll = Math.Max(0, PlaylistResults.Count - visible);
+            if (ScrollResults > _resultsMaxScroll) ScrollResults = _resultsMaxScroll;
+            int start = (int)Math.Floor(ScrollResults);
+            float off = (float)(ScrollResults - start) * rowH;
+            for (int i = start; i < PlaylistResults.Count && i < start + visible + 2; i++)
+            {
+                var pl = PlaylistResults[i];
+                if (pl == null) continue;
+                var row = new Rectangle(listRect.X, (int)(listRect.Y + (i - start) * rowH - off), listRect.Width, (int)rowH - 2);
+                try
+                {
+                    bool hov = Hover(row);
+                    if (hov) Pen2.FillRound(g, row, 10, Theme.Alpha(Color.White, 18));
+
+                    // 封面 36×36 圆角 8
+                    var thumb = new Rectangle(row.X + 10, row.Y + 8, 36, 36);
+                    Pen2.FillRound(g, thumb, 8, Theme.Card);
+                    Image ci = pl.CoverImage;
+                    if (ci != null && ci.Width > 0 && ci.Height > 0)
+                    {
+                        try
+                        {
+                            int side = Math.Min(ci.Width, ci.Height);
+                            int sx0 = (ci.Width - side) / 2, sy0 = (ci.Height - side) / 2;
+                            var state = g.Save();
+                            using (var clip = Pen2.RoundRect(thumb, 8f)) g.SetClip(clip, CombineMode.Intersect);
+                            g.InterpolationMode = InterpolationMode.Bilinear;
+                            g.PixelOffsetMode = PixelOffsetMode.Half;
+                            g.DrawImage(ci, thumb, new Rectangle(sx0, sy0, side, side), GraphicsUnit.Pixel);
+                            g.Restore(state);
+                        }
+                        catch { }
+                    }
+
+                    // 右侧：来源徽标组（跨平台同名歌单会合并多个来源）
+                    int rightPad = row.Right - 10;
+                    {
+                        var srcs = (pl.AllSources != null && pl.AllSources.Count > 0)
+                            ? pl.AllSources
+                            : new List<string> { pl.Source };
+                        Font bf2 = Pen2.Ui(9f);
+                        foreach (var srcOne in srcs)
+                        {
+                            string lab = Theme.SourceLabel(srcOne);
+                            if (string.IsNullOrEmpty(lab)) lab = "?";
+                            float lw2 = 0f;
+                            try { lw2 = g.MeasureString(lab, bf2).Width + 10f; } catch { }
+                            if (lw2 < lab.Length * 12f + 10f) lw2 = lab.Length * 12f + 10f;
+                            if (lw2 > 90f) lw2 = 90f;
+                            int bx2 = (int)(rightPad - lw2);
+                            if (bx2 < row.X + 50) break;
+                            var badge = new Rectangle(bx2, row.Y + 18, (int)lw2, 16);
+                            Color sc = Theme.SourceColor(srcOne);
+                            Pen2.FillRound(g, badge, 4, Color.FromArgb(22, sc.R, sc.G, sc.B));
+                            Pen2.StrokeRound(g, badge, 4, Color.FromArgb(102, sc.R, sc.G, sc.B), 1f);
+                            Pen2.TextC(g, lab, Pen2.Ui(9f), sc, badge);
+                            rightPad = bx2 - 3;
+                        }
+                    }
+
+                    // 文本：歌单名 13px / 创建者 · N 首 11px
+                    float tx = row.X + 57;
+                    float tw = Math.Max(60f, rightPad - 10 - tx);
+                    Pen2.Text(g, Pen2.Ellipsis(g, pl.Name, Pen2.Ui(13f), tw),
+                        Pen2.Ui(13f), hov ? Theme.Text : Theme.TextSoft, tx, row.Y + 9);
+                    string sub = (pl.Creator ?? "").Trim();
+                    if (pl.TrackCount > 0) sub += (sub.Length > 0 ? " · " : "") + pl.TrackCount + " 首";
+                    Pen2.Text(g, Pen2.Ellipsis(g, sub, Pen2.Ui(11f), tw),
+                        Pen2.Ui(11f), Theme.TextDim, tx, row.Y + 28);
+
+                    var plCap = pl;
+                    AddHit(row, delegate
+                    {
+                        RememberSearch(Query);
+                        Panel = PanelKind.None;
+                        OpenShelfPlaylist(plCap);
+                    }, (pl.Name ?? "歌单") + "（" + sub + "）");
+                }
+                catch (Exception exRow)
+                {
+                    MVPlayerNative.Core.Log.Warn("[sr] 歌单行绘制失败 i=" + i + "：" + exRow.GetType().Name + " " + exRow.Message);
+                }
+            }
+            g.ResetClip();
+        }
 
         private void PaintSideDrawer(Graphics g, PanelKind kind)
         {
@@ -2137,7 +2244,17 @@ namespace MVPlayerNative.UI
             AddHit(new Rectangle(0, 0, W, H), delegate { Panel = PanelKind.None; }, null, CursorKind.Default);
 
             Pen2.Shadow(g, r, 20, 150, 8);
-            Pen2.FillRound(g, r, 20, Theme.SurfaceElevated);
+            bool lmGlass = false;
+            if (St != null && St.Glass && _backBuf != null)
+            {
+                bool lightLm = (Theme.Bg.R + Theme.Bg.G + Theme.Bg.B) > 384;
+                Color lmTint = lightLm
+                    ? Theme.Blend(Theme.BgLift, Color.White, 0.36f)
+                    : Theme.Blend(Theme.SurfaceCapsule, Theme.BgLift, 0.30f);
+                lmGlass = PaintGlassSurface(g, "modal", r, 20, lmTint, 0f,
+                    lightLm ? 0.55f : 0.40f, Math.Max(0.08f, Math.Min(1f, (float)PanelT)));
+            }
+            if (!lmGlass) Pen2.FillRound(g, r, 20, Theme.SurfaceElevated);
             Pen2.StrokeRound(g, r, 20, Theme.Line, 1f);
 
             Pen2.Text(g, "登录四个平台", Pen2.Ui(18f, FontStyle.Bold), Theme.Text, r.X + 26, r.Y + 22);
@@ -2166,7 +2283,16 @@ namespace MVPlayerNative.UI
         {
             var acc = St.GetAccount(src);
             var brand = Theme.SourceColor(src);
-            Pen2.FillRound(g, card, 14, Theme.Card);
+            bool cardGlass = false;
+            if (St != null && St.Glass && _backBuf != null)
+            {
+                bool lightC = (Theme.Bg.R + Theme.Bg.G + Theme.Bg.B) > 384;
+                Color cTint = lightC
+                    ? Theme.Blend(Theme.BgLift, Color.White, 0.40f)
+                    : Theme.Blend(Theme.SurfaceCapsule, Theme.BgLift, 0.34f);
+                cardGlass = PaintGlassSurface(g, "card", card, 14, cTint, 0f, lightC ? 0.60f : 0.46f, 0.92f);
+            }
+            if (!cardGlass) Pen2.FillRound(g, card, 14, Theme.Card);
             Pen2.StrokeRound(g, card, 14, acc.Logged ? Theme.Alpha(brand, 120) : Theme.LineSoft, 1f);
 
             Pen2.Text(g, Theme.SourceLabel(src), Pen2.Ui(13.5f, FontStyle.Bold), brand, card.X + 14, card.Y + 12);
