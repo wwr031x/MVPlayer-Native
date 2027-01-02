@@ -148,7 +148,7 @@ header.nav.scrolled{border-bottom-color:var(--line);background:rgba(7,10,22,.86)
 
 .hero-video{position:relative;border-radius:26px;overflow:hidden;border:1px solid rgba(255,255,255,.15);
   box-shadow:0 44px 100px rgba(0,0,0,.6),0 0 0 1px rgba(139,92,246,.12),0 0 80px rgba(99,102,241,.18);
-  background:#0b0e1a url("assets/poster.jpg") center/cover no-repeat;will-change:transform}
+  background:#0b0e1a url("assets/poster.jpg?v=20270102") center/cover no-repeat;will-change:transform}
 .hero-video video{width:100%;display:block;aspect-ratio:16/9;background:transparent}
 .hero-video .vtag{position:absolute;left:16px;top:16px;padding:7px 15px;border-radius:999px;font-size:12.5px;font-weight:800;
   background:rgba(7,10,22,.62);border:1px solid var(--line2);backdrop-filter:blur(8px);z-index:2}
@@ -938,8 +938,8 @@ html.ny-lock,html.ny-lock body{overflow:hidden}
       </div>
     </div>
     <div class="hero-video reveal" style="--d:.2s" id="heroVideo">
-      <span class="vtag">宣传视频 · 43 秒 · 无背景音乐</span>
-      <video controls preload="metadata" src="assets/promo.mp4" aria-label="MVPlayer 宣传视频"></video>
+      <span class="vtag">宣传视频 · 42 秒 · 原创配乐</span>
+      <video controls preload="metadata" poster="assets/poster.jpg?v=20270102" src="assets/promo.mp4?v=20270102" aria-label="MVPlayer 宣传视频"></video>
       <div class="float-chip fc1"><span class="fdot"></span>v1.0.12 已发布</div>
       <div class="float-chip fc2">MIT 开源 · 免费使用</div>
     </div>
@@ -1046,14 +1046,14 @@ html.ny-lock,html.ny-lock body{overflow:hidden}
         <div class="ai-track reveal">
           <div class="ai-track-head"><h4>《Levitating》</h4><span>8 秒片段 · 48 kHz 立体声</span></div>
           <figure class="ai-figure">
-            <a href="assets/ai-audio/levitating-spectrum.webp" target="_blank" rel="noopener" title="点击查看原图">
-              <img src="assets/ai-audio/levitating-spectrum.webp" width="1680" height="784" loading="lazy" decoding="async" alt="Levitating 平均频谱：输入在 8.6 kHz 截止，Overtone small 重制后扩展到 16.6 kHz">
+            <a href="assets/ai-audio/levitating-spectrum.webp?v=20270102" target="_blank" rel="noopener" title="点击查看原图">
+              <img src="assets/ai-audio/levitating-spectrum.webp?v=20270102" width="1200" height="560" loading="lazy" decoding="async" alt="Levitating 平均频谱：输入在 8.6 kHz 截止，Overtone small 重制后扩展到 16.6 kHz">
             </a>
             <figcaption class="ai-cap"><span class="k">平均频谱</span>输入（灰）在约 <b>8.6 kHz</b> 处被低通截断；内置的 <b>Overtone small（蓝）</b>把有效带宽补到约 <b>16.6 kHz</b>，已接近 Base（17.0 kHz）和官方参考（17.1 kHz）。</figcaption>
           </figure>
           <figure class="ai-figure">
-            <a href="assets/ai-audio/levitating-spectrogram.webp" target="_blank" rel="noopener" title="点击查看原图">
-              <img src="assets/ai-audio/levitating-spectrogram.webp" width="1820" height="1512" loading="lazy" decoding="async" alt="Levitating 时频图：重制后在 9 到 17 kHz 出现随时间变化的谐波与瞬态纹理">
+            <a href="assets/ai-audio/levitating-spectrogram.webp?v=20270102" target="_blank" rel="noopener" title="点击查看原图">
+              <img src="assets/ai-audio/levitating-spectrogram.webp?v=20270102" width="1200" height="997" loading="lazy" decoding="async" alt="Levitating 时频图：重制后在 9 到 17 kHz 出现随时间变化的谐波与瞬态纹理">
             </a>
             <figcaption class="ai-cap"><span class="k">时频图</span>8.6 kHz 以上原本几乎全黑；重制后 9–17 kHz 出现随时间起伏的谐波与瞬态纹理，说明模型补的是有结构的高频内容，而不只是一层噪声。</figcaption>
           </figure>
@@ -1061,14 +1061,14 @@ html.ny-lock,html.ny-lock body{overflow:hidden}
         <div class="ai-track reveal">
           <div class="ai-track-head"><h4>《Get Lucky》</h4><span>8 秒片段 · 48 kHz 立体声</span></div>
           <figure class="ai-figure">
-            <a href="assets/ai-audio/get-lucky-spectrum.webp" target="_blank" rel="noopener" title="点击查看原图">
-              <img src="assets/ai-audio/get-lucky-spectrum.webp" width="1680" height="784" loading="lazy" decoding="async" alt="Get Lucky 平均频谱：输入在 5.5 kHz 截止，Overtone small 重制后扩展到 13.8 kHz">
+            <a href="assets/ai-audio/get-lucky-spectrum.webp?v=20270102" target="_blank" rel="noopener" title="点击查看原图">
+              <img src="assets/ai-audio/get-lucky-spectrum.webp?v=20270102" width="1200" height="560" loading="lazy" decoding="async" alt="Get Lucky 平均频谱：输入在 5.5 kHz 截止，Overtone small 重制后扩展到 13.8 kHz">
             </a>
             <figcaption class="ai-cap"><span class="k">平均频谱</span>输入（灰）截止点更低，约 <b>5.5 kHz</b>；<b>Overtone small（蓝）</b>把高频延伸到约 <b>13.8 kHz</b>，Base 为 15.3 kHz、官方参考为 15.5 kHz。</figcaption>
           </figure>
           <figure class="ai-figure">
-            <a href="assets/ai-audio/get-lucky-spectrogram.webp" target="_blank" rel="noopener" title="点击查看原图">
-              <img src="assets/ai-audio/get-lucky-spectrogram.webp" width="1820" height="1512" loading="lazy" decoding="async" alt="Get Lucky 时频图：重制后在 5.5 到 13.8 kHz 补出与节奏同步的高频细节">
+            <a href="assets/ai-audio/get-lucky-spectrogram.webp?v=20270102" target="_blank" rel="noopener" title="点击查看原图">
+              <img src="assets/ai-audio/get-lucky-spectrogram.webp?v=20270102" width="1200" height="997" loading="lazy" decoding="async" alt="Get Lucky 时频图：重制后在 5.5 到 13.8 kHz 补出与节奏同步的高频细节">
             </a>
             <figcaption class="ai-cap"><span class="k">时频图</span>5.5 kHz 以上原本大片空白；重制后高频细节随时间节拍起伏，亮暗结构贴合原曲节奏，而不是均匀铺开。</figcaption>
           </figure>
@@ -1159,7 +1159,7 @@ html.ny-lock,html.ny-lock body{overflow:hidden}
     <div class="sec-head">
       <span class="eyebrow reveal">界面预览</span>
       <h2 class="reveal">深色沉浸界面，信息密度刚刚好</h2>
-      <p class="lead reveal">从主页推荐、聚合搜索到播放队列，所有界面均为原生 WinForms 自绘，不套网页壳。以下为实际运行截图。</p>
+      <p class="lead reveal">从主页推荐、聚合搜索、播放队列到流光舞台，所有界面均为原生 WinForms 自绘，并采用最新液态玻璃与流光丝绸视觉。以下为 v1.0.12 实际运行截图。</p>
     </div>
 
     <div class="shots reveal">
@@ -1167,10 +1167,10 @@ html.ny-lock,html.ny-lock body{overflow:hidden}
         <div class="shot-bar"><i></i><i></i><i></i><span class="shot-url">MVPlayer.exe · 主页</span></div>
         <div class="shot-viewport">
           <div class="shot-track" id="shotTrack">
-            <div class="shot-slide"><img src="assets/shots/1-home.jpg" alt="MVPlayer 主页：继续播放、我喜欢与每日推荐" loading="lazy"></div>
-            <div class="shot-slide"><img src="assets/shots/2-search.jpg" alt="MVPlayer 聚合搜索结果，显示平台与 VIP 标识" loading="lazy"></div>
-            <div class="shot-slide"><img src="assets/shots/3-queue.jpg" alt="MVPlayer 播放页右侧滑出的播放队列" loading="lazy"></div>
-            <div class="shot-slide"><img src="assets/shots/4-playing.jpg" alt="MVPlayer 沉浸播放页与底部播放控制条" loading="lazy"></div>
+            <div class="shot-slide"><img src="assets/shots/1-home.jpg?v=20270102" alt="MVPlayer 主页：液态玻璃顶栏与播放条，继续播放、我喜欢与每日推荐" loading="lazy"></div>
+            <div class="shot-slide"><img src="assets/shots/2-search.jpg?v=20270102" alt="MVPlayer 聚合搜索结果：液态玻璃搜索浮层，显示平台与 VIP 标识" loading="lazy"></div>
+            <div class="shot-slide"><img src="assets/shots/3-queue.jpg?v=20270102" alt="MVPlayer 播放页右侧滑出的液态玻璃播放队列" loading="lazy"></div>
+            <div class="shot-slide"><img src="assets/shots/4-playing.jpg?v=20270102" alt="MVPlayer 流光丝绸可视化播放页与液态玻璃控制条" loading="lazy"></div>
           </div>
           <button class="shot-arrow prev" id="shotPrev" type="button" aria-label="上一张">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
@@ -1182,8 +1182,8 @@ html.ny-lock,html.ny-lock body{overflow:hidden}
       </div>
       <div class="shot-meta">
         <div>
-          <h3 id="shotTitle">主页推荐</h3>
-          <p id="shotDesc">未登录也能浏览每日推荐、继续播放与「我喜欢」，底部常驻播放条随时控制。</p>
+          <h3 id="shotTitle">主页推荐 · 液态玻璃</h3>
+          <p id="shotDesc">液态玻璃顶栏与播放条覆盖在专辑氛围背景上，继续播放、每日推荐与「我喜欢」一眼直达。</p>
         </div>
         <div class="shot-dots" id="shotDots" role="tablist" aria-label="截图切换"></div>
       </div>
@@ -2036,10 +2036,10 @@ public sealed class MyViz : MVPluginBase
     var dotsBox=document.getElementById('shotDots');
     var titleEl=document.getElementById('shotTitle'), descEl=document.getElementById('shotDesc');
     var captions=[
-      {t:'主页推荐',d:'未登录也能浏览每日推荐、继续播放与「我喜欢」，底部常驻播放条随时控制。'},
-      {t:'四平台聚合搜索',d:'网易云、QQ、酷狗、汽水结果交错排列，平台来源与 VIP 标识一目了然。'},
-      {t:'队列与歌单架',d:'播放页边缘滑出的播放队列，滚轮切换、左键播放，待播歌曲管理更顺手。'},
-      {t:'沉浸播放页',d:'大封面、进度条与播放控制，支持空格播放暂停、方向键快进与滚轮调歌词偏移。'}
+      {t:'主页推荐 · 液态玻璃',d:'液态玻璃顶栏与播放条覆盖在专辑氛围背景上，继续播放、每日推荐与「我喜欢」一眼直达。'},
+      {t:'四平台聚合搜索',d:'网易云、QQ、酷狗、汽水结果交错排列，液态玻璃浮层展示平台来源与 VIP 标识。'},
+      {t:'队列与歌单架',d:'播放页右侧滑出的液态玻璃播放队列，滚轮切换、左键即播，待播歌曲管理更顺手。'},
+      {t:'流光丝绸舞台',d:'流动的丝绸波纹随节奏起伏，实时歌词与液态玻璃控制条叠加其上，沉浸而不挡视线。'}
     ];
     var cur=0, timer=null;
     slides.forEach(function(_,i){
@@ -2382,6 +2382,35 @@ public sealed class MyViz : MVPluginBase
     tickTimer = setTimeout(tick, delay);
   }
   tick();
+})();
+</script>
+
+<script>
+/* AI 音质重制图表：小体积 WebP + 失败自动重试（避免 GitHub Pages 跨境慢连接导致偶发空白） */
+(function(){
+  var ai = document.getElementById('ai-audio');
+  if(!ai) return;
+  var imgs = ai.querySelectorAll('img');
+  var retries = [];
+  Array.prototype.forEach.call(imgs, function(img, idx){
+    var tries = 0;
+    function retry(){
+      if(tries >= 4) return;
+      tries++;
+      setTimeout(function(){
+        var base = (img.getAttribute('src') || '').split('?')[0];
+        img.src = base + '?v=20270102&retry=' + tries + '_' + Date.now();
+      }, 500 * tries);
+    }
+    retries.push(retry);
+    img.addEventListener('error', retry);
+    img.addEventListener('load', function(){ img.setAttribute('data-loaded', '1'); });
+    if(img.complete && img.naturalWidth === 0) retry();
+    setTimeout(function(){ if(img.complete && img.naturalWidth === 0) retry(); }, 2500 + idx * 350);
+  });
+  window.addEventListener('load', function(){
+    Array.prototype.forEach.call(imgs, function(img, i){ if(img.complete && img.naturalWidth === 0 && retries[i]) retries[i](); });
+  });
 })();
 </script>
 </body>
