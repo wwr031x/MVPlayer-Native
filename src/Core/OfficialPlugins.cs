@@ -57,8 +57,8 @@ namespace MVPlayerNative.Core
                 "1.1", "ef6d7ab65595037af5e47a636fa978b1625dfbf6be722ff8c26f424574c04777"),
             new OfficialPluginInfo(
                 "silk-flow-plugin", "SilkFlow.dll", "流光 · SilkFlow", "可视化",
-                "真丝绸缎播放界面：经纬织纹与各向异性流光，绸面波纹随鼓点与频谱起伏；点击起涟漪、拖动拨绸、滚轮调节褶皱密度、双击复位。全版本宿主兼容：旧版自动在舞台区域渲染，新版自动整窗满铺。",
-                "1.1", "e379cb51c68770313fafbddf3106035d5dcef9a4cada0d0aa62e849e10af6e8c"),
+                "真丝绸缎播放界面：经纬织纹与各向异性流光，扫光与褶皱漂移速度随歌曲 BPM 动态变化，绸面波纹随鼓点与频谱起伏；点击起涟漪、拖动拨绸、滚轮调节褶皱密度、双击复位。全版本宿主兼容：旧版自动在舞台区域渲染，新版自动整窗满铺。",
+                "1.2", "e256bbcaae689f362e04ee2f53783db42f16e553a9c5f5657c349de3d4aee3da"),
             new OfficialPluginInfo(
                 "platform-ne", "platform-ne.dll", "网易云平台", "音乐平台",
                 "网易云音乐搜索、推荐歌单、扫码 / Cookie 登录与播放取流。",

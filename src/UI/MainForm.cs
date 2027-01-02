@@ -353,10 +353,13 @@ namespace MVPlayerNative.UI
             _searchBox.Visible = false;
             _searchBox.TextChanged += OnSearchTextChanged;
             _searchBox.KeyDown += OnSearchKeyDown;
-            _searchBox.GotFocus += delegate { SearchFocus = true; OnSearchFocused(); };
-            _searchBox.LostFocus += delegate { SearchFocus = false; };
+            _searchBox.GotFocus += delegate { SearchFocus = true; OnSearchFocused(); Invalidate(); };
+            _searchBox.LostFocus += delegate { SearchFocus = false; _searchBox.Visible = false; Invalidate(); };
             // 文本框是真实子控件，点击不会走 MainForm.OnMouseDown，要自己把上次的结果下拉拉起来
             _searchBox.Click += delegate { OnSearchFocused(); };
+            // 搜索框平时由主窗体自绘（液态玻璃 + 占位/已输入文字），只有聚焦输入时才显示原生 TextBox，
+            // 并由 PaintSearchBox 把它的背景色同步成玻璃底色；不然原生 TextBox 的深色方块会盖在玻璃上变成一坨黑块。
+            _searchBox.TabStop = false;
             Controls.Add(_searchBox);
 
             // ---- 恢复上次会话 ----

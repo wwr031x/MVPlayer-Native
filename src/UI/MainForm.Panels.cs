@@ -389,12 +389,8 @@ namespace MVPlayerNative.UI
 
             if (t < 0.02) return;
 
-            // 抽屉遮罩：和安卓手机端右侧队列面板一样，背景同步压暗（0→120 随抽屉滑出淡入），
-            // 让抽屉浮起来、滑入/滑出更明显；只压抽屉左侧舞台，不盖顶栏和播放条。
-            int scA = (int)(t * 120f);
-            if (scA > 0 && maskW > 0)
-                using (var scBr = new SolidBrush(Color.FromArgb(scA, 0, 0, 0)))
-                    g.FillRectangle(scBr, 0, top, maskW, bottom - top);
+            // 不再给抽屉左侧舞台叠整块黑色压暗遮罩：设置 / 插件 / 队列等侧栏打开时，
+            // 左侧只保留可点击关闭的透明命中区，背景保持原亮度，避免出现一大块半透明黑块。
 
             // 抽屉空白处拦住底层点击（否则会点到被遮住的舞台按钮）
             var hitR = new Rectangle((int)x, top, drawerW, bottom - top);

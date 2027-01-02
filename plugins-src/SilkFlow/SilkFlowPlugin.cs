@@ -10,8 +10,8 @@ using MVPlayerNative.Core;
 
 namespace MVPlayerNative.Plugins.SilkFlow
 {
-    [MVPlugin("silk-flow-plugin", "流光", Version = "1.1", Author = "MVPlayer",
-        Description = "真丝绸缎播放界面：经纬织纹与各向异性流光，绸面波纹随鼓点与频谱起伏；点击起涟漪、拖动拨绸、滚轮调褶皱密度、双击复位。全版本宿主兼容：旧版自动在舞台区域渲染，新版自动整窗满铺。")]
+    [MVPlugin("silk-flow-plugin", "流光", Version = "1.2", Author = "MVPlayer",
+        Description = "真丝绸缎播放界面：经纬织纹与各向异性流光，扫光与褶皱漂移速度随歌曲 BPM 动态变化，绸面波纹随鼓点与频谱起伏；点击起涟漪、拖动拨绸、滚轮调褶皱密度、双击复位。全版本宿主兼容：旧版自动在舞台区域渲染，新版自动整窗满铺。")]
     public sealed partial class SilkFlowPlugin : MVPluginBase
     {
         private const string ModeId = "silk-flow";
@@ -113,6 +113,9 @@ namespace MVPlayerNative.Plugins.SilkFlow
         private float _sssR, _sssG, _sssB;
         private float _bounceR, _bounceG, _bounceB;
         private float _beatPhase, _lastDt = 1f / 30f, _uis = 1f, _lastUiScale = 1f;
+        // 流光相位：以 120 BPM = 1.0 倍速累加，实际扫光/褶皱漂移速度随歌曲 BPM 快慢动态变化
+        private float _flowPhase;
+        private float _flowRate = 1f;
         private float _modeEnteredTime = -1f;
 
         // ---------------- 字体与画笔缓存 ----------------
@@ -341,6 +344,13 @@ namespace MVPlayerNative.Plugins.SilkFlow
             try { if (Host != null) playing = Host.IsPlaying; } catch { }
             _beatPhase += dt * (playing ? (bpm / 60f) * (2f * (float)Math.PI) : 0.7f);
             if (_beatPhase > 6283.185f) _beatPhase -= 6283.185f;
+
+            // 绸面扫光/褶皱漂移相位：120 BPM 基准为 1.0 倍速，随当前歌曲 BPM 加快或放慢；
+            // 暂停时像呼吸一样慢下来，切歌 BPM 变化时平滑过渡避免速度突变。
+            float flowTarget = playing ? Clamp(bpm / 120f, 0.55f, 1.9f) : 0.35f;
+            _flowRate += (flowTarget - _flowRate) * Math.Min(1f, dt * 1.8f);
+            _flowPhase += dt * _flowRate;
+            if (_flowPhase > 6283.185f) _flowPhase -= 6283.185f;
 
             float beatNow = Clamp01(f.Beat);
             float minGap = 0.165f;

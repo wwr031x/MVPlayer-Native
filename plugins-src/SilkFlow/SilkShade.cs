@@ -351,7 +351,9 @@ namespace MVPlayerNative.Plugins.SilkFlow
             EnsureSilkBuffers(w, h);
 
             _foldScale += (_foldScaleTarget - _foldScale) * Math.Min(1f, dt * 9f);
-            float t = f.Time;
+            // 绸面流光的时间相位用 _flowPhase（已按歌曲 BPM 累积），不再用恒定流逝的 f.Time，
+            // 这样扫过绸面的高光、褶皱漂移和暗纹流速会随 BPM 快慢动态变化。
+            float t = _flowPhase;
             _geoT = t;
 
             float lx = -0.70f, ly = -0.33f, lz = 0.63f;

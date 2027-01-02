@@ -79,6 +79,8 @@ namespace MVPlayerNative.UI
             sb.Append(Results.Count).Append('|').Append(FirstId(Results)).Append('|');
             // 搜索模式（歌曲/歌单）与歌单结果也进签名：切模式/歌单流式到达时必须重画
             sb.Append(_searchMode).Append('|').Append(PlaylistResults.Count).Append('|').Append(FirstPlId(PlaylistResults)).Append('|');
+            // 搜索框聚焦状态决定是否显示原生 TextBox / 采样玻璃底色：聚焦切换必须触发重画
+            sb.Append(_searchBox != null && _searchBox.Focused ? "f" : "-").Append('|');
             if (_histParticles.Count > 0) sb.Append("P").Append(_histParticles.Count).Append('|');
             sb.Append(Queue.Count).Append('|').Append(FirstId(Queue)).Append('|');
             sb.Append(ScrollHome.ToString("0.###")).Append('|').Append(ScrollTracks.ToString("0.###")).Append('|');
@@ -829,6 +831,30 @@ namespace MVPlayerNative.UI
                     Pen2.Ui(12.5f), Math.Max(30, r.Width - 34 - 10 - 54));
                 Pen2.Text(g, ph, Pen2.Ui(12.5f), Theme.TextFaint, r.X + 34, r.Y + 8);
             }
+            else if (!focused && !string.IsNullOrEmpty(Query))
+            {
+                // 未聚焦时由主窗体自绘已输入的搜索词，原生 TextBox 不显示（否则会盖住玻璃变成黑块）
+                float inputW = Math.Max(30, r.Width - 34 - 10 - 54);
+                string qShown = Pen2.Ellipsis(g, Query, Pen2.Ui(13f), inputW);
+                var qClip = g.Save();
+                try
+                {
+                    g.SetClip(new RectangleF(r.X + 34, r.Y + 4, inputW, r.Height - 8));
+                    Pen2.Text(g, qShown, Pen2.Ui(13f), Theme.Text, r.X + 34, r.Y + 7);
+                }
+                finally { g.Restore(qClip); }
+            }
+            else if (focused && _searchBox != null)
+            {
+                // 聚焦时原生 TextBox 负责输入法/光标/选区；它的背景色采样自当前玻璃底色，
+                // 不再用固定的深色方块盖在液态玻璃搜索框上。
+                var inputRect = new Rectangle(r.X + 32, r.Y + 6, Math.Max(20, r.Width - 32 - 54), r.Height - 12);
+                Color bg = SampleBackBufColor(inputRect, Color.FromArgb(20, 25, 36));
+                Color cur = _searchBox.BackColor;
+                if (Math.Abs(cur.R - bg.R) + Math.Abs(cur.G - bg.G) + Math.Abs(cur.B - bg.B) >= 3)
+                    _searchBox.BackColor = bg;
+                if (_searchBox.ForeColor != Theme.Text) _searchBox.ForeColor = Theme.Text;
+            }
 
             // 搜索模式切换胶囊：歌曲 ⇄ 歌单（点击立刻切换，已有结果时自动按新模式重搜）
             var modeR = new Rectangle(r.Right - 50, r.Y + 5, 44, 22);
@@ -845,6 +871,40 @@ namespace MVPlayerNative.UI
         }
 
         public Rectangle SearchBoxRect;
+
+        /// <summary>采样当前帧后台位图在指定逻辑区域里的平均色，用于让原生 TextBox 背景与液态玻璃底色融合。</summary>
+        private Color SampleBackBufColor(Rectangle logical, Color fallback)
+        {
+            try
+            {
+                if (_backBuf == null) return fallback;
+                float s = _uiScale > 0.01f ? _uiScale : 1f;
+                int x0 = (int)Math.Floor(logical.X * s);
+                int y0 = (int)Math.Floor(logical.Y * s);
+                int x1 = (int)Math.Ceiling(logical.Right * s);
+                int y1 = (int)Math.Ceiling(logical.Bottom * s);
+                x0 = Math.Max(0, Math.Min(_backBuf.Width - 1, x0));
+                x1 = Math.Max(x0 + 1, Math.Min(_backBuf.Width, x1));
+                y0 = Math.Max(0, Math.Min(_backBuf.Height - 1, y0));
+                y1 = Math.Max(y0 + 1, Math.Min(_backBuf.Height, y1));
+                long sr = 0, sg = 0, sb = 0;
+                int n = 0;
+                const int nx = 9, ny = 3;
+                for (int iy = 0; iy < ny; iy++)
+                {
+                    int py = y0 + (int)((y1 - y0 - 1) * ((iy + 0.5f) / ny));
+                    for (int ix = 0; ix < nx; ix++)
+                    {
+                        int px = x0 + (int)((x1 - x0 - 1) * ((ix + 0.5f) / nx));
+                        Color c = _backBuf.GetPixel(px, py);
+                        sr += c.R; sg += c.G; sb += c.B; n++;
+                    }
+                }
+                if (n == 0) return fallback;
+                return Color.FromArgb((int)(sr / n), (int)(sg / n), (int)(sb / n));
+            }
+            catch { return fallback; }
+        }
 
         /// <summary>搜索框聚焦且输入为空时，在下方列出最近搜索记录（最多 12 条），
         /// 每条右侧 × 可单删，「清空」时整块文字化成粒子飘散（鸿蒙删除信息的消散动效）。</summary>
@@ -1109,9 +1169,11 @@ namespace MVPlayerNative.UI
             if (_searchBox == null) return;
             ModeMenuOpen = false;
             UserMenu = false;
+            // 先显示再聚焦（隐藏控件拿不到焦点）；聚焦后由 LayoutSearchBox 保持显示
             _searchBox.Visible = true;
             _searchBox.Focus();
             OnSearchFocused();
+            Invalidate();
         }
 
         // 点/聚焦搜索框时：上次的搜索结果还在就把下拉重新拉起来（只开浮层，不切页面）
@@ -1136,7 +1198,6 @@ namespace MVPlayerNative.UI
             if (_fullScreen) { _searchBox.Visible = false; return; }
             var r = SearchBoxRect;
             if (r.Width < 60) { _searchBox.Visible = false; return; }
-            _searchBox.Visible = true;
             // 搜索框是 WinForms 真实子控件，不跟随 Graphics 的缩放矩阵，
             // 所以位置/尺寸/字号都要按 UiScale 手动放大，和外面自绘的搜索框对齐。
             float s = _uiScale;
@@ -1151,6 +1212,9 @@ namespace MVPlayerNative.UI
             int bw = Math.Max(1, (int)Math.Round(Math.Max(40, r.Width - 44 - 54) * s));
             int bh = Math.Max(1, (int)Math.Round(20 * s));
             _searchBox.SetBounds(bx, by, bw, bh);
+            // 只有聚焦输入时才显示原生 TextBox；平时隐藏，让主窗体自绘的液态玻璃、占位符和已输入文字完整显示。
+            bool showNative = _searchBox.Focused;
+            if (_searchBox.Visible != showNative) _searchBox.Visible = showNative;
         }
 
         // ================= 主舞台 =================
