@@ -188,7 +188,12 @@ namespace MVPlayerNative.UI
             if (MVPlayerNative.Core.PluginManager.FindByViz(p) == null) return false;
             _pvBounds = bounds;
 
-            int lw = Math.Max(8, bounds.Width), lh = Math.Max(8, bounds.Height);
+            bool fullBleed = MVPlayerNative.Core.PluginManager.VizFullBleed(p);
+            float uis = fullBleed && _f != null && _f.UiScale > 0.05f ? _f.UiScale : 1f;
+            int lw = fullBleed ? Math.Max(16, (int)Math.Round(bounds.Width * uis)) : Math.Max(8, bounds.Width);
+            int lh = fullBleed ? Math.Max(16, (int)Math.Round(bounds.Height * uis)) : Math.Max(8, bounds.Height);
+            int px = fullBleed ? (int)Math.Round(bounds.X * uis) : bounds.X;
+            int py = fullBleed ? (int)Math.Round(bounds.Y * uis) : bounds.Y;
 
             bool playing = _f.Engine != null &&
                 (_f.Engine.State == MVPlayerNative.Player.PlayState.Playing ||
@@ -230,7 +235,7 @@ namespace MVPlayerNative.UI
             bool canReuse = cached && (playing ? strideSkip : (!settling && sameFrame));
             if (canReuse)
             {
-                dst.DrawImageUnscaled(_pvCache, bounds.X, bounds.Y);
+                BlitPluginCache(dst, _pvCache, px, py, fullBleed);
                 return true;
             }
 
@@ -258,9 +263,24 @@ namespace MVPlayerNative.UI
                 _pvSig = sig;
                 _pvHasCacheSig = true;
                 _pvCachePreset = p;
-                dst.DrawImageUnscaled(_pvCache, bounds.X, bounds.Y);
+                BlitPluginCache(dst, _pvCache, px, py, fullBleed);
             }
             return ok;
+        }
+
+        private static void BlitPluginCache(Graphics dst, Bitmap bmp, int px, int py, bool fullBleed)
+        {
+            if (!fullBleed) { dst.DrawImageUnscaled(bmp, px, py); return; }
+            var oldT = dst.Transform;
+            var oldCm = dst.CompositingMode;
+            try
+            {
+                // dst 带有整窗 _uiScale 缩放矩阵；满铺缓存本身已是物理像素尺寸，ResetTransform 后 1:1 直贴不模糊。
+                dst.ResetTransform();
+                dst.CompositingMode = CompositingMode.SourceCopy;
+                dst.DrawImageUnscaled(bmp, px, py);
+            }
+            finally { dst.CompositingMode = oldCm; dst.Transform = oldT; }
         }
 
         private int PluginVizSignature(string p, int lw, int lh, int ctx)
@@ -339,11 +359,20 @@ namespace MVPlayerNative.UI
         Rectangle _pvBounds;
             bool _pvDrag;
 
+            private Point ToCanvasLocal(Point p)
+            {
+                // 普通模式 _pvCache 与 _pvBounds 同尺寸（比例 1）；物理像素满铺模式把逻辑局部坐标换算到物理画布坐标。
+                float fx = _pvCache != null && _pvBounds.Width > 0 ? (float)_pvCache.Width / _pvBounds.Width : 1f;
+                float fy = _pvCache != null && _pvBounds.Height > 0 ? (float)_pvCache.Height / _pvBounds.Height : 1f;
+                return new Point((int)((p.X - _pvBounds.X) * fx), (int)((p.Y - _pvBounds.Y) * fy));
+            }
+
             public bool PluginVizPointerDown(Point p)
             {
                 string id = Preset;
                 if (_pvBounds.Width <= 0 || !_pvBounds.Contains(p)) return false;
-                if (MVPlayerNative.Core.PluginManager.VizMouse(id, 0, p.X - _pvBounds.X, p.Y - _pvBounds.Y, 0))
+                Point c = ToCanvasLocal(p);
+                if (MVPlayerNative.Core.PluginManager.VizMouse(id, 0, c.X, c.Y, 0))
                 {
                     _pvDrag = true;
                     InvalidatePluginViz(1.2f);
@@ -355,7 +384,8 @@ namespace MVPlayerNative.UI
             public bool PluginVizPointerMove(Point p)
             {
                 if (!_pvDrag) return false;
-                bool used = MVPlayerNative.Core.PluginManager.VizMouse(Preset, 1, p.X - _pvBounds.X, p.Y - _pvBounds.Y, 0);
+                Point c = ToCanvasLocal(p);
+                bool used = MVPlayerNative.Core.PluginManager.VizMouse(Preset, 1, c.X, c.Y, 0);
                 if (used) InvalidatePluginViz(1.2f);
                 return true;
             }
@@ -364,7 +394,8 @@ namespace MVPlayerNative.UI
             {
                 if (!_pvDrag) return;
                 _pvDrag = false;
-                MVPlayerNative.Core.PluginManager.VizMouse(Preset, 2, p.X - _pvBounds.X, p.Y - _pvBounds.Y, 0);
+                Point c = ToCanvasLocal(p);
+                MVPlayerNative.Core.PluginManager.VizMouse(Preset, 2, c.X, c.Y, 0);
                 InvalidatePluginViz(1.2f);
             }
 
@@ -372,7 +403,8 @@ namespace MVPlayerNative.UI
             {
                 string id = Preset;
                 if (_pvBounds.Width <= 0 || !_pvBounds.Contains(p)) return false;
-                if (!MVPlayerNative.Core.PluginManager.VizMouse(id, 3, p.X - _pvBounds.X, p.Y - _pvBounds.Y, delta)) return false;
+                Point c = ToCanvasLocal(p);
+                if (!MVPlayerNative.Core.PluginManager.VizMouse(id, 3, c.X, c.Y, delta)) return false;
                 InvalidatePluginViz(1.2f);
                 return true;
             }
@@ -382,7 +414,8 @@ namespace MVPlayerNative.UI
             {
                 string id = Preset;
                 if (_pvBounds.Width <= 0 || !_pvBounds.Contains(p)) return false;
-                bool used = MVPlayerNative.Core.PluginManager.VizMouse(id, 4, p.X - _pvBounds.X, p.Y - _pvBounds.Y, 0);
+                Point c = ToCanvasLocal(p);
+                bool used = MVPlayerNative.Core.PluginManager.VizMouse(id, 4, c.X, c.Y, 0);
                 if (used)
                 {
                     _pvDrag = false;
@@ -405,6 +438,11 @@ namespace MVPlayerNative.UI
             {
             string p = Preset == null ? "" : Preset;
             return p.Length > 0 && p != "classic" && MVPlayerNative.Core.PluginManager.FindByViz(p) != null;
+        }
+
+        public bool IsPluginFullBleed()
+        {
+            return MVPlayerNative.Core.PluginManager.VizFullBleed(Preset);
         }
 
         public void PaintBackground(Graphics g, Rectangle bounds)
@@ -674,6 +712,7 @@ namespace MVPlayerNative.UI
                 catch { }
                 fr.Width = w;
                 fr.Height = h;
+                try { fr.UiScale = _f != null && _f.UiScale > 0.05f ? _f.UiScale : 1f; } catch { fr.UiScale = 1f; }
                 return fr;
             }
 

@@ -64,8 +64,13 @@ public sealed class VizFrame
     public Image Cover;     // 当前封面，可能为 null
     public Color Tint;      // 主题色
     public int Width, Height;
+    public float UiScale;   // 整窗 UI 缩放（逻辑像素 -> 物理像素）；满铺模式下画布为物理像素
 }
 ```
+
+重写 `VizFullBleed => true` 可以让该模式铺满整个窗口（含液态玻璃顶栏与悬浮播放胶囊背后，消除上下黑边），
+宿主会按物理像素 1:1 渲染并把 `w/h`、鼠标坐标换算为物理画布坐标；默认 `false` 保持原舞台区域与逻辑坐标不变。
+参考实现见 `plugins-src/SilkFlow/`。
 
 `Level8` 频率分法：
 `[0]` 20-60Hz `[1]` 60-150 `[2]` 150-400 `[3]` 400-1k `[4]` 1k-2.5k `[5]` 2.5k-5k `[6]` 5k-10k `[7]` 10k-16k
@@ -311,6 +316,8 @@ public sealed class MyGlass : MVPluginBase, IGlassSurfacePlugin
 | `OfficialStats` | `official-stats` | 整屏统计页（播放数、时长、内存、实时频谱） |
 | `OfficialTheme` | `official-theme-amber` | 琥珀配色（仅替换强调色） |
 | `OfficialLiquidGlass` | `official-liquid-glass` | 实时折射液态玻璃面板（顶栏 / 播放胶囊 / 抽屉 / 搜索 / 头像菜单，需 v1.0.11+） |
+| `SilkFlow` | `silk-flow-plugin` | 「流光」整窗满铺真丝绸缎可视化，绸面波纹随鼓点与频谱起伏，支持点击涟漪 / 拖动拨绸 / 滚轮调密度 / 双击复位（需含满铺渲染通道的新版宿主） |
+
 ### 官网一键直装协议（v1.0.5+）
 
 官网「官方插件」页（<https://mvplayer.localhost.cc>）的安装按钮会打开 `mvplayer://install-plugin?id=<插件 id>`。

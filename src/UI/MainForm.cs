@@ -683,14 +683,26 @@ namespace MVPlayerNative.UI
             // 播放/动画/拖动时按最近整帧平均耗时选档：<24ms 跑 30fps（3D 舞台/逐字歌词更润），
             // 24–38ms 给 20fps，>=38ms 退回 12fps 保证不卡死；非播放态鼠标在窗口 12fps、空闲 8fps。
             bool hot = busy;
+            bool fbViz = View == ViewMode.Now && Viz != null && Viz.HasPluginViz() && Viz.IsPluginFullBleed();
             int want;
             if (hot)
             {
                 double avgFrame = _profN > 0 ? _profSum / _profN : 0;
-                if (avgFrame <= 0) want = 24;
-                else if (avgFrame < 24) want = 30;
-                else if (avgFrame < 38) want = 20;
-                else want = 12;
+                if (fbViz)
+                {
+                    // 满铺流光等持续绸面/流体插件：20fps 以下绸面流动会有顿挫感，优先保 25~30fps，
+                    // 只有真掉帧超过 46ms 才退到 18fps 保底（配合液态玻璃 52ms 短窗缓存，整帧约 28~34ms）。
+                    if (avgFrame <= 0 || avgFrame < 30) want = 30;
+                    else if (avgFrame < 46) want = 25;
+                    else want = 18;
+                }
+                else
+                {
+                    if (avgFrame <= 0) want = 24;
+                    else if (avgFrame < 24) want = 30;
+                    else if (avgFrame < 38) want = 20;
+                    else want = 12;
+                }
             }
             else want = Environment.TickCount - _mouseMoveTick < 450 ? 16 : (MouseIn ? 12 : 8);
             // want 是"每秒帧数"，Timer.Interval 是毫秒 —— 之前直接把 12 赋给 Interval，

@@ -1020,8 +1020,8 @@ namespace MVPlayerNative.UI
                     // Muse 插件铺满整屏，不再叠加经典封面卡和普通歌词。
                     if (Viz != null && Viz.HasPluginViz())
                     {
-                        // 插件可视化自己铺满整屏：这里必须真的调它画，否则 stage 区域一片空白。
-                        Viz.PaintPluginVizLayer(g, r);
+                        // 支持满铺的插件画满整窗（含顶栏与播放胶囊背后），其余仍画原舞台区域。
+                        Viz.PaintPluginVizLayer(g, Viz.IsPluginFullBleed() ? new Rectangle(0, 0, W, VH) : r);
                         PaintNow(g, r);
                         break;
                     }
@@ -3084,7 +3084,12 @@ namespace MVPlayerNative.UI
             float barW = bar.Width - 56;
             float barY = bar.Y - 9;
             var track = new RectangleF(barX, barY, barW, 3);
-            Pen2.FillRound(g, track, 1.5f, Theme.Alpha(Color.White, 30));
+            bool fbPlugin = Viz != null && View == ViewMode.Now && Viz.IsPluginFullBleed();
+            if (fbPlugin)
+            {
+                Pen2.FillRound(g, new RectangleF(barX - 1, barY - 0.5f, barW + 2, 5f), 2.5f, Theme.Alpha(Color.Black, 72));
+            }
+            Pen2.FillRound(g, track, 1.5f, fbPlugin ? Theme.Alpha(Color.White, 88) : Theme.Alpha(Color.White, 30));
             if (prog > 0)
                 Pen2.FillRound(g, new RectangleF(barX, barY, Math.Max(2, barW * prog), 3), 1.5f, accent);
             float kx = barX + barW * prog;
@@ -3099,10 +3104,23 @@ namespace MVPlayerNative.UI
             AddHit(new Rectangle((int)SeekBarRect.X, (int)SeekBarRect.Y, (int)SeekBarRect.Width, (int)SeekBarRect.Height),
                 delegate { _dragSeek = true; ApplySeekFromX(MousePos.X); }, "拖动跳转");
 
-            // 时间：进度条上方的等宽小字（TextSub 保证在模糊封面上可读）
-            Pen2.Text(g, FmtSec(pos), Pen2.Mono(10.5f), Theme.TextSub, barX, barY - 18);
-            Pen2.TextR(g, FmtSec(dur), Pen2.Mono(10.5f), Theme.TextSub,
-                new RectangleF(barX + barW - 60, barY - 18, 60, 14));
+            // 时间：进度条上方的等宽小字（TextSub 保证在模糊封面上可读；满铺插件绸面高光上加深色柔影保证对比度）
+            if (fbPlugin)
+            {
+                Font tf = Pen2.Mono(10.5f);
+                Color shCol = Color.FromArgb(170, 0, 0, 0);
+                Color fgCol = Color.FromArgb(240, 245, 250, 255);
+                Pen2.Text(g, FmtSec(pos), tf, shCol, barX, barY - 17);
+                Pen2.TextR(g, FmtSec(dur), tf, shCol, new RectangleF(barX + barW - 60, barY - 17, 60, 14));
+                Pen2.Text(g, FmtSec(pos), tf, fgCol, barX, barY - 18);
+                Pen2.TextR(g, FmtSec(dur), tf, fgCol, new RectangleF(barX + barW - 60, barY - 18, 60, 14));
+            }
+            else
+            {
+                Pen2.Text(g, FmtSec(pos), Pen2.Mono(10.5f), Theme.TextSub, barX, barY - 18);
+                Pen2.TextR(g, FmtSec(dur), Pen2.Mono(10.5f), Theme.TextSub,
+                    new RectangleF(barX + barW - 60, barY - 18, 60, 14));
+            }
 
             // 加载指示：宽度夹在下一首按钮与右侧模式按钮之间，窄窗口省略而不是压到模式按钮上
             if (Loading)

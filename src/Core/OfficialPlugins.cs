@@ -56,6 +56,10 @@ namespace MVPlayerNative.Core
                 "Mineradio 封面、群唱舞台与莫比乌斯环三种沉浸式可视化，支持节拍驱动、封面取色与双击回正。",
                 "1.1", "9f94725f6d879db12ee2074b4652db5bb326ad69bef353abe0f2c713a7aeeaf4"),
             new OfficialPluginInfo(
+                "silk-flow-plugin", "SilkFlow.dll", "流光 · SilkFlow", "可视化",
+                "真丝绸缎播放界面：经纬织纹与各向异性流光，绸面波纹随鼓点与频谱起伏；点击起涟漪、拖动拨绸、滚轮调节褶皱密度、双击复位。",
+                "1.0", "c2bd014877e13f0a01b5d61fc7432927af57b2ada60598aee374e1e722bc0c01"),
+            new OfficialPluginInfo(
                 "platform-ne", "platform-ne.dll", "网易云平台", "音乐平台",
                 "网易云音乐搜索、推荐歌单、扫码 / Cookie 登录与播放取流。",
                 "1.0", "85f5d95c1aad3a092fcab58db58d521f7a00a05cf27e15b486aaf0dc27976f11"),

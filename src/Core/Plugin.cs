@@ -48,6 +48,8 @@ namespace MVPlayerNative.Core
         /// <summary>画布宽高（像素）。</summary>
         public int Width;
         public int Height;
+        /// <summary>整窗 UI 缩放比例（逻辑像素 -> 物理像素）。普通模式画布为逻辑像素；满铺模式画布为物理像素。</summary>
+        public float UiScale = 1f;
 
         public VizFrame()
         {
@@ -207,6 +209,13 @@ namespace MVPlayerNative.Core
 
         /// <summary>与 VizIds 一一对应的说明文字（鼠标停在上面的提示）。</summary>
         public virtual string[] VizHints { get { return null; } }
+
+        /// <summary>
+        /// 返回 true 表示该可视化要求铺满整个窗口（含顶栏和悬浮播放胶囊背后的区域，消除上下黑边，
+        /// 并让顶栏/胶囊的液态玻璃折射到真实画面），且画布按物理像素 1:1 渲染。
+        /// 默认 false 保持原有舞台区域与逻辑坐标行为，不影响其它插件。
+        /// </summary>
+        public virtual bool VizFullBleed { get { return false; } }
 
         /// <summary>
         /// 画一帧。id 是 VizIds 里的某一项（同一个插件可以提供多个模式）。
@@ -642,6 +651,14 @@ namespace MVPlayerNative.Core
                 catch { }
             }
             return null;
+        }
+
+        /// <summary>指定可视化 id 是否声明了整窗物理像素满铺（VizFullBleed）。</summary>
+        public static bool VizFullBleed(string id)
+        {
+            var inst = FindByViz(id);
+            if (inst == null) return false;
+            try { return inst.VizFullBleed; } catch { return false; }
         }
 
         /// <summary>
