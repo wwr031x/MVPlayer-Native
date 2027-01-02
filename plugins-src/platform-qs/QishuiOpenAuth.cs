@@ -219,7 +219,7 @@ namespace MVPlayerNative.Platforms
                     bool ok = await FinishAsync(authCode, ct).ConfigureAwait(false);
                     return ok ? "ok" : "failed";
                 }
-                if (status == "scanned") return "scan";
+                if (status == "scanned" || status == "scanning" || status == "scan") return "scan";
                 if (status == "expired") { _qrToken = null; return "expired"; }
                 if (status == "refused") { _qrToken = null; Log.Warn("[qs] 用户在手机上拒绝了授权"); return "failed"; }
                 return "new";
