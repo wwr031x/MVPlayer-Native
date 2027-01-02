@@ -2,6 +2,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net;
+using System.Net.Http;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -21,6 +23,13 @@ namespace MVPlayerNative.Platforms
 
         private static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         private static readonly Random Rnd = new Random();
+        private static readonly object RndLock = new object();
+
+        // 开放平台接口（client_token / search / feed / mget）专用通道。
+        // 宿主 NetSession 固定 6s 超时且 POST 超时不重试，而 search 单次响应 ~350 KB、feed 每页 ~670 KB，
+        // 家用宽带上 1.3–1.8s 只是常态，稍一抖动就 6s 掐断 →「已取消一个任务」。
+        // 这里独立 25s 超时 + 退避重试，不占用宿主的 6s 通道。
+        private static readonly HttpClient OpenApiHttp = CreateOpenApiHttp();
 
         private readonly NetSession _open;
         private readonly NetSession _pc;
@@ -29,6 +38,8 @@ namespace MVPlayerNative.Platforms
         private readonly string _deviceId;
         // 开放平台（抖音授权）通道：出码 / 轮询 / 凭据持久化都在这里
         private readonly QishuiOpenAuth _oa;
+        private readonly SemaphoreSlim _tokenGate = new SemaphoreSlim(1, 1);   // client_token 单飞
+        private readonly object _tokenLock = new object();
         private string _token;
         private DateTime _tokenAt = DateTime.MinValue;
         private string _loadedCookie;
@@ -54,11 +65,15 @@ namespace MVPlayerNative.Platforms
         {
             try { _oa.Clear(); } catch { }
             _loadedCookie = null;
-            _token = null;
-            _tokenAt = DateTime.MinValue;
+            InvalidateToken(null);
             _pc.ClearCookies();
             _seo.ClearCookies();
             _open.ClearCookies();
+        }
+
+        private static int NextRand(int max)
+        {
+            lock (RndLock) return Rnd.Next(max);
         }
 
         // ------------------------------------------------------------ 设备号
@@ -77,8 +92,8 @@ namespace MVPlayerNative.Platforms
                         if (s.Length >= 15 && s.Length <= 24) return s;
                     }
                     var sb = new StringBuilder(19);
-                    sb.Append((char)('1' + Rnd.Next(0, 8)));
-                    for (int i = 0; i < 18; i++) sb.Append((char)('0' + Rnd.Next(0, 10)));
+                    sb.Append((char)('1' + NextRand(8)));
+                    for (int i = 0; i < 18; i++) sb.Append((char)('0' + NextRand(10)));
                     string id = sb.ToString();
                     File.WriteAllText(p, id, new UTF8Encoding(false));
                     return id;
@@ -114,7 +129,7 @@ namespace MVPlayerNative.Platforms
             AddQ(sb, "iid", _deviceId);
             AddQ(sb, "vehicle_id", "qishui-" + _deviceId);
             AddQ(sb, "_timestamp", ((long)(DateTime.UtcNow - Epoch).TotalSeconds).ToString());
-            AddQ(sb, "_nonce", Rnd.Next(0, 65536).ToString());
+            AddQ(sb, "_nonce", NextRand(65536).ToString());
             return sb.ToString();
         }
 
@@ -124,22 +139,122 @@ namespace MVPlayerNative.Platforms
             sb.Append(k).Append('=').Append(Uri.EscapeDataString(v ?? ""));
         }
 
-        // ------------------------------------------------------------ 车机通道
+        // ------------------------------------------------------------ 车机通道（开放平台接口走插件自带的超时/重试通道）
+
+        private sealed class OpenResp
+        {
+            public int Status;
+            public string Body = "";
+            public string Error;
+        }
+
+        private static HttpClient CreateOpenApiHttp()
+        {
+            HttpClientHandler h = new HttpClientHandler();
+            h.UseCookies = false;
+            h.AllowAutoRedirect = true;
+            h.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+            h.MaxConnectionsPerServer = 16;
+            HttpClient c = new HttpClient(h);
+            c.Timeout = TimeSpan.FromSeconds(25);
+            c.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "LunaOpenSDK/1.0.10");
+            c.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9");
+            return c;
+        }
+
+        private static string TrimUrl(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return "";
+            int q = url.IndexOf('?');
+            return q > 0 ? url.Substring(0, q) : url;
+        }
+
+        private static async Task<OpenResp> OpenSendOnceAsync(HttpMethod method, string url, string body, string token, CancellationToken ct)
+        {
+            OpenResp r = new OpenResp();
+            try
+            {
+                using (HttpRequestMessage req = new HttpRequestMessage(method, url))
+                {
+                    req.Headers.TryAddWithoutValidation("Referer", DzRef);
+                    if (!string.IsNullOrEmpty(token)) req.Headers.TryAddWithoutValidation("access-token", token);
+                    if (body != null) req.Content = new StringContent(body, Encoding.UTF8, "application/json");
+                    using (HttpResponseMessage resp = await OpenApiHttp.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct).ConfigureAwait(false))
+                    {
+                        r.Status = (int)resp.StatusCode;
+                        r.Body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                r.Status = 0;
+                r.Error = ex.Message;
+            }
+            return r;
+        }
+
+        /// <summary>开放平台请求：无响应/超时/5xx/429 退避重试（最多 3 次）；4xx 与业务错误直接返回。</summary>
+        private static async Task<OpenResp> OpenSendAsync(HttpMethod method, string url, string body, string token, CancellationToken ct)
+        {
+            OpenResp last = null;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                if (attempt > 0)
+                {
+                    try { await Task.Delay(350 * attempt + NextRand(200), ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { break; }
+                }
+                if (ct.IsCancellationRequested) break;
+                last = await OpenSendOnceAsync(method, url, body, token, ct).ConfigureAwait(false);
+                bool transient = last.Status == 0 || last.Status >= 500 || last.Status == 429;
+                if (!transient) break;
+                Log.Warn("汽水开放平台请求失败，重试（第 " + (attempt + 1) + " 次）" + method + " " + TrimUrl(url) +
+                         " :: http=" + last.Status + " " + (last.Error ?? ""));
+            }
+            return last ?? new OpenResp();
+        }
+
+        private string PeekToken()
+        {
+            lock (_tokenLock)
+            {
+                if (!string.IsNullOrEmpty(_token) && (DateTime.UtcNow - _tokenAt).TotalMinutes < 25) return _token;
+                return null;
+            }
+        }
+
+        /// <summary>作废 client_token；used 非空时只在当前 token 仍是它时才清（别把别的线程刚换好的新 token 清掉）。</summary>
+        private void InvalidateToken(string used)
+        {
+            lock (_tokenLock)
+            {
+                if (used == null || _token == used) { _token = null; _tokenAt = DateTime.MinValue; }
+            }
+        }
 
         private async Task<string> TokenAsync(CancellationToken ct)
         {
-            if (!string.IsNullOrEmpty(_token) && (DateTime.Now - _tokenAt).TotalMinutes < 25) return _token;
-            string url = TokenUrl + "?" + Common() + "&trigger_type=cold_start";
-            string text;
-            try { text = await _open.GetAsync(url).ConfigureAwait(false); }
-            catch (Exception ex) { throw new Exception("汽水 token 请求失败：" + ex.Message); }
-            var j = J.Parse(text);
-            string t = j.Str("body.client_token");
-            if (string.IsNullOrEmpty(t)) t = j.Str("client_token");
-            if (string.IsNullOrEmpty(t)) throw new Exception("汽水 client_token 为空");
-            _token = t;
-            _tokenAt = DateTime.Now;
-            return t;
+            string cached = PeekToken();
+            if (cached != null) return cached;
+            // 单飞：首页并行拉 3 页日推时，3 个线程同时发现没有 token，只让一个去换
+            await _tokenGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                cached = PeekToken();
+                if (cached != null) return cached;
+                string url = TokenUrl + "?" + Common() + "&trigger_type=cold_start";
+                OpenResp r = await OpenSendAsync(HttpMethod.Get, url, null, null, ct).ConfigureAwait(false);
+                if (r.Status != 200 || string.IsNullOrEmpty(r.Body))
+                    throw new Exception("汽水 token 请求失败：http=" + r.Status + " " + (r.Error ?? "空响应"));
+                var j = J.Parse(r.Body);
+                string t = j.Str("body.client_token");
+                if (string.IsNullOrEmpty(t)) t = j.Str("client_token");
+                if (string.IsNullOrEmpty(t)) throw new Exception("汽水 client_token 为空");
+                lock (_tokenLock) { _token = t; _tokenAt = DateTime.UtcNow; }
+                return t;
+            }
+            finally { _tokenGate.Release(); }
         }
 
         private string _lastResp;   // 最近一次响应原文（诊断用，不对外）
@@ -148,19 +263,25 @@ namespace MVPlayerNative.Platforms
         {
             string token = await TokenAsync(ct).ConfigureAwait(false);
             string url = OpenBase + endpoint + "?" + Common();
-            var headers = new Dictionary<string, string> { { "access-token", token } };
-            string text = await _open.PostJsonAsync(url, bodyJson, DzRef, headers).ConfigureAwait(false);
+            OpenResp r = await OpenSendAsync(HttpMethod.Post, url, bodyJson, token, ct).ConfigureAwait(false);
+            if (r.Status != 200 || string.IsNullOrEmpty(r.Body))
+                throw new Exception("汽水接口 " + endpoint + " 无响应（http=" + r.Status + " " + (r.Error ?? "空响应") + "）");
+            string text = r.Body;
             _lastResp = text;
             var j = J.Parse(text);
+            if (j.IsNull)
+                throw new Exception("汽水接口 " + endpoint + " 返回非 JSON（" + text.Length + " 字节）：" + Trunc(text, 120));
             long code = j.Long("err_no");
             if (code == 0) code = j.At("data.error_code").IsNull ? 0 : j.Long("data.error_code");
-            if (code == 28001008 && retry)
+            if ((code == 28001008 || code == 28001003) && retry)
             {
-                _token = null;
+                // client_token 过期：只作废「本次用的那个」，换新的再试一次
+                InvalidateToken(token);
+                Log.Warn("汽水接口 " + endpoint + " 返回 err_no=" + code + "（client_token 失效），换新 token 重试");
                 return await CallAsync(endpoint, bodyJson, ct, false).ConfigureAwait(false);
             }
             if (code != 0)
-                throw new Exception("汽水接口 " + endpoint + " 返回 err_no=" + code + " " + j.Str("err_msg"));
+                throw new Exception("汽水接口 " + endpoint + " 返回 err_no=" + code + " " + j.Str("err_msg") + "（" + text.Length + "B）");
             return j.At("data");
         }
 
@@ -202,6 +323,36 @@ namespace MVPlayerNative.Platforms
 
         // ------------------------------------------------------------ 每日推荐（车机 feed）
 
+        /// <summary>拉一页车机 feed（30 条）。失败记日志并返回 null，由调用方决定补页/是否写缓存。</summary>
+        private async Task<J> FeedPageAsync(int page, CancellationToken ct)
+        {
+            string body = "{\"is_first_request\":" + (page == 0 ? "true" : "false") +
+                          ",\"count\":30,\"cursor\":" + (page * 30) + ",\"common_params\":{}}";
+            try { return await CallAsync("/feed/song-tab/", body, ct, true).ConfigureAwait(false); }
+            catch (Exception ex)
+            {
+                Log.Warn("汽水每日推荐第 " + (page + 1) + " 页失败：" + ex.Message);
+                return null;
+            }
+        }
+
+        private static void AppendFeedPage(J data, List<Song> list, HashSet<string> seen)
+        {
+            if (data == null || data.IsNull) return;
+            foreach (var item in data.At("items").Items)
+            {
+                if (item == null) continue;
+                var tr = item.At("entity.media.track_entity");
+                if (tr.IsNull) tr = item.At("entity.track");
+                if (tr.IsNull) tr = item.At("track_entity");
+                var s = ToSong(tr);
+                if (s == null) continue;
+                if (!seen.Add(s.Id)) continue;
+                list.Add(s);
+                if (list.Count >= 60) break;
+            }
+        }
+
         /// <summary>
         /// 车机通道的「推荐」信息流，免登录即可用。
         /// 实测：body 必须带 "is_first_request":true（写 1 会返回 28001007 data_type: 33）。
@@ -212,44 +363,29 @@ namespace MVPlayerNative.Platforms
             List<Song> cachedDaily = HomeCache.LoadDaily(MVPlayerNative.Core.Src.Qishui);
             if (cachedDaily != null && cachedDaily.Count > 0) return cachedDaily;
             var seen = new HashSet<string>();
-            // 实测：count=30 整齐返回 30 条（count=60 反而只剩 6 条），所以每轮只要 30 条、翻 3 页凑。
-            // 三页互不依赖（cursor 是显式偏移量），并行发出去比串行少两个往返，汽水日推从 12.4s 降到 ~4s。
+            // 实测：count=30 整齐返回 30 条（count=60 反而只剩 6 条），所以每轮只要 30 条、按 cursor 偏移翻页。
+            // 先并行拉前两页（两页 60 条就够用）；只有前两页凑不满 60 条才补第 3 页——
+            // 少发一页 = 少 ~670 KB 长响应，首屏更快、也少一个最容易超时的点。
             J[] pages = new J[3];
-            var jobs = new List<Task>(3);
-            for (int page = 0; page < 3; page++)
-            {
-                int idx = page;
-                string body = "{\"is_first_request\":" + (page == 0 ? "true" : "false") +
-                              ",\"count\":30,\"cursor\":" + (page * 30) + ",\"common_params\":{}}";
-                jobs.Add(Task.Run(async delegate
-                {
-                    try { pages[idx] = await CallAsync("/feed/song-tab/", body, ct, true).ConfigureAwait(false); }
-                    catch (Exception ex) { Log.Warn("汽水每日推荐第 " + (idx + 1) + " 页失败：" + ex.Message); }
-                }));
-            }
-            try { await Task.WhenAll(jobs).ConfigureAwait(false); } catch { }
+            Task t0 = Task.Run(async delegate { pages[0] = await FeedPageAsync(0, ct).ConfigureAwait(false); });
+            Task t1 = Task.Run(async delegate { pages[1] = await FeedPageAsync(1, ct).ConfigureAwait(false); });
+            try { await Task.WhenAll(t0, t1).ConfigureAwait(false); } catch { }
+            AppendFeedPage(pages[0], list, seen);
+            AppendFeedPage(pages[1], list, seen);
 
-            // 按页顺序合并（并行完成顺序不固定，排序后同一天结果稳定）
-            for (int page = 0; page < 3 && list.Count < 60; page++)
+            int failed = (pages[0] == null ? 1 : 0) + (pages[1] == null ? 1 : 0);
+            bool hasMore = true;
+            if (pages[1] != null) hasMore = pages[1].Bool("has_more");
+            else if (pages[0] != null) hasMore = pages[0].Bool("has_more");
+            if (list.Count < 60 && hasMore)
             {
-                J data = pages[page];
-                if (data == null || data.IsNull) continue;
-                foreach (var item in data.At("items").Items)
-                {
-                    if (item == null) continue;
-                    var tr = item.At("entity.media.track_entity");
-                    if (tr.IsNull) tr = item.At("entity.track");
-                    if (tr.IsNull) tr = item.At("track_entity");
-                    var s = ToSong(tr);
-                    if (s == null) continue;
-                    if (!seen.Add(s.Id)) continue;
-                    list.Add(s);
-                    if (list.Count >= 60) break;
-                }
-                if (!data.Bool("has_more")) break;
+                pages[2] = await FeedPageAsync(2, ct).ConfigureAwait(false);
+                if (pages[2] == null) failed++;
+                AppendFeedPage(pages[2], list, seen);
             }
-            Log.Info("汽水每日推荐 " + list.Count + " 首");
-            if (list.Count > 0) HomeCache.SaveDaily(MVPlayerNative.Core.Src.Qishui, list);
+            Log.Info("汽水每日推荐 " + list.Count + " 首" + (failed > 0 ? "（" + failed + " 页失败）" : ""));
+            // 整轮都成功才写缓存：缺页的列表一旦写进 20 分钟缓存，用户这段时间一直看着残缺日推。
+            if (list.Count > 0 && failed == 0) HomeCache.SaveDaily(MVPlayerNative.Core.Src.Qishui, list);
             return list;
         }
 
@@ -372,32 +508,59 @@ namespace MVPlayerNative.Platforms
                 SeoUrl + "?track_id=" + id + "&device_platform=web&aid=386088",
                 SeoBetaUrl + "?track_id=" + id + "&device_platform=web"
             };
-            Exception last = null;
-            for (int i = 0; i < urls.Length; i++)
+            // 主备两路并发赛跑，谁先给出可用结果用谁：
+            // 实测主站平均 0.6s 但偶发 3–5s 的长尾，串行等主站会把首源预算（宿主 4s）直接耗光；
+            // 并发后长尾交给另一路兜住，最坏耗时 ≈ 单路 1.9s（原来是 1.8 + 1.4 = 3.2s）。
+            // 注：race 故意不 Dispose——落败那一路的 GetAsync 还挂在它的 token 上，
+            // 提前 Dispose 会让后台续延里注册令牌抛 ObjectDisposedException；Cancel 后由 GC 回收即可。
+            CancellationTokenSource race = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            try
             {
-                if (ct.IsCancellationRequested) break;
+                Task<J> a = SeoFromAsync(urls[0], "api", race.Token);
+                Task<J> b = SeoFromAsync(urls[1], "beta", race.Token);
+                Task<J> first = await Task.WhenAny(a, b).ConfigureAwait(false);
+                J j = await first.ConfigureAwait(false);
+                if (j != null)
+                {
+                    try { race.Cancel(); } catch { }
+                    return j;
+                }
+                Task<J> second = first == a ? b : a;
+                j = await second.ConfigureAwait(false);
+                if (j != null) { try { race.Cancel(); } catch { } }
+                return j;
+            }
+            catch (Exception ex)
+            {
+                if (!ct.IsCancellationRequested) Log.Warn("汽水 seo_track 请求失败：" + ex.Message);
+                return null;
+            }
+        }
+
+        private async Task<J> SeoFromAsync(string url, string name, CancellationToken ct)
+        {
+            try
+            {
                 using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
-                    // 主通道通常 300–900ms；首个来源总预算 4s，主备两跳都要留出余量
-                    cts.CancelAfter(i == 0 ? 1800 : 1400);
-                    try
+                    cts.CancelAfter(1900);
+                    string text = await _seo.GetAsync(url, QsRef, null, cts.Token).ConfigureAwait(false);
+                    if (string.IsNullOrEmpty(text))
                     {
-                        string text = await _seo.GetAsync(urls[i], QsRef, null, cts.Token).ConfigureAwait(false);
-                        if (string.IsNullOrEmpty(text)) continue;
-                        J j = J.Parse(text);
-                        if (!j.At("track_player").IsNull || !j.At("seo_track.track").IsNull) return j;
-                        Log.Warn("汽水 seo_track 返回异常（" + (i == 0 ? "api" : "beta") + "）：" + Trunc(text, 200));
+                        Log.Warn("汽水 seo_track 空响应（" + name + "）");
+                        return null;
                     }
-                    catch (Exception ex)
-                    {
-                        last = ex;
-                        if (ct.IsCancellationRequested) break;
-                    }
+                    J j = J.Parse(text);
+                    if (!j.At("track_player").IsNull || !j.At("seo_track.track").IsNull) return j;
+                    Log.Warn("汽水 seo_track 返回异常（" + name + "）：" + Trunc(text, 200));
+                    return null;
                 }
             }
-            if (last != null && !ct.IsCancellationRequested)
-                Log.Warn("汽水 seo_track 请求失败：" + last.Message);
-            return null;
+            catch (Exception ex)
+            {
+                if (!ct.IsCancellationRequested) Log.Warn("汽水 seo_track 请求失败（" + name + "）：" + ex.Message);
+                return null;
+            }
         }
 
         private static J ParseVideoModel(J vm)

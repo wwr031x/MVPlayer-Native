@@ -59,6 +59,12 @@ namespace MVPlayerNative.Platforms
         private bool _loaded;
         private string _qrToken;
         private long _qrExpireAt;
+        // 恢复/续期单飞：宿主的 RefreshAccount / FetchAccount / 歌单列表可能并发调用，
+        // 同一份 access_code 并发去 refresh 会互相作废，必须串行。
+        private readonly SemaphoreSlim _restoreGate = new SemaphoreSlim(1, 1);
+        private long _restoreOkAt;           // 上次恢复/续期成功的 unix 秒
+        private string _restoreOkCode;       // 上次恢复成功对应的 access_code（换了会话就失效）
+        private int _qrErrStreak;            // check_qrcode 连续返回 error_code!=0 的次数
 
         public QishuiOpenAuth(string deviceId)
         {
@@ -114,7 +120,7 @@ namespace MVPlayerNative.Platforms
             get
             {
                 Load();
-                return _session != null && !string.IsNullOrEmpty(_session.AccessCode);
+                lock (Gate) return _session != null && !string.IsNullOrEmpty(_session.AccessCode);
             }
         }
 
@@ -137,7 +143,7 @@ namespace MVPlayerNative.Platforms
         /// <summary>是否有一张等待扫码的二维码，宿主轮询时据此选择开放平台通道。</summary>
         public bool QrPending
         {
-            get { return !string.IsNullOrEmpty(_qrToken); }
+            get { lock (Gate) return !string.IsNullOrEmpty(_qrToken); }
         }
 
         // ---------------------------------------------------------------- 扫码
@@ -148,13 +154,35 @@ namespace MVPlayerNative.Platforms
             try
             {
                 string url = QrUrl + "?" + QrQuery();
-                HttpResult r = await SendAsync(HttpMethod.Get, url, null, null, ct).ConfigureAwait(false);
-                if (r.Status != 200 && string.IsNullOrEmpty(r.Body))
+                HttpResult r = null;
+                // 出码偶发单次无响应（连接被重置/超时）：重试 2 次；整体限时 15s，
+                // 免得开放平台抽风时登录卡片一直转圈（失败后宿主还会退到签名页）。
+                using (CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
-                    Log.Warn("[qs] 开放平台取码无响应 http=" + r.Status + " " + (r.Error ?? ""));
+                    try { cts.CancelAfter(15000); } catch { }
+                    for (int attempt = 0; attempt < 3; attempt++)
+                    {
+                        if (attempt > 0)
+                        {
+                            try { await Task.Delay(400 * attempt, cts.Token).ConfigureAwait(false); }
+                            catch (OperationCanceledException) { break; }
+                        }
+                        r = await SendAsync(HttpMethod.Get, url, null, null, null, 0, cts.Token).ConfigureAwait(false);
+                        if (r.Status == 200 && !string.IsNullOrEmpty(r.Body)) break;
+                        Log.Warn("[qs] 开放平台取码无响应（第 " + (attempt + 1) + " 次）http=" + r.Status + " " + (r.Error ?? ""));
+                    }
+                }
+                if (r == null || r.Status != 200 || string.IsNullOrEmpty(r.Body))
+                {
+                    Log.Warn("[qs] 开放平台取码失败 http=" + (r == null ? 0 : r.Status) + " " + (r == null ? "" : (r.Error ?? "")));
                     return null;
                 }
                 J j = J.Parse(r.Body);
+                if (j.IsNull)
+                {
+                    Log.Warn("[qs] 开放平台取码响应不是 JSON：" + Trunc(r.Body, 160));
+                    return null;
+                }
                 J d = j.At("data");
                 if (d.IsNull) d = j;
                 int code = (int)d.Long("error_code");
@@ -173,8 +201,12 @@ namespace MVPlayerNative.Platforms
                 int comma = b64.IndexOf(',');
                 if (comma >= 0) b64 = b64.Substring(comma + 1);
                 byte[] png = Convert.FromBase64String(b64.Trim());
-                _qrToken = token;
-                _qrExpireAt = NowUnix() + 290;
+                lock (Gate)
+                {
+                    _qrToken = token;
+                    _qrExpireAt = NowUnix() + 290;
+                    _qrErrStreak = 0;
+                }
                 Log.Info("[qs] 开放平台二维码已生成 token=" + token + " png=" + png.Length + "B");
                 return png;
             }
@@ -188,14 +220,19 @@ namespace MVPlayerNative.Platforms
         /// <summary>轮询扫码状态：ok / scan / new / expired / failed。</summary>
         public async Task<string> CheckQrAsync(CancellationToken ct)
         {
-            if (string.IsNullOrEmpty(_qrToken)) return "expired";
-            if (NowUnix() > _qrExpireAt) { _qrToken = null; return "expired"; }
+            string token;
+            lock (Gate)
+            {
+                token = _qrToken;
+                if (!string.IsNullOrEmpty(token) && NowUnix() > _qrExpireAt) { _qrToken = null; token = null; }
+            }
+            if (string.IsNullOrEmpty(token)) return "expired";
             try
             {
                 string url = CheckUrl + "?" + QrQuery() +
-                             "&token=" + Uri.EscapeDataString(_qrToken) +
+                             "&token=" + Uri.EscapeDataString(token) +
                              "&timestamp=" + ((long)(DateTime.UtcNow - Epoch).TotalMilliseconds).ToString(CultureInfo.InvariantCulture);
-                HttpResult r = await SendAsync(HttpMethod.Get, url, null, null, ct).ConfigureAwait(false);
+                HttpResult r = await SendAsync(HttpMethod.Get, url, null, null, null, 0, ct).ConfigureAwait(false);
                 J j = J.Parse(r.Body);
                 J d = j.At("data");
                 if (d.IsNull) d = j;
@@ -203,14 +240,21 @@ namespace MVPlayerNative.Platforms
                 string status = d.Str("status");
                 if (code != 0)
                 {
-                    Log.Warn("[qs] 开放平台轮询 error_code=" + code + " status=" + status + " " + d.Str("description"));
-                    return "new";   // 单次抖动继续等，别把用户正在扫的码判死
+                    int streak;
+                    lock (Gate) { streak = ++_qrErrStreak; }
+                    Log.Warn("[qs] 开放平台轮询 error_code=" + code + " status=" + status + " " + d.Str("description") +
+                             "（连续第 " + streak + " 次）");
+                    // 单次抖动继续等，别把用户正在扫的码判死；连续多次异常说明这轮码已经查不动了，
+                    // 交宿主走「已过期 → 自动换一张」，而不是空转到 290 秒。
+                    if (streak >= 5) { lock (Gate) { _qrToken = null; _qrErrStreak = 0; } return "expired"; }
+                    return "new";
                 }
+                lock (Gate) { _qrErrStreak = 0; }
                 if (status == "confirmed")
                 {
                     string authCode = d.Str("code");
                     if (string.IsNullOrEmpty(authCode)) authCode = d.Str("auth_code");
-                    _qrToken = null;
+                    lock (Gate) _qrToken = null;
                     if (string.IsNullOrEmpty(authCode))
                     {
                         Log.Warn("[qs] 扫码已确认但没有 auth code");
@@ -220,8 +264,8 @@ namespace MVPlayerNative.Platforms
                     return ok ? "ok" : "failed";
                 }
                 if (status == "scanned" || status == "scanning" || status == "scan") return "scan";
-                if (status == "expired") { _qrToken = null; return "expired"; }
-                if (status == "refused") { _qrToken = null; Log.Warn("[qs] 用户在手机上拒绝了授权"); return "failed"; }
+                if (status == "expired") { lock (Gate) _qrToken = null; return "expired"; }
+                if (status == "refused") { lock (Gate) _qrToken = null; Log.Warn("[qs] 用户在手机上拒绝了授权"); return "failed"; }
                 return "new";
             }
             catch (Exception ex)
@@ -233,7 +277,7 @@ namespace MVPlayerNative.Platforms
 
         public void CancelQr()
         {
-            _qrToken = null;
+            lock (Gate) { _qrToken = null; _qrErrStreak = 0; }
         }
 
         // ---------------------------------------------------------------- 授权码 → 凭据
@@ -242,32 +286,55 @@ namespace MVPlayerNative.Platforms
         {
             try
             {
+                // 第 1 步：授权码换 access_code。用户已经在手机上点了「确认」，这一步
+                // 一旦因为一次网络抖动就放弃，用户只能从头再扫一遍——所以无响应时重试 2 次。
+                // （授权码若已被消费，重复请求服务端只回「auth code 已经过期」，没有副作用。）
                 string url = CodeUrl + "?" + CarParams() + "&auth_code=" + Uri.EscapeDataString(authCode);
-                HttpResult r = await SendAsync(HttpMethod.Get, url, null, null, ct).ConfigureAwait(false);
-                J j = J.Parse(r.Body);
-                long err = j.Long("err_no");
-                if (err != 0)
+                J d = null;
+                string lastErr = "";
+                for (int attempt = 0; attempt < 3; attempt++)
                 {
-                    Log.Warn("[qs] 换 access_code 失败 err_no=" + err + " " + j.Str("err_msg"));
+                    if (attempt > 0)
+                    {
+                        try { await Task.Delay(400 * attempt, ct).ConfigureAwait(false); }
+                        catch (OperationCanceledException) { break; }
+                    }
+                    if (ct.IsCancellationRequested) break;
+                    HttpResult r = await SendAsync(HttpMethod.Get, url, null, null, null, 0, ct).ConfigureAwait(false);
+                    if (r.Status != 200 || string.IsNullOrEmpty(r.Body))
+                    {
+                        lastErr = "http=" + r.Status + " " + (r.Error ?? "空响应");
+                        Log.Warn("[qs] 换 access_code 无响应（第 " + (attempt + 1) + " 次）：" + lastErr);
+                        continue;
+                    }
+                    J j = J.Parse(r.Body);
+                    long err = j.Long("err_no");
+                    if (err != 0)
+                    {
+                        Log.Warn("[qs] 换 access_code 失败 err_no=" + err + " " + j.Str("err_msg"));
+                        return false;
+                    }
+                    J dd = j.At("data.data");
+                    if (dd.IsNull) dd = j.At("data");
+                    if (!string.IsNullOrEmpty(dd.Str("access_code"))) { d = dd; break; }
+                    lastErr = "响应里没有 access_code：" + Trunc(r.Body, 200);
+                    Log.Warn("[qs] " + lastErr);
+                }
+                if (d == null)
+                {
+                    Log.Warn("[qs] 换 access_code 最终失败：" + lastErr);
                     return false;
                 }
-                J d = j.At("data.data");
-                if (d.IsNull) d = j.At("data");
                 string accessCode = d.Str("access_code");
                 string openId = d.Str("open_id");
                 if (string.IsNullOrEmpty(openId)) openId = d.Str("open_uid");
                 long exp = d.Long("expires_time");
-                if (string.IsNullOrEmpty(accessCode))
-                {
-                    Log.Warn("[qs] access_code 为空，响应：" + Trunc(r.Body, 300));
-                    return false;
-                }
 
                 Guard guard = NewGuard();
                 Session s = await ExchangeTicketAsync(accessCode, openId, exp, guard, ct).ConfigureAwait(false);
                 if (s == null) return false;
 
-                UserInfo me = await MeAsync(s, ct).ConfigureAwait(false);
+                UserInfo me = await MeAsync(s, ct, false).ConfigureAwait(false);
                 if (me != null)
                 {
                     s.UserId = me.Id;
@@ -279,6 +346,8 @@ namespace MVPlayerNative.Platforms
                 {
                     _session = s;
                     _loaded = true;
+                    _restoreOkAt = NowUnix();
+                    _restoreOkCode = s.AccessCode;
                 }
                 Save();
                 Log.Info("[qs] 开放平台扫码登录成功 user=" + (s.UserId ?? "?") + " nick=" + (s.Nickname ?? ""));
@@ -303,8 +372,26 @@ namespace MVPlayerNative.Platforms
             headers["bd-ticket-guard-client-csr"] = guard.Csr;
 
             string body = FormEncode(form);
-            HttpResult r = await SendAsync(HttpMethod.Post, url, body,
-                "application/x-www-form-urlencoded", headers, ct).ConfigureAwait(false);
+            // ticket 交换是本链路最长的一跳（服务端要现签客户端证书），无响应时重试 2 次
+            HttpResult r = null;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                if (attempt > 0)
+                {
+                    try { await Task.Delay(400 * attempt, ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { break; }
+                }
+                if (ct.IsCancellationRequested) break;
+                r = await SendAsync(HttpMethod.Post, url, body,
+                    "application/x-www-form-urlencoded", headers, 0, ct).ConfigureAwait(false);
+                if (r.Status == 200 && !string.IsNullOrEmpty(r.Body)) break;
+                Log.Warn("[qs] 换 ticket 无响应（第 " + (attempt + 1) + " 次）：http=" + r.Status + " " + (r.Error ?? "") );
+            }
+            if (r == null || r.Status != 200 || string.IsNullOrEmpty(r.Body))
+            {
+                Log.Warn("[qs] 换 ticket 最终无响应：http=" + (r == null ? 0 : r.Status) + " " + (r == null ? "" : (r.Error ?? "")));
+                return null;
+            }
 
             J j = J.Parse(r.Body);
             J d = j.At("data");
@@ -352,45 +439,125 @@ namespace MVPlayerNative.Platforms
         public async Task<bool> RestoreAsync(CancellationToken ct)
         {
             Load();
-            Session s = _session;
-            if (s == null || string.IsNullOrEmpty(s.AccessCode)) return false;
+            lock (Gate)
+            {
+                Session s0 = _session;
+                if (s0 == null || string.IsNullOrEmpty(s0.AccessCode)) return false;
+                // 60s 内刚恢复/续期成功过：宿主启动会连着调 RefreshAccount 与歌单/资料接口，
+                // 没必要每次都往 me/info 跑一趟。
+                if (_restoreOkCode == s0.AccessCode && NowUnix() - _restoreOkAt < 60 && s0.ExpiresAt > NowUnix() + 60)
+                    return true;
+            }
+            await _restoreGate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
+                Session s;
+                lock (Gate)
+                {
+                    s = _session;
+                    if (s == null || string.IsNullOrEmpty(s.AccessCode)) return false;
+                    if (_restoreOkCode == s.AccessCode && NowUnix() - _restoreOkAt < 60 && s.ExpiresAt > NowUnix() + 60)
+                        return true;
+                }
+                bool ok;
                 if (s.ExpiresAt <= NowUnix() + 3600)
                 {
-                    if (!await RefreshAsync(s, ct).ConfigureAwait(false)) return false;
-                    s = _session;
+                    ok = await RefreshAsync(s, ct).ConfigureAwait(false);
                 }
                 else
                 {
-                    UserInfo me = await MeAsync(s, ct).ConfigureAwait(false);
-                    if (me == null) throw new Exception("me/info 无数据");
-                    ApplyUser(s, me);
-                    Save();
+                    UserInfo me = await MeAsync(s, ct, false).ConfigureAwait(false);
+                    if (me != null)
+                    {
+                        ApplyUser(s, me);
+                        Save();
+                        ok = true;
+                    }
+                    else
+                    {
+                        // me/info 这一跳挂了（超时/限流），但凭据本身还在有效期内：沿用本地资料
+                        // 按成功处理，别让一次网络抖动就显示成「登录掉了」；60s 后再重新校验。
+                        Session cur;
+                        lock (Gate) cur = _session;
+                        ok = cur != null && !string.IsNullOrEmpty(cur.AccessCode);
+                        Log.Warn("[qs] 开放平台 me/info 暂不可用，沿用本地登录态 user=" + (s.UserId ?? "?"));
+                    }
                 }
-                Log.Info("[qs] 开放平台登录态已恢复（免扫码）user=" + (s.UserId ?? "?"));
-                return true;
+                if (ok)
+                {
+                    Session cur;
+                    lock (Gate)
+                    {
+                        cur = _session;
+                        if (cur != null)
+                        {
+                            _restoreOkAt = NowUnix();
+                            _restoreOkCode = cur.AccessCode;
+                        }
+                    }
+                    Log.Info("[qs] 开放平台登录态已恢复（免扫码）user=" + (cur == null ? "?" : (cur.UserId ?? "?")));
+                }
+                return ok;
             }
             catch (Exception ex)
             {
                 Log.Warn("[qs] 开放平台登录态恢复失败：" + ex.Message);
                 return false;
             }
+            finally
+            {
+                _restoreGate.Release();
+            }
         }
 
+        /// <summary>会话被判失效时先试静默续期（只在当前会话仍是 old 时才动手；并发调用会单飞）。</summary>
+        private async Task<bool> RefreshForAsync(Session old, CancellationToken ct)
+        {
+            if (old == null) return false;
+            try
+            {
+                await _restoreGate.WaitAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { return false; }
+            try
+            {
+                Session cur;
+                lock (Gate) cur = _session;
+                if (!ReferenceEquals(cur, old)) return cur != null;   // 别的线程已经换好新会话（或已清掉）
+                return await RefreshAsync(old, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("[qs] 静默续期异常：" + ex.Message);
+                return false;
+            }
+            finally
+            {
+                _restoreGate.Release();
+            }
+        }
+
+        /// <summary>调用方必须已持有 _restoreGate。</summary>
         private async Task<bool> RefreshAsync(Session old, CancellationToken ct)
         {
             try
             {
                 string url = RefreshUrl + "?" + CarParams() +
                              "&access_code=" + Uri.EscapeDataString(old.AccessCode);
-                HttpResult r = await SendAsync(HttpMethod.Get, url, null, null, ct).ConfigureAwait(false);
+                // 续期可能轮换 access_code：这里只发一次，不自动重试（超时后重放旧码可能直接被判失效，
+                // 反而把还能用的登录态清掉）；只有服务端明确回鉴权错误码才清。
+                HttpResult r = await SendAsync(HttpMethod.Get, url, null, null, null, 0, ct).ConfigureAwait(false);
+                if (r.Status != 200 || string.IsNullOrEmpty(r.Body))
+                {
+                    Log.Warn("[qs] 续期 access_code 无响应（http=" + r.Status + " " + (r.Error ?? "") + "），保留登录态稍后再试");
+                    return false;
+                }
                 J j = J.Parse(r.Body);
                 long err = j.Long("err_no");
                 if (err != 0)
                 {
                     Log.Warn("[qs] 续期 access_code 失败 err_no=" + err + " " + j.Str("err_msg"));
-                    if (IsAuthCode((int)err)) Clear();
+                    if (IsAuthCode((int)err)) ClearIfCurrent(old, "续期被拒 err_no=" + err);
                     return false;
                 }
                 J d = j.At("data.data");
@@ -408,11 +575,25 @@ namespace MVPlayerNative.Platforms
                 Session s = await ExchangeTicketAsync(accessCode, openId, exp, guard, ct).ConfigureAwait(false);
                 if (s == null) return false;
 
-                UserInfo me = await MeAsync(s, ct).ConfigureAwait(false);
+                UserInfo me = await MeAsync(s, ct, false).ConfigureAwait(false);
                 if (me != null) ApplyUser(s, me);
                 else { s.UserId = old.UserId; s.Nickname = old.Nickname; s.Avatar = old.Avatar; s.IsVip = old.IsVip; }
 
-                lock (Gate) { _session = s; _loaded = true; }
+                bool adopt;
+                lock (Gate) adopt = ReferenceEquals(_session, old);
+                if (!adopt)
+                {
+                    // 续期在途时用户退出登录 / 换号了：不要把旧会话的结果写回去
+                    Log.Warn("[qs] 续期完成时登录态已变化，放弃本次续期结果");
+                    return false;
+                }
+                lock (Gate)
+                {
+                    _session = s;
+                    _loaded = true;
+                    _restoreOkAt = NowUnix();
+                    _restoreOkCode = s.AccessCode;
+                }
                 Save();
                 Log.Info("[qs] 开放平台登录态已静默续期");
                 return true;
@@ -436,18 +617,39 @@ namespace MVPlayerNative.Platforms
 
         private async Task<UserInfo> MeAsync(Session s, CancellationToken ct)
         {
+            return await MeAsync(s, ct, true).ConfigureAwait(false);
+        }
+
+        /// <param name="refreshOnAuth">遇到鉴权错误码时是否先试静默续期再重试一次（续期内部调用时必须为 false，防递归）。</param>
+        private async Task<UserInfo> MeAsync(Session s, CancellationToken ct, bool refreshOnAuth)
+        {
+            if (s == null) return null;
             try
             {
                 string body = "{\"common_params\":{\"user_id\":" + JsonStr(s.UserId ?? "") + "}}";
                 HttpResult r = await SendAsync(HttpMethod.Post, ApiBase + "/me/info/", body, "application/json; charset=UTF-8",
-                    GuardHeaders(s, "/me/info/"), ct).ConfigureAwait(false);
+                    GuardHeaders(s, "/me/info/"), 1, ct).ConfigureAwait(false);
+                if (r.Status != 200 || string.IsNullOrEmpty(r.Body))
+                {
+                    Log.Warn("[qs] me/info 无响应 http=" + r.Status + " " + (r.Error ?? ""));
+                    return null;
+                }
                 J j = J.Parse(r.Body);
                 long code = j.Long("err_no");
                 if (code == 0) code = j.At("data.error_code").IsNull ? 0 : j.Long("data.error_code");
                 if (code != 0)
                 {
-                    if (IsAuthCode((int)code)) Clear();
                     Log.Warn("[qs] me/info 返回 err_no=" + code + " " + j.Str("err_msg"));
+                    if (IsAuthCode((int)code))
+                    {
+                        if (refreshOnAuth && await RefreshForAsync(s, ct).ConfigureAwait(false))
+                        {
+                            Session cur;
+                            lock (Gate) cur = _session;
+                            return await MeAsync(cur, ct, false).ConfigureAwait(false);
+                        }
+                        if (refreshOnAuth) ClearIfCurrent(s, "me/info 鉴权失败 err_no=" + code);
+                    }
                     return null;
                 }
                 J d = j.At("data.data");
@@ -476,40 +678,89 @@ namespace MVPlayerNative.Platforms
         public async Task<J> AccountPostAsync(string path, string bodyExtra, CancellationToken ct)
         {
             Load();
-            Session s = _session;
+            Session s;
+            lock (Gate) s = _session;
             if (s == null || string.IsNullOrEmpty(s.Ticket)) return null;
-            try
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                string body = "{" + (string.IsNullOrEmpty(bodyExtra) ? "" : bodyExtra + ",") +
-                              "\"common_params\":{\"user_id\":" + JsonStr(s.UserId ?? "") + "}}";
-                HttpResult r = await SendAsync(HttpMethod.Post, ApiBase + path, body, "application/json; charset=UTF-8",
-                    GuardHeaders(s, path), ct).ConfigureAwait(false);
-                J j = J.Parse(r.Body);
-                long code = j.Long("err_no");
-                if (code == 0) code = j.At("data.error_code").IsNull ? 0 : j.Long("data.error_code");
-                if (code != 0)
+                try
                 {
-                    if (IsAuthCode((int)code)) Clear();
-                    Log.Warn("[qs] " + path + " 返回 err_no=" + code + " " + j.Str("err_msg"));
+                    string body = "{" + (string.IsNullOrEmpty(bodyExtra) ? "" : bodyExtra + ",") +
+                                  "\"common_params\":{\"user_id\":" + JsonStr(s.UserId ?? "") + "}}";
+                    HttpResult r = await SendAsync(HttpMethod.Post, ApiBase + path, body, "application/json; charset=UTF-8",
+                        GuardHeaders(s, path), 1, ct).ConfigureAwait(false);
+                    if (r.Status != 200 || string.IsNullOrEmpty(r.Body))
+                    {
+                        Log.Warn("[qs] " + path + " 无响应 http=" + r.Status + " " + (r.Error ?? ""));
+                        return null;
+                    }
+                    J j = J.Parse(r.Body);
+                    long code = j.Long("err_no");
+                    if (code == 0) code = j.At("data.error_code").IsNull ? 0 : j.Long("data.error_code");
+                    if (code != 0)
+                    {
+                        Log.Warn("[qs] " + path + " 返回 err_no=" + code + " " + j.Str("err_msg"));
+                        if (IsAuthCode((int)code) && attempt == 0)
+                        {
+                            // 票据过期：先静默续期换一套 ticket-guard 凭据，再重试一次；续期也不行才清登录态
+                            Session old = s;
+                            if (await RefreshForAsync(old, ct).ConfigureAwait(false))
+                            {
+                                lock (Gate) s = _session;
+                                if (s != null && !string.IsNullOrEmpty(s.Ticket)) continue;
+                            }
+                            ClearIfCurrent(old, path + " 鉴权失败 err_no=" + code);
+                        }
+                        return null;
+                    }
+                    J d = j.At("data.data");
+                    if (d.IsNull) d = j.At("data");
+                    return d;
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("[qs] " + path + " 异常：" + ex.Message);
                     return null;
                 }
-                J d = j.At("data.data");
-                if (d.IsNull) d = j.At("data");
-                return d;
             }
-            catch (Exception ex)
-            {
-                Log.Warn("[qs] " + path + " 异常：" + ex.Message);
-                return null;
-            }
+            return null;
         }
 
         public string DeviceId { get { return _deviceId; } }
 
         public void Clear()
         {
-            lock (Gate) { _session = null; _loaded = true; }
-            _qrToken = null;
+            lock (Gate)
+            {
+                _session = null;
+                _loaded = true;
+                _qrToken = null;
+                _qrErrStreak = 0;
+                _restoreOkAt = 0;
+                _restoreOkCode = null;
+            }
+            try { if (File.Exists(SessionPath)) File.Delete(SessionPath); } catch { }
+        }
+
+        /// <summary>只有当前会话仍是 which 时才清（并发下别把别的线程刚续好的新会话删了）。</summary>
+        private void ClearIfCurrent(Session which, string why)
+        {
+            bool cleared = false;
+            lock (Gate)
+            {
+                if (which != null && ReferenceEquals(_session, which))
+                {
+                    _session = null;
+                    _loaded = true;
+                    _qrToken = null;
+                    _qrErrStreak = 0;
+                    _restoreOkAt = 0;
+                    _restoreOkCode = null;
+                    cleared = true;
+                }
+            }
+            if (!cleared) return;
+            Log.Warn("[qs] 开放平台登录态已清除（" + why + "）");
             try { if (File.Exists(SessionPath)) File.Delete(SessionPath); } catch { }
         }
 
@@ -725,35 +976,43 @@ namespace MVPlayerNative.Platforms
 
         private void Save()
         {
-            Session s;
-            lock (Gate) { s = _session; }
-            if (s == null) return;
-            try
+            lock (Gate)
             {
-                string dir = Path.GetDirectoryName(SessionPath);
-                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                string json = "{" +
-                    "\"device_id\":" + JsonStr(s.DeviceId) + "," +
-                    "\"access_code\":" + JsonStr(s.AccessCode) + "," +
-                    "\"open_id\":" + JsonStr(s.OpenId) + "," +
-                    "\"ticket\":" + JsonStr(s.Ticket) + "," +
-                    "\"ts_sign\":" + JsonStr(s.TsSign) + "," +
-                    "\"guard_cert\":" + JsonStr(s.GuardCert) + "," +
-                    "\"guard_key\":" + JsonStr(s.GuardKey) + "," +
-                    "\"user_id\":" + JsonStr(s.UserId) + "," +
-                    "\"nickname\":" + JsonStr(s.Nickname) + "," +
-                    "\"avatar\":" + JsonStr(s.Avatar) + "," +
-                    "\"is_vip\":" + (s.IsVip ? "true" : "false") + "," +
-                    "\"expires_at\":" + s.ExpiresAt.ToString(CultureInfo.InvariantCulture) + "," +
-                    "\"saved_at\":" + NowUnix().ToString(CultureInfo.InvariantCulture) +
-                    "}";
-                byte[] body = Protect(Encoding.UTF8.GetBytes(json));
-                byte[] outBytes = new byte[4 + body.Length];
-                outBytes[0] = (byte)'Q'; outBytes[1] = (byte)'S'; outBytes[2] = (byte)'O'; outBytes[3] = 1;
-                Buffer.BlockCopy(body, 0, outBytes, 4, body.Length);
-                File.WriteAllBytes(SessionPath, outBytes);
+                Session s = _session;
+                if (s == null) return;
+                try
+                {
+                    string path = SessionPath;
+                    string dir = Path.GetDirectoryName(path);
+                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                    string json = "{" +
+                        "\"device_id\":" + JsonStr(s.DeviceId) + "," +
+                        "\"access_code\":" + JsonStr(s.AccessCode) + "," +
+                        "\"open_id\":" + JsonStr(s.OpenId) + "," +
+                        "\"ticket\":" + JsonStr(s.Ticket) + "," +
+                        "\"ts_sign\":" + JsonStr(s.TsSign) + "," +
+                        "\"guard_cert\":" + JsonStr(s.GuardCert) + "," +
+                        "\"guard_key\":" + JsonStr(s.GuardKey) + "," +
+                        "\"user_id\":" + JsonStr(s.UserId) + "," +
+                        "\"nickname\":" + JsonStr(s.Nickname) + "," +
+                        "\"avatar\":" + JsonStr(s.Avatar) + "," +
+                        "\"is_vip\":" + (s.IsVip ? "true" : "false") + "," +
+                        "\"expires_at\":" + s.ExpiresAt.ToString(CultureInfo.InvariantCulture) + "," +
+                        "\"saved_at\":" + NowUnix().ToString(CultureInfo.InvariantCulture) +
+                        "}";
+                    byte[] body = Protect(Encoding.UTF8.GetBytes(json));
+                    byte[] outBytes = new byte[4 + body.Length];
+                    outBytes[0] = (byte)'Q'; outBytes[1] = (byte)'S'; outBytes[2] = (byte)'O'; outBytes[3] = 1;
+                    Buffer.BlockCopy(body, 0, outBytes, 4, body.Length);
+                    // 原子写：先落 .tmp 再替换。原来直接覆盖写，进程被杀/断电会留下半个文件，
+                    // 下次启动 Load 解不开 → 登录态凭空丢失（只能重新扫码）。
+                    string tmp = path + ".tmp";
+                    File.WriteAllBytes(tmp, outBytes);
+                    if (File.Exists(path)) File.Delete(path);
+                    File.Move(tmp, path);
+                }
+                catch (Exception ex) { Log.Warn("[qs] 保存开放平台登录态失败：" + ex.Message); }
             }
-            catch (Exception ex) { Log.Warn("[qs] 保存开放平台登录态失败：" + ex.Message); }
         }
 
         private static byte[] Protect(byte[] data)
@@ -791,13 +1050,42 @@ namespace MVPlayerNative.Platforms
             return c;
         }
 
-        private static async Task<HttpResult> SendAsync(HttpMethod method, string url, string body, string contentType,
+        private static Task<HttpResult> SendAsync(HttpMethod method, string url, string body, string contentType,
             CancellationToken ct)
         {
-            return await SendAsync(method, url, body, contentType, null, ct).ConfigureAwait(false);
+            return SendAsync(method, url, body, contentType, null, 1, ct);
         }
 
+        private static Task<HttpResult> SendAsync(HttpMethod method, string url, string body, string contentType,
+            IDictionary<string, string> headers, CancellationToken ct)
+        {
+            return SendAsync(method, url, body, contentType, headers, 1, ct);
+        }
+
+        /// <summary>
+        /// 发一次 HTTP 请求；retries&gt;0 时对「无响应 / 超时 / 5xx / 429」退避重试。
+        /// 业务错误（200 + error_code）不重试，交给调用方判断。
+        /// </summary>
         private static async Task<HttpResult> SendAsync(HttpMethod method, string url, string body, string contentType,
+            IDictionary<string, string> headers, int retries, CancellationToken ct)
+        {
+            HttpResult r = null;
+            for (int attempt = 0; attempt <= retries; attempt++)
+            {
+                if (attempt > 0)
+                {
+                    try { await Task.Delay(300 * attempt, ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { break; }
+                }
+                if (ct.IsCancellationRequested) break;
+                r = await SendOnceAsync(method, url, body, contentType, headers, ct).ConfigureAwait(false);
+                bool transient = r.Status == 0 || r.Status >= 500 || r.Status == 429;
+                if (!transient) break;
+            }
+            return r ?? new HttpResult { Status = 0, Body = "" };
+        }
+
+        private static async Task<HttpResult> SendOnceAsync(HttpMethod method, string url, string body, string contentType,
             IDictionary<string, string> headers, CancellationToken ct)
         {
             HttpResult r = new HttpResult();
@@ -822,6 +1110,7 @@ namespace MVPlayerNative.Platforms
             }
             catch (Exception ex)
             {
+                r.Status = 0;
                 r.Error = ex.Message;
                 if (r.Body == null) r.Body = "";
             }
